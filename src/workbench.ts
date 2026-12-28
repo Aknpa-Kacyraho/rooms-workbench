@@ -1,0 +1,780 @@
+import { initBlueprints, normalize, listTemplates, saveTemplate, deleteTemplate } from "./blueprint.ts"
+import {
+  initFlow,
+  design,
+  flowState,
+  applyDesign,
+  flowPrompt,
+  flowReply,
+  pump,
+  launchFlow,
+  confirmFlow,
+} from "./flow.ts"
+import { randomUUID } from "node:crypto"
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs"
+import { isAbsolute, join } from "node:path"
+import type { AgentAdapter, DeliveryEnvelope, DeliveryReceipt } from "./adapter.ts"
+import { detect, names, runCli, selectionOptions, validateSelection, type Usage } from "./cli.ts"
+import { position, validateTree, advance, stats, taskFor } from "./handoff.ts"
+import { captureBaseline, releaseBaseline, type Baseline } from "./diff.ts"
+import { buildPrompt, acceptReply } from "./protocol.ts"
+import { RoomService } from "./service.ts"
+import { RoomStore } from "./store.ts"
+import type { RuntimeKind } from "./types.ts"
+
+const runtimes = Object.keys(names) as RuntimeKind[]
+type Link = { session: string | null; model: string; login: number }
+type Job = { e: DeliveryEnvelope; controller: AbortController; preview: string; started: number; done: Promise<void> }
+function field(v: unknown, limit = 200, optional = false) {
+  if (optional && (v === undefined || v === "")) return ""
+  if (typeof v !== "string" || !v.trim() || v.length > limit) throw Error("内容为空或超过长度限制")
+  return v.trim()
+}
+function directory(path: string) {
+  if (!isAbsolute(path) || !statSync(path, { throwIfNoEntry: false })?.isDirectory())
+    throw Error("请输入已存在的项目目录绝对路径")
+  return realpathSync(path)
+}
+export class Workbench implements AgentAdapter {
+  readonly runtime = "rooms"
+  readonly service: RoomService
+  readonly store: RoomStore
+  readonly data: string
+  readonly jobs = new Map<string, Job>()
+  readonly execute: typeof runCli
+  readonly tools: Record<string, string | undefined>
+  readonly workspace: string
+  private closing = false
+  private constructor(db: RoomStore, data: string, workspace: string, execute: typeof runCli) {
+    this.data = data
+    this.workspace = workspace
+    this.store = db
+    this.execute = execute
+    this.tools = Object.fromEntries(runtimes.map((r) => [r, detect(r)]))
+    this.service = new RoomService(db, this, {
+      artifactsDir: join(data, "artifacts"),
+      policy: { enforceBudget: true },
+    })
+  }
+  static async open(data: string, workspace: string, execute = runCli) {
+    const db = await RoomStore.open(join(data, "workbench.sqlite"))
+    db.exec(
+      "CREATE TABLE IF NOT EXISTS links(member TEXT PRIMARY KEY REFERENCES members(id) ON DELETE CASCADE, runtime TEXT NOT NULL, session TEXT, model TEXT NOT NULL, login INTEGER NOT NULL, UNIQUE(runtime,session)); CREATE TABLE IF NOT EXISTS projects(room TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE, directory TEXT NOT NULL)",
+    )
+    initBlueprints(db)
+    initFlow(db)
+    const app = new Workbench(db, data, workspace, execute)
+    const interrupted = db.all<{ id: string; room_id: string }>(
+      "SELECT id,room_id FROM deliveries WHERE state IN ('queued','admitted','unknown')",
+    )
+    for (const row of interrupted) app.service.finishDelivery(row.id, "failed")
+    for (const roomId of new Set(interrupted.map((d) => d.room_id))) {
+      const run = app.service.getActiveRun(roomId)
+      if (run?.state === "running") app.service.pauseRun(run.id)
+      await app.service.sendMessage({
+        roomId,
+        senderKind: "system",
+        text: "上次关闭时仍有未结束的请求。已停止自动协作，请检查工具里的会话和文件变更，再决定是否继续。",
+      })
+    }
+    if (!app.service.listRooms().length && !app.service.listArchivedRooms().length) {
+      mkdirSync(workspace, { recursive: true })
+      await app.create("协作大厅", workspace, [], "")
+    }
+    return app
+  }
+  private link(id: string) {
+    return this.store.get<Link>("SELECT session,model,login FROM links WHERE member=?", id)!
+  }
+  private project(id: string) {
+    return this.store.get<{ directory: string }>("SELECT directory FROM projects WHERE room=?", id)!.directory
+  }
+  private async create(name: string, path: string, team: RuntimeKind[], leader: string, login = false) {
+    if (
+      !Array.isArray(team) ||
+      new Set(team).size !== team.length ||
+      team.some((id) => !runtimes.includes(id)) ||
+      (leader && !team.includes(leader as RuntimeKind))
+    )
+      throw Error("请检查成员与管理者选择")
+    const cwd = directory(path)
+    const room = await this.service.createRoom({ name })
+    this.store.run("INSERT INTO projects VALUES(?,?)", room.id, cwd)
+    for (const runtime of team) await this.add(room.id, { runtime, login: runtime === "deepseek-harness" && login })
+    if (leader)
+      await this.service.setManager(
+        room.id,
+        this.service.listMembers(room.id).find((m) => m.agent.runtime === leader)!.id,
+      )
+    return room.id
+  }
+  private async createRoster(p: Record<string, any>) {
+    const name = field(p.name, 50)
+    const cwd = directory(field(p.directory, 2048))
+    const roster = p.roster,
+      leader = p.leader
+    if (
+      !Array.isArray(roster) ||
+      !roster.length ||
+      roster.length > 11 ||
+      !Number.isInteger(leader) ||
+      leader < -1 ||
+      leader >= roster.length
+    )
+      throw Error("请检查岗位数量和主策")
+    if (p.lean)
+      validateTree(
+        leader,
+        roster.map((m) => m.parent),
+      )
+    const names = new Set<string>()
+    for (const m of roster) {
+      if (!runtimes.includes(m.runtime)) throw Error("请选择有效的工具")
+      const label = field(m.name, 48)
+      if (names.has(label)) throw Error("成员名称不能重复")
+      names.add(label)
+      field(m.job, 40)
+      field(m.duty, 600, true)
+      validateSelection(m.runtime, field(m.model, 160, true), field(m.effort, 40, true))
+    }
+    const room = await this.service.createRoom({ name })
+    this.store.run("INSERT INTO projects VALUES(?,?)", room.id, cwd)
+    const members = []
+    for (const m of roster) members.push(await this.add(room.id, { ...m, directory: cwd, session: "" }))
+    if (p.lean) {
+      this.store.run("INSERT INTO lean_rooms(room,share_diff) VALUES(?,?)", room.id, p.shareDiff === true ? 1 : 0)
+      for (const [i, m] of roster.entries())
+        this.store.run(
+          "UPDATE positions SET supervisor=? WHERE member=?",
+          members[m.parent]?.id ?? null,
+          members[i].id,
+        )
+    }
+    if (leader !== -1) await this.service.setManager(room.id, members[leader].id)
+    return room.id
+  }
+  private async add(id: string, p: Record<string, any>) {
+    const runtime = p.runtime as RuntimeKind
+    if (!runtimes.includes(runtime)) throw Error("请选择有效的工具")
+    const session = field(p.session, 160, true)
+    const model = field(p.model, 160, true)
+    const effort = field(p.effort, 40, true)
+    const job = field(p.job, 40, true),
+      duty = field(p.duty, 600, true)
+    validateSelection(runtime, model, effort)
+    const lean = this.service.lean(id)
+    if (lean && (this.service.getActiveStage(id) || this.service.listMembers(id).length >= 11))
+      throw Error("请在阶段外添加岗位，最多 10 位执行者")
+    const supervisor = lean ? p.supervisor || this.service.getRoom(id).rootManagerMemberId : null
+    if (supervisor && !this.service.listMembers(id).some((m) => m.id === supervisor)) throw Error("汇报对象不存在")
+    if (session && !/^[a-z0-9][a-z0-9_-]+$/i.test(session)) throw Error("请检查会话 ID")
+    if (session && this.store.get("SELECT member FROM links WHERE runtime=? AND session=?", runtime, session))
+      throw Error("该会话已绑定，请使用独立会话")
+
+    const cwd = directory(p.directory || this.project(id))
+    const member = await this.service.addMember(
+      id,
+      { runtime, directory: cwd, sessionId: randomUUID() },
+      { name: field(p.name, 48, true) || names[runtime] },
+    )
+    this.store.run(
+      "INSERT INTO links VALUES (?,?,?,?,?)",
+      member.id,
+      runtime,
+      session || null,
+      model,
+      p.login === true ? 1 : 0,
+    )
+    this.store.run(
+      "INSERT INTO positions(member,job,duty,effort,supervisor) VALUES(?,?,?,?,?)",
+      member.id,
+      job,
+      duty,
+      effort,
+      supervisor,
+    )
+    return member
+  }
+  private valid(e: DeliveryEnvelope) {
+    if (this.closing) return false
+    return !!this.store.get(
+      "SELECT d.id FROM deliveries d JOIN members m ON d.member_id=m.id JOIN rooms r ON d.room_id=r.id WHERE d.id=? AND d.state IN ('queued','admitted','unknown') AND m.left_at IS NULL AND m.role_epoch=? AND r.archived_at IS NULL",
+      e.deliveryId,
+      e.member.roleEpoch,
+    )
+  }
+  async deliver(e: DeliveryEnvelope): Promise<DeliveryReceipt> {
+    if (!this.valid(e)) throw Error("投递已取消")
+    const queue = [...this.jobs.values()].filter((j) => j.e.member.id === e.member.id)
+    if (queue.length >= 12) throw Error("队列已满")
+    const job: Job = { e, controller: new AbortController(), preview: "", started: 0, done: Promise.resolve() }
+    this.jobs.set(e.deliveryId, job)
+    job.done = (queue.at(-1)?.done ?? Promise.resolve())
+      .then(() => new Promise<void>((resolve) => setImmediate(resolve)))
+      .then(() => this.process(job))
+      .catch(() => {
+        this.service.finishDelivery(e.deliveryId, "failed")
+      })
+      .finally(async () => {
+        this.jobs.delete(e.deliveryId)
+        if (!this.closing && !job.controller.signal.aborted && !this.roomBusy(e.roomId)) {
+          try {
+            if (design(this.store, e.roomId)) await pump(this.service, e.roomId)
+            else await advance(this.service, e.roomId)
+          } catch {
+            const flowRun = this.service.getActiveRun(e.roomId)
+            if (flowRun?.state === "running" && design(this.store, e.roomId)) this.service.pauseRun(flowRun.id)
+            await this.service
+              .sendMessage({
+                roomId: e.roomId,
+                senderKind: "system",
+                text: "汇总未能完成。请检查任务证据并恢复协作。",
+              })
+              .catch(() => {})
+          }
+        }
+      })
+    return { state: "admitted", externalMessageId: e.deliveryId }
+  }
+  private roomBusy(id: string) {
+    return [...this.jobs.values()].some((j) => j.e.roomId === id)
+  }
+  private async process(job: Job) {
+    const { e, controller } = job
+    const { member, deliveryId, roomId } = e
+    const runtime = member.agent.runtime
+    const s = this.service
+    if (!this.valid(e) || controller.signal.aborted) {
+      s.finishDelivery(deliveryId, "cancelled")
+      return
+    }
+    const link = this.link(member.id)
+    job.started = Date.now()
+    let received = false
+    const lean = s.lean(roomId)
+    const purpose = String(e.metadata.purpose ?? (lean && taskFor(s, e) ? "execute" : "chat"))
+    const briefOnly = purpose === "brief" || purpose === "digest"
+    const cwd = briefOnly ? join(this.data, "briefs", member.id) : member.agent.directory!
+    const valid = () => this.valid(e) && !controller.signal.aborted
+    let base: Baseline | null = null
+    try {
+      if (briefOnly) mkdirSync(cwd, { recursive: true })
+      if (purpose === "execute") base = await captureBaseline(cwd)
+      if (!valid()) return
+      this.store.run(
+        "INSERT INTO turn_stats(delivery,member,stage,purpose) VALUES(?,?,?,?)",
+        deliveryId,
+        member.id,
+        s.getActiveStage(roomId)?.id ?? null,
+        purpose,
+      )
+      const result = await this.execute({
+        runtime,
+        cwd,
+        briefOnly,
+        previousUsage: briefOnly
+          ? undefined
+          : this.store.get<Usage>("SELECT input,output,cached FROM usage_base WHERE member=?", member.id),
+        effort: position(s, member.id).effort,
+        session: briefOnly ? undefined : link.session || undefined,
+        login: !!link.login,
+        model: link.model,
+        prompt: e.metadata.flow
+          ? flowPrompt(s, e)
+          : design(this.store, roomId)
+            ? "请仅回答当前消息，不触发其他会话。\n" + e.text
+            : buildPrompt(s, e),
+        signal: controller.signal,
+        preview: (t) => {
+          job.preview = t.split("ROOMS/")[0]
+        },
+      })
+      if (!this.valid(e) || controller.signal.aborted) return
+      const u = result.usage,
+        total = result.usageTotal
+      if (u)
+        this.store.run(
+          "UPDATE turn_stats SET input=?,output=?,cached=? WHERE delivery=?",
+          u.input,
+          u.output,
+          u.cached,
+          deliveryId,
+        )
+      if (!briefOnly) {
+        if (!link.session) this.store.run("UPDATE links SET session=? WHERE member=?", result.session, member.id)
+        if (total)
+          this.store.run(
+            "INSERT OR REPLACE INTO usage_base VALUES(?,?,?,?)",
+            member.id,
+            total.input,
+            total.output,
+            total.cached,
+          )
+        else this.store.run("DELETE FROM usage_base WHERE member=?", member.id)
+      }
+      received = true
+      if (e.metadata.flow) await flowReply(s, e, result.text, base, valid)
+      else if (design(this.store, roomId))
+        await s.sendMessage({
+          roomId,
+          senderKind: "member",
+          senderMemberId: member.id,
+          kind: "reply",
+          parentMessageId: String(e.metadata.messageId),
+          text: result.text,
+        })
+      else await acceptReply(s, e, result.text, base, valid)
+      if (s.finishDelivery(deliveryId, "delivered") && member.role === "manager" && !this.closing)
+        await s.scheduleReconcile(roomId, "manager_idle")
+    } catch (err) {
+      if (!this.valid(e) || controller.signal.aborted) return
+      s.finishDelivery(deliveryId, "failed")
+      const detail = received
+        ? "回写房间时发生错误，请检查当前任务"
+        : err instanceof Error && !("code" in err)
+          ? err.message
+          : "请检查会话是否已绑定或项目目录是否可用"
+      await s.sendMessage({
+        roomId,
+        senderKind: "system",
+        text: member.name + " 本轮失败 · " + detail + "。可定向通知该成员重试。",
+      })
+      if (e.metadata.flow) {
+        const run = s.getActiveRun(roomId)
+        if (run?.state === "running") s.pauseRun(run.id)
+        await s.sendMessage({
+          roomId,
+          senderKind: "system",
+          text: "流程已暂停，请检查连接后恢复。已成功的并行会话不会重跑。",
+        })
+        return
+      }
+      const task = s
+        .listTasks(roomId)
+        .find((t) => t.assignedToMemberId === member.id && t.state === "assigned" && t.chainId === e.metadata.chainId)
+      if (purpose === "digest") {
+        const run = s.getActiveRun(roomId)
+        if (run?.state === "running") s.pauseRun(run.id)
+        await s.sendMessage({
+          roomId,
+          senderKind: "system",
+          text: "组内汇总失败，已暂停。解决连接问题后点恢复即可重试。",
+        })
+      }
+      if (task) {
+        this.store.run(
+          "UPDATE tasks SET state='blocked', updated_at=? WHERE id=? AND state='assigned'",
+          Date.now(),
+          task.id,
+        )
+        s.pauseRun(task.runId)
+        await s.sendMessage({
+          roomId,
+          senderKind: "system",
+          text: "执行者启动失败，已暂停自动协作。请检查模型与登录，恢复后在任务页联系该执行者重试。",
+        })
+      }
+    } finally {
+      releaseBaseline(base)
+      s.finishDelivery(deliveryId, "cancelled")
+    }
+  }
+  private stop(roomId?: string, member?: string) {
+    for (const job of this.jobs.values()) {
+      const { e } = job
+      if ((!roomId || roomId === e.roomId) && (!member || member === e.member.id)) {
+        this.service.finishDelivery(e.deliveryId, "cancelled")
+        job.controller.abort()
+      }
+    }
+  }
+  async close() {
+    this.closing = true
+    this.stop()
+    await Promise.allSettled([...this.jobs.values()].map((j) => j.done))
+    this.service.dispose()
+    this.store.close()
+  }
+  private reviewed(stage: string, createdAt: number) {
+    return !!this.store.get(
+      "SELECT 1 FROM turn_stats t JOIN deliveries d ON d.id=t.delivery WHERE t.purpose='brief' AND t.stage=? AND d.state='delivered' AND d.created_at>=?",
+      stage,
+      createdAt,
+    )
+  }
+  snapshot(selected?: string) {
+    const s = this.service
+    const pending = s.listPendingDecisions()
+    const rooms = [...s.listRooms(), ...s.listArchivedRooms()].map((r) => ({
+      ...r,
+      pending:
+        pending.filter((d) => d.roomId === r.id).length +
+        (this.store.get(
+          "SELECT 1 FROM runs JOIN flow_runs ON flow_runs.run=runs.id WHERE room_id=? AND state='waiting_decision'",
+          r.id,
+        )
+          ? 1
+          : 0),
+      active: [...this.jobs.values()].some((j) => j.e.roomId === r.id),
+      count: s.listMembers(r.id).length,
+    }))
+    const id = rooms.find((r) => r.id === selected)?.id ?? rooms[0]?.id
+    const card = pending.find((d) => d.roomId === id && d.category === "stage_acceptance")
+    const reviewed = card && this.reviewed(card.stageId!, card.createdAt) ? card.id : null
+    const tools = runtimes.map((runtime) => ({
+      runtime,
+      name: names[runtime],
+      path: this.tools[runtime] || null,
+      ...selectionOptions(runtime),
+    }))
+    const jobs = [...this.jobs.values()]
+      .filter((j) => j.e.roomId === id)
+      .map((j) => ({ member: j.e.member.id, started: j.started, preview: j.preview }))
+    const members = s.listMembers(id, true).map((m) => ({ ...m, ...this.link(m.id), ...position(s, m.id) }))
+    return {
+      tools,
+      rooms,
+      workspace: this.workspace,
+      detail: {
+        ...s.getRoomState(id),
+        room: s.getRoom(id),
+        directory: this.project(id),
+        closed: !s.getActiveRun(id) && !!this.store.get("SELECT 1 FROM runs WHERE room_id=? LIMIT 1", id),
+        flow: flowState(s, id),
+        lean: s.lean(id),
+        shareDiff: !!this.store.get("SELECT 1 FROM lean_rooms WHERE room=? AND share_diff=1", id),
+        reviewed,
+        stats: stats(s, id),
+        jobs,
+        members,
+        artifacts: s.listArtifacts(id),
+        reports: s.listTasks(id).flatMap((t) =>
+          s.listReports(t.id).map((r) => ({
+            ...r,
+            ...this.store.get("SELECT summary,checks,risks,artifact FROM work_details WHERE report=?", r.id),
+          })),
+        ),
+      },
+    }
+  }
+  async action(p: Record<string, any>) {
+    const s = this.service
+    if (p.op === "templates") return { templates: listTemplates(this.store) }
+    if (p.op === "saveTemplate")
+      return { template: saveTemplate(this.store, { id: p.id, name: p.name, spec: p.spec, revision: p.revision }) }
+    if (p.op === "deleteTemplate") {
+      deleteTemplate(this.store, p.id, p.revision)
+      return { templates: listTemplates(this.store) }
+    }
+    if (p.op === "createFlow") {
+      const spec = normalize(p.spec)
+      const cwd = directory(field(p.directory, 2048))
+      const room = await s.createRoom({ name: field(p.name, 50) })
+      this.store.run("INSERT INTO projects VALUES(?,?)", room.id, cwd)
+      applyDesign(s, room.id, spec, 0, p.logins)
+      return this.snapshot(room.id)
+    }
+    if (p.op === "state") return this.snapshot(p.room)
+    if (p.op === "create" && p.roster) return this.snapshot(await this.createRoster(p))
+    if (p.op === "create")
+      return this.snapshot(
+        await this.create(field(p.name, 50), field(p.directory, 2048), p.team, p.leader, p.login === true),
+      )
+    const id = field(p.room)
+    const room = s.getRoom(id)
+    if (room.archivedAt && !["restore", "artifact"].includes(p.op)) throw Error("房间已归档")
+    const run = s.getActiveRun(id)
+    const members = s.listMembers(id)
+    const member = members.find((m) => m.id === p.member)
+    const busy = (mid?: string) =>
+      [...this.jobs.values()].some((j) => j.e.roomId === id && (!mid || j.e.member.id === mid))
+    const lean = s.lean(id)
+    const flow = design(this.store, id)
+    if (flow) {
+      if (
+        ![
+          "dismissProposal",
+          "saveFlow",
+          "startFlow",
+          "confirmFlow",
+          "send",
+          "stop",
+          "cancel",
+          "pause",
+          "resume",
+          "archive",
+          "restore",
+          "artifact",
+          "login",
+        ].includes(p.op)
+      )
+        throw Error("请在团队设计器中修改岗位、模型和会话")
+      if (p.op === "send" && (p.target === "all" || (run && p.target !== "note")))
+        throw Error("流程运行时请使用仅记录，空闲时可单独联系会话")
+      if (
+        ["pause", "resume", "cancel", "stop"].includes(p.op) &&
+        (!run || (run.state === "waiting_decision" && p.op !== "cancel"))
+      )
+        throw Error("请检查当前流程状态")
+      if (p.op === "resume" && (busy() || run?.state !== "paused")) throw Error("请等待当前会话结束后再恢复")
+      if (["saveFlow", "startFlow", "confirmFlow"].includes(p.op) && busy()) throw Error("请等待会话结束")
+    } else if (["saveFlow", "startFlow", "confirmFlow"].includes(p.op)) throw Error("该房间没有自定义流程")
+    const active = s.getActiveStage(id)
+    if (lean && ["manage", "flat", "remove", "add"].includes(p.op) && (busy() || active))
+      throw Error("请先结束当前阶段，再调整汇报关系")
+    switch (p.op) {
+      case "dismissProposal":
+        this.store.run("DELETE FROM staffing WHERE id=? AND room=?", field(p.proposal), id)
+        break
+      case "saveFlow":
+        applyDesign(s, id, p.spec, p.revision, p.logins)
+        if (typeof p.proposal === "string")
+          this.store.run("DELETE FROM staffing WHERE id=? AND room=?", p.proposal, id)
+        break
+      case "startFlow":
+        await launchFlow(s, id, field(p.goal, 5000), p.revision)
+        break
+      case "confirmFlow":
+        await confirmFlow(s, id, p)
+        break
+      case "enableLean": {
+        if (
+          lean ||
+          busy() ||
+          active ||
+          s.listDecisions({ roomId: id, state: "pending" }).length ||
+          s.listTasks(id).some((t) => !["done", "failed", "cancelled"].includes(t.state))
+        )
+          throw Error("请在本轮任务和决策结束后切换")
+        if (!member || members.length < 2 || members.length > 11)
+          throw Error("请选择主策，精简协作需要 1 至 10 位执行者")
+        if (room.rootManagerMemberId !== member.id) await s.setManager(id, member.id)
+        this.store.transaction(() => {
+          this.store.run("INSERT INTO lean_rooms(room,share_diff) VALUES(?,0)", id)
+          for (const m of members)
+            this.store.run(
+              "INSERT INTO positions(member,supervisor) VALUES(?,?) ON CONFLICT(member) DO UPDATE SET supervisor=excluded.supervisor",
+              m.id,
+              m.id === member.id ? null : member.id,
+            )
+        })
+        break
+      }
+      case "models": {
+        const updates = p.updates
+        if (!Array.isArray(updates) || !updates.length || updates.length > members.length)
+          throw Error("请选择需要修改的会话")
+        this.store.transaction(() => {
+          for (const change of updates) {
+            const m = members.find((x) => x.id === change.member)
+            if (!m || busy(m.id)) throw Error("请在会话空闲时修改，或刷新会话列表")
+            const model = field(change.model, 160, true),
+              effort = field(change.effort, 40, true)
+            validateSelection(m.agent.runtime, model, effort)
+            const pos = position(s, m.id)
+            if (change.previousModel !== this.link(m.id).model || change.previousEffort !== pos.effort)
+              throw Error("模型已发生变化，请重新打开设置")
+            this.store.run("UPDATE links SET model=? WHERE member=?", model, m.id)
+            this.store.run(
+              "INSERT INTO positions(member,effort) VALUES(?,?) ON CONFLICT(member) DO UPDATE SET effort=excluded.effort",
+              m.id,
+              effort,
+            )
+          }
+        })
+        break
+      }
+      case "configure": {
+        if (!member || busy(member.id)) throw Error("请等待该成员空闲")
+        const model = field(p.model, 160, true),
+          effort = field(p.effort, 40, true)
+        validateSelection(member.agent.runtime, model, effort)
+        const job = field(p.job, 40, true),
+          duty = field(p.duty, 600, true)
+        const label = p.name === undefined ? member.name : field(p.name, 48)
+        if (members.some((m) => m.id !== member.id && m.name === label)) throw Error("会话名已使用")
+        const parent = lean && member.role !== "manager" ? p.supervisor || room.rootManagerMemberId : null
+        if (lean && member.role !== "manager") {
+          if (active && parent !== position(s, member.id).supervisor) throw Error("阶段进行中不能改变汇报关系")
+          validateTree(
+            members.findIndex((m) => m.role === "manager"),
+            members.map((m) =>
+              members.findIndex((x) => x.id === (m.id === member.id ? parent : position(s, m.id).supervisor)),
+            ),
+          )
+        }
+        this.store.transaction(() => {
+          if (label !== member.name) this.store.run("UPDATE members SET name=? WHERE id=?", label, member.id)
+          this.store.run(
+            "UPDATE links SET model=?,login=? WHERE member=?",
+            model,
+            p.login === true ? 1 : 0,
+            member.id,
+          )
+          this.store.run(
+            "INSERT OR REPLACE INTO positions(member,job,duty,effort,supervisor) VALUES(?,?,?,?,?)",
+            member.id,
+            job,
+            duty,
+            effort,
+            parent,
+          )
+        })
+        break
+      }
+      case "brief": {
+        if (!lean || !active || !room.rootManagerMemberId || busy()) throw Error("请等待团队完成本轮汇总")
+        const card = s
+          .listDecisions({ roomId: id, state: "pending" })
+          .find((d) => d.category === "stage_acceptance" && d.stageId === active.id)
+        if (!card || card.id !== p.decision) throw Error("请打开最新的交付简报")
+        if (this.reviewed(active.id, card.createdAt)) throw Error("本次交付已评议，不再重复调用")
+        await s.sendMessage({
+          roomId: id,
+          senderKind: "human",
+          text: "仅根据交付简报提出建议。",
+          targets: [room.rootManagerMemberId],
+          origin: "human_brief",
+          metadata: { purpose: "brief", brief: card.summary },
+        })
+        break
+      }
+      case "send": {
+        if (lean && p.target === "all") throw Error("精简协作请指定一个收件人或选择仅记录")
+        const passive = p.target === "note"
+        if (!passive && !members.length) throw Error("请先添加成员")
+        if (!passive && p.target !== "all" && !members.some((m) => m.id === p.target)) throw Error("请重新选择收件人")
+        await s.sendMessage({
+          roomId: id,
+          senderKind: "human",
+          text: field(p.text, 64000),
+          passive,
+          targets: passive || p.target === "all" ? [] : [p.target],
+        })
+        break
+      }
+      case "add":
+        await this.add(id, p)
+        break
+      case "login":
+        if (!member || member.agent.runtime !== "deepseek-harness" || busy(member.id))
+          throw Error("请等待 DeepSeek 成员空闲后再设置")
+        this.store.run("UPDATE links SET login=? WHERE member=?", p.login === true ? 1 : 0, member.id)
+        break
+      case "remove":
+        if (!member) throw Error("成员已离开")
+        if (lean && member.role === "manager") throw Error("请先换一位主策，或退出精简协作")
+        if (lean)
+          this.store.run("UPDATE positions SET supervisor=? WHERE supervisor=?", room.rootManagerMemberId, member.id)
+        this.stop(id, member.role === "manager" ? undefined : member.id)
+        await s.removeMember(id, member.id)
+        this.store.run("UPDATE links SET session=NULL WHERE member=?", member.id)
+        break
+      case "manage":
+        if (busy()) throw Error("请等待本轮结束或先停止，再更换管理者")
+        if (
+          s
+            .listTasks(id)
+            .some((t) => t.assignedToMemberId === p.member && !["done", "failed", "cancelled"].includes(t.state))
+        )
+          throw Error("该成员尚有未结束的任务")
+        if (room.rootManagerMemberId !== p.member) {
+          if (!member) throw Error("请重新选择主策会话")
+          if (p.previous && p.previous !== room.rootManagerMemberId) throw Error("主策已变更，请重新选择")
+          const old = members.find((m) => m.id === room.rootManagerMemberId)
+          if (lean && old && p.previous) {
+            const label = field(p.outName, 48)
+            const job = field(p.outJob, 40, true),
+              duty = field(p.outDuty, 600, true)
+            if (members.some((m) => m.id !== old.id && m.name === label)) throw Error("会话名已使用")
+            this.store.transaction(() => {
+              this.store.run("UPDATE members SET name=? WHERE id=?", label, old.id)
+              this.store.run("UPDATE positions SET job=?,duty=? WHERE member=?", job, duty, old.id)
+            })
+          }
+          await s.setManager(id, member.id)
+        }
+        break
+      case "flat":
+        this.stop(id)
+        await s.setRoomMode(id, "flat")
+        this.store.run("DELETE FROM lean_rooms WHERE room=?", id)
+        break
+      case "stage":
+        if (busy()) throw Error("请等待当前回复结束后再启动阶段")
+        if (p.planner && p.planner !== room.rootManagerMemberId) throw Error("主策已更换，请重新确认本阶段的主策")
+        if (lean && members.length < 2) throw Error("请添加执行者")
+        if (run && run.state !== "running") throw Error("请先处理待决策事项或恢复自动协作")
+        await s.startStage({ roomId: id, goal: field(p.goal, 5000) })
+        break
+      case "resumeStage":
+        await s.resumeStage(id)
+        break
+      case "pause":
+        if (run) s.pauseRun(run.id)
+        else s.pauseRun(s.startRun(id, "").id)
+        break
+      case "resume":
+        if (run) {
+          if (run.usedWakes >= run.maxAutoWakes) {
+            if (s.listDecisions({ roomId: id, state: "pending" }).length) throw Error("请先处理待决策事项")
+            s.addBudget(run.id, 30)
+          }
+          s.resumeRun(run.id)
+        } else s.startRun(id, "")
+        if (lean && !busy()) await advance(s, id)
+        if (flow && !busy()) await pump(s, id)
+        break
+      case "stop":
+        if (flow || !p.member) s.pauseRun(run?.id ?? s.startRun(id, "").id)
+        this.stop(id, p.member)
+        break
+      case "cancel":
+        this.stop(id)
+        if (run) s.cancelRun(run.id)
+        break
+      case "resolve":
+        const decision = s.getDecision(field(p.decision))
+        if (decision.roomId !== id) throw Error("决策不属于当前房间")
+        const redo = lean && decision.category === "stage_acceptance" && p.option === "rework"
+        if (lean && decision.category === "stage_acceptance" && busy()) throw Error("请先等待当前回复完成")
+        if (redo && (!decision.taskIds.includes(p.task) || !field(p.note, 2000)))
+          throw Error("请选择返工任务并填写修改要求")
+        await s.resolveDecision({
+          decisionId: p.decision,
+          kind: "select_option",
+          selectedOptionId: field(p.option),
+          instruction: field(p.note, 2000, true),
+          idempotencyKey: "human-" + p.decision,
+        })
+        if (redo && !decision.resolvedAt)
+          await s.reviewTask({
+            taskId: p.task,
+            managerMemberId: room.rootManagerMemberId!,
+            decision: "rework",
+            human: true,
+            note: p.note,
+          })
+        if (lean && !busy()) await advance(s, id)
+        break
+      case "archive":
+        this.stop(id)
+        await s.archiveRoom(id)
+        break
+      case "restore":
+        await s.unarchiveRoom(id)
+        break
+      case "artifact": {
+        const a = s.getArtifact(field(p.artifact))
+        if (a.roomId !== id || !/^[a-f0-9]{64}$/.test(a.sha256)) throw Error("产物不可用")
+        const path = join(this.data, "artifacts", "blobs", a.sha256)
+        if (!existsSync(path)) throw Error("产物文件不存在")
+        return { text: readFileSync(path, "utf8") }
+      }
+      default:
+        throw Error("未知操作")
+    }
+    for (const j of this.jobs.values()) if (!this.valid(j.e)) j.controller.abort()
+    return this.snapshot(id)
+  }
+}

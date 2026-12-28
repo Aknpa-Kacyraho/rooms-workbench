@@ -1,0 +1,12 @@
+node_modules/
+.tmp/
+data/
+projects/
+*.log
+
+.env*
+*.sqlite*
+*.db
+继续开发.md
+岗位编排.png
+工作台预览.png

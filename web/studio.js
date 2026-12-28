@@ -1,0 +1,886 @@
+const phaseNames = { plan: "规划", work: "执行", summary: "汇总", gate: "人工确认" }
+const pick = (id, text, chosen) =>
+  `<option value="${esc(id)}" ${id === chosen ? "selected" : ""}>${esc(text)}</option>`
+const newId = () => crypto.randomUUID()
+const blankSpec = () => ({ roles: [], sessions: [], profiles: [], steps: [] })
+function autoSteps(spec) {
+  const staffed = spec.roles.filter((r) => spec.sessions.some((s) => s.role === r.id && s.profile))
+  const roots = staffed.filter((r) => !r.parent),
+    rest = staffed.filter((r) => r.parent)
+  const result = []
+  const put = (name, kind, group) =>
+    result.push({
+      id: "auto-" + kind,
+      name,
+      kind,
+      roles: group.map((r) => r.id),
+      instruction: "",
+      input: result.length ? "previous" : "goal",
+    })
+  if (roots.length) put("制定方案", "plan", roots)
+  if (rest.length) put("分工执行", "work", rest)
+  const groups = new Map()
+  for (const leader of rest) {
+    if (staffed.filter((r) => r.parent === leader.id).length < 2) continue
+    let depth = 0,
+      p = leader
+    while (p.parent) {
+      depth++
+      p = spec.roles.find((r) => r.id === p.parent)
+    }
+    if (!groups.has(depth)) groups.set(depth, [])
+    groups.get(depth).push(leader.id)
+  }
+  for (const depth of [...groups.keys()].sort((a, b) => b - a)) {
+    result.push({
+      id: "auto-summary-" + depth,
+      name: "第 " + (depth + 1) + " 层汇总",
+      kind: "summary",
+      roles: groups.get(depth),
+      instruction: "归纳本组成员的交付、验证与遗留问题，不重新执行。",
+      input: "all",
+    })
+  }
+  if (result.length) put("交付验收", "gate", [])
+  return result
+}
+function exampleTeam(mixed) {
+  const spec = blankSpec()
+  const children = mixed ? ["产品", "交互", "前端", "后端", "数据", "测试", "审查", "文档"] : ["开发", "界面", "测试"]
+  const duties = [
+    "明确目标、接口与验收标准，拆分互不冲突的工作。",
+    "负责产品需求和范围边界。",
+    "负责交互流程与可用性。",
+    "实现界面并验证。",
+    "实现业务逻辑并自测。",
+    "检查数据一致性。",
+    "提供可复现的验证结果。",
+    "核对风险和影响范围。",
+    "整理使用方式与变更说明。",
+  ]
+  for (const [i, name] of ["Manager", ...children].entries()) {
+    const id = "seat" + i,
+      runtime = i === 0 && mixed ? "codex" : mixed && i <= 4 ? "opencode" : "deepseek-harness"
+    spec.roles.push({
+      id,
+      name,
+      department: i ? "研发组" : "",
+      duty: mixed || !i ? duties[i] : ["", "实现业务逻辑并自测。", "实现用户界面并验证。", "补充回归用例和证据。"][i],
+      parent: i ? "seat0" : null,
+    })
+    spec.profiles.push({
+      id,
+      runtime,
+      model: runtime === "deepseek-harness" ? "deepseek-flash" : "",
+      effort: runtime === "opencode" ? "" : i ? "low" : "high",
+    })
+    spec.sessions.push({ id, name, role: id, profile: id })
+  }
+  spec.steps = autoSteps(spec)
+  for (const t of spec.steps) t.id = newId()
+  const work = spec.steps[1]
+  work.roles = work.roles.slice(0, mixed ? 5 : 2)
+  spec.steps.splice(2, 0, {
+    id: newId(),
+    kind: "work",
+    name: "验证与交付",
+    roles: spec.roles.slice(mixed ? 6 : 3).map((r) => r.id),
+    input: "all",
+    instruction: "核对交付、记录风险和验证结果。",
+  })
+  return spec
+}
+
+const isAuto = (s) => s.id === "auto-" + s.kind || (s.kind === "summary" && /^auto-summary-\d+$/.test(s.id))
+async function studio(edit = false, gallery = false, proposal = null) {
+  const initial = edit ? d.flow : null
+  const roomId = room
+  if (edit && !initial) return
+  const { templates } = await api("templates")
+  const lock = edit && !!(d.run || d.room.archivedAt || d.jobs.length)
+  let spec = initial ? structuredClone(initial.spec) : blankSpec(),
+    current = null,
+    auto = !edit || (initial.spec.steps.length > 0 && initial.spec.steps.every(isAuto)),
+    dirty = false,
+    view = "roles"
+  const selected = { roles: spec.roles[0]?.id, sessions: null, steps: null }
+  const logins = new Set(initial?.seats.filter((x) => member(x.member)?.login).map((x) => x.sid) || [])
+  const uid = (group, id) => spec[group].find((x) => x.id === id)
+  const prof = (s) => uid("profiles", s?.profile)
+  const assigned = (r) => spec.sessions.filter((s) => s.role === r)
+  const totalCalls = () => spec.steps.reduce((n, t) => n + t.roles.reduce((v, id) => v + assigned(id).length, 0), 0)
+  const unique = (group, base) => {
+    let n = 1,
+      value = base
+    while (spec[group].some((t) => t.name === value)) value = base.slice(0, 34) + " " + ++n
+    return value
+  }
+  const b = (op, text, id = "", cls = "") =>
+    `<button type="button" data-st="${op}" data-key="${esc(id)}" class="${cls}">${text}</button>`
+  const section = (title, extra = "") => `<div class="st-row"><strong>${title}</strong>${extra}</div>`
+  const tabs = { roles: "组织架构", sessions: "会话与模型", steps: "工作流程" }
+  let clean,
+    submitting = false
+  modal(
+    "团队设计器",
+    `<div id="studio">
+ <div class="st-top"><div class="st-mark">${icon("users", 20)}</div><strong>${edit ? esc(d.room.name) : "团队设计器"}</strong>
+ ${!edit ? b("gallery", icon("box", 15) + " 模板库", "", "st-line") : ""}
+ <div class="st-tabs">${Object.entries(tabs)
+   .map(([k, v]) => b("tab", v, k))
+   .join("")}</div>
+ <div class="st-actions">${b("save", "保存模板", "", "st-line")}${b("apply", edit ? (lock ? "仅预览" : "保存团队") : "创建房间" + icon("arrow", 15), "", "primary")}${b("exit", icon("close"), "", "small")}</div></div>
+ <div class="st-body"><div id="st-area"></div><div id="st-inspector"></div></div>
+ <div class="st-foot"><span id="st-info"></span><span id="st-hint"></span></div><div id="st-overlay" hidden></div></div>`,
+  )
+  const root = $("#studio"),
+    area = $("#st-area"),
+    panel = $("#st-inspector"),
+    overlay = $("#st-overlay")
+  if (lock) root.querySelector("[data-st=apply]").disabled = true
+  const escape = (e) => {
+    e.preventDefault()
+    if (overlay.hidden) quit()
+    else hide()
+  }
+  $("#modal").addEventListener("cancel", escape)
+  $("#modal").addEventListener(
+    "close",
+    () => {
+      clean?.()
+      $("#modal").removeEventListener("cancel", escape)
+    },
+    { once: true },
+  )
+  const hide = () => {
+    overlay.hidden = true
+    overlay.innerHTML = ""
+  }
+  function pop(title, content) {
+    overlay.hidden = false
+    overlay.innerHTML = `<section>${section(esc(title), b("hide", icon("close"), "", "small"))}${content}</section>`
+    overlay.querySelector("input")?.focus()
+  }
+  function quit() {
+    if (dirty)
+      pop("放弃未保存的修改？", `<footer>${b("hide", "继续编辑")}${b("discard", "放弃修改", "", "danger")}</footer>`)
+    else $("#modal").close()
+  }
+  function library() {
+    pop(
+      "团队模板",
+      `<div class="st-library">${[
+        ["blank", "从空白开始", "自由添加岗位和连接"],
+        ["small", "轻量研发组", "4 个 Harness 会话 · 规划、开发和验证"],
+        ["eight", "一位主管与八位执行者", "Codex 主策 · 4 个 OpenCode 和 4 个 Harness"],
+      ]
+        .map(([k, n, h]) =>
+          b("load", icon(k === "blank" ? "plus" : "users", 18) + `<div>${n}<small>${h}</small></div>`, k, "st-entry"),
+        )
+        .join("")}
+ <small>我的模板 · ${templates.length}</small>
+ ${templates.map((t) => `<div class="st-row">${b("load", icon("box") + `<div>${esc(t.name)}<small>${t.spec.roles.length} 岗位 · ${t.spec.sessions.length} 会话 · ${t.spec.steps.length} 步</small></div>`, t.id, "st-entry")}${b("delete", "删除", t.id, "small")}</div>`).join("")}
+ </div>${dirty ? "<p>载入后会替换当前未保存的设计。</p>" : ""}`,
+    )
+  }
+  function sync() {
+    if (auto) spec.steps = autoSteps(spec)
+    $("#st-info").textContent =
+      spec.roles.length + " 个岗位　·　" + spec.sessions.length + " 个会话　·　" + spec.steps.length + " 个步骤"
+    $("#st-hint").textContent =
+      (auto ? "自动编排" : "自定义流程") + "　/　预计 " + totalCalls() + " 次模型调用（不含重试）"
+  }
+  function customize() {
+    if (!auto) return
+    auto = false
+    for (const step of spec.steps) {
+      const active = step.id === selected.steps
+      step.id = newId()
+      if (active) selected.steps = step.id
+    }
+  }
+  function change() {
+    dirty = true
+    sync()
+  }
+  function addSession(role, runtime = "", copy = null, label = "") {
+    const s = {
+      id: newId(),
+      role,
+      name: unique("sessions", label || uid("roles", role)?.name || "独立会话"),
+      profile: null,
+    }
+    if (runtime) {
+      const p = {
+        id: newId(),
+        runtime,
+        model: copy?.model ?? (runtime === "deepseek-harness" ? "deepseek-flash" : ""),
+        effort: copy?.effort ?? "",
+      }
+      spec.profiles.push(p)
+      s.profile = p.id
+    }
+    spec.sessions.push(s)
+    return s
+  }
+  function addRole(parent, label = "", duty = "", runtime = "") {
+    const r = {
+      id: newId(),
+      name: unique("roles", label || (parent ? "Worker" : spec.roles.length ? "负责人" : "Manager")),
+      department: uid("roles", parent)?.department || "",
+      duty,
+      parent,
+    }
+    spec.roles.push(r)
+    if (runtime) addSession(r.id, runtime)
+    selected.roles = r.id
+    change()
+    return r
+  }
+  function below(id, ancestor) {
+    while (id) {
+      if (id === ancestor) return true
+      id = uid("roles", id)?.parent
+    }
+    return false
+  }
+  function move(id, parent) {
+    if (below(parent, id)) return toast("不能向自己或下属汇报")
+    uid("roles", id).parent = parent || null
+    selected.roles = id
+    change()
+    render()
+  }
+  const field = (key, title, v, max = 40, placeholder = "") =>
+    `<label>${title}<input data-f="${key}" value="${esc(v)}" maxlength="${max}" placeholder="${esc(placeholder)}"></label>`
+  const areaField = (k, t, v, n) =>
+    `<label>${t}<textarea data-f="${k}" rows="3" maxlength="${n}">${esc(v)}</textarea></label>`
+  const select = (k, title, options) => `<label>${title}<select data-f="${k}">${options}</select></label>`
+  const roleOptions = (id, omit) =>
+    pick("", omit ? "无上级 · 顶层" : "暂不分配", id) +
+    spec.roles
+      .filter((r) => !below(r.id, omit))
+      .map((r) => pick(r.id, r.name, id))
+      .join("")
+  const tools = (id) =>
+    pick("", "暂不绑定", id) +
+    data.tools.map((t) => pick(t.runtime, t.name + (t.path ? "" : " · 未检测到"), id)).join("")
+  function modelEditor(s) {
+    const p = prof(s)
+    return `<div class="st-config" data-sid="${s?.id || ""}">${select("tool", "运行工具", tools(p?.runtime))}
+ ${p ? selectionHTML(p.runtime, p.model, p.effort, logins.has(s.id)) : "<small>可先设计空岗，选定工具后再配置会话。</small>"}</div>`
+  }
+  function inspector(r) {
+    if (!r)
+      return `<h2>快速开始</h2><p>01　添加负责人，选择工具和模型。</p><p>02　点击岗位下方的 ＋ 连接下属。</p><p>03　在工作流程里调整步骤和参与者。</p><br>${edit ? "" : b("gallery", icon("box", 15) + " 从模板开始", "", "st-line")}`
+    const team = assigned(r.id)
+    const stages = spec.steps.filter((t) => t.roles.includes(r.id)).map((t) => t.name)
+    return (
+      section("岗位设置", b("remove", "移除岗位", "", "small")) +
+      field("name", "岗位名称", r.name) +
+      `<div class="st-pair">${field("department", "部门", r.department, 40, "可选")}${select("parent", "上级岗位", roleOptions(r.parent, r.id))}</div>` +
+      areaField("duty", "岗位职责", r.duty, 600) +
+      `<div class="st-divider"></div>${section("绑定会话 · " + team.length, b("newSession", icon("plus", 14) + " 会话", r.id, "plain"))}
+ ${team.length <= 1 ? modelEditor(team[0]) : ""}
+ ${team.map((s) => b("session", esc(s.name) + " " + icon("arrow", 14), s.id, "st-link")).join("")}
+ <div class="st-next">${b("child", icon("plus", 14) + " 连接下属", r.id, "st-line")}${b("batch", "批量添加", r.id, "st-line")}</div>${b("tab", esc(stages.join(" · ") || "未参与流程，去设置") + icon("arrow", 13), "steps", "plain st-phase")}`
+    )
+  }
+  function sessionEditor(s) {
+    const p = prof(s)
+    return (
+      section("会话设置", b("remove", "移除会话", "", "small")) +
+      field("name", "会话名", s.name, 48) +
+      select("role", "所属岗位", roleOptions(s.role)) +
+      modelEditor(s) +
+      `<div class="st-divider"></div>${b("clone", "复制为独立会话", s.id, "st-line")}
+ <p>${p ? "可从其他会话复制模型配置，各会话仍独立调整。" : "此会话暂不调用模型。"}</p>` +
+      select(
+        "reuse",
+        "复制模型设置",
+        pick("", "选择来源会话", "") +
+          spec.sessions
+            .filter((a) => a !== s && prof(a))
+            .map((a) => pick(a.id, a.name + " · " + (prof(a).model || tool(prof(a).runtime).name)))
+            .join(""),
+      ) +
+      (edit ? "<p>同一工具内换岗位或模型保留历史。更换工具或解除工具绑定后将重新建立原生会话。</p>" : "")
+    )
+  }
+  function stepEditor(t) {
+    return (
+      section("步骤设置", b("remove", "移除步骤", "", "small")) +
+      field("name", "步骤名称", t.name, 60) +
+      select(
+        "kind",
+        "步骤类型",
+        Object.entries(phaseNames)
+          .map(([k, v]) => pick(k, v, t.kind))
+          .join(""),
+      ) +
+      (t.kind === "gate"
+        ? "<p>暂停并等待你确认，允许退回之前的步骤。</p>"
+        : select(
+            "input",
+            "传给本步的材料",
+            pick("goal", "只看目标", t.input) +
+              pick("previous", "目标和上一步交付", t.input) +
+              pick("all", "目标和全部前序摘要", t.input),
+          ) +
+          `<label>参与岗位 · 同一步并行</label><div class="st-checks">${spec.roles.map((r) => `<label class="choice">${esc(r.name)} · ${assigned(r.id).length} 个会话<input type="checkbox" data-role="${r.id}" ${t.roles.includes(r.id) ? "checked" : ""}></label>`).join("") || "请先添加岗位"}</div>`) +
+      areaField("instruction", t.kind === "gate" ? "确认要求" : "本步指令", t.instruction, 2000) +
+      (t.kind === "plan" ? "<p>本步负责人会结合团队分工提出优化或增岗建议，不会自行增员。</p>" : "") +
+      `<div class="st-next">${b("up", icon("up", 14) + " 上移", "", "st-line")}${b("down", icon("down", 14) + " 下移", "", "st-line")}</div>`
+    )
+  }
+
+  function draw() {
+    clean?.()
+    clean = null
+    if (view === "roles") {
+      clean = mountOrg(
+        area,
+        spec,
+        selected.roles,
+        (id) => {
+          selected.roles = id
+          render()
+        },
+        move,
+        (parent) => {
+          addRole(parent)
+          render()
+          panel.querySelector("input")?.select()
+        },
+      )
+      if (spec.roles.length)
+        area.insertAdjacentHTML("beforeend", b("newRole", icon("plus", 15) + " 顶层岗位", "", "st-float st-line"))
+      return
+    }
+    const steps = view === "steps"
+    const action = steps
+      ? b("auto", "按层级生成", "", "st-line") + b("newStep", icon("plus", 15) + " 添加步骤", "", "primary")
+      : b("newSession", icon("plus", 15) + " 新建会话", "", "primary")
+    const old = area.querySelector(".st-list")?.scrollTop || 0
+    area.innerHTML = `<div class="st-list">
+ ${section(tabs[view], `<div>${action}</div>`)}
+ <p>${steps ? "同一步的岗位并行，后一步等待交付。规划岗按本步选择，末尾始终由你验收。" : "一个岗位可以绑定多个会话。各会话保留自己的模型、强度与历史。"}</p>
+ ${spec[view]
+   .map((item, i) => {
+     let title, sub, tag, mark
+     if (steps) {
+       title = item.name
+       mark = `<b class="st-num">${String(i + 1).padStart(2, "0")}</b>`
+       sub =
+         item.kind === "gate"
+           ? "由你确认或退回"
+           : item.roles.map((id) => uid("roles", id)?.name).join(" · ") || "尚未选择岗位"
+       tag = phaseNames[item.kind]
+     } else {
+       const p = prof(item)
+       mark = p ? av(p.runtime) : icon("users")
+       title = item.name
+       sub = p ? [tool(p.runtime).name, p.model || "工具默认", p.effort].filter(Boolean).join(" · ") : "等待绑定模型"
+       tag = uid("roles", item.role)?.name || "待分配"
+     }
+     return b(
+       "select",
+       mark +
+         `<div><strong>${esc(title)}</strong><small>${esc(sub)}</small></div><span class="badge">${esc(tag)}</span>`,
+       item.id,
+       "st-entry " + (steps ? "st-step " : "") + (item.id === selected[view] ? "st-active" : ""),
+     )
+   })
+   .join("")}
+ </div>`
+    area.firstChild.scrollTop = old
+  }
+  function render() {
+    sync()
+    root.querySelectorAll("[data-st=tab]").forEach((el) => el.classList.toggle("on", el.dataset.key === view))
+    if (!uid(view, selected[view])) selected[view] = spec[view][0]?.id
+    const obj = uid(view, selected[view])
+    panel.innerHTML =
+      view === "roles"
+        ? inspector(obj)
+        : !obj
+          ? "<p>在左侧添加" + (view === "steps" ? "步骤" : "会话") + "后进行编辑。</p>"
+          : view === "sessions"
+            ? sessionEditor(obj)
+            : stepEditor(obj)
+    panel.scrollTop = 0
+    draw()
+  }
+  function detach(s) {
+    if (!s) return
+    const id = s.profile
+    s.profile = null
+    if (!spec.sessions.some((x) => x.profile === id)) spec.profiles = spec.profiles.filter((p) => p.id !== id)
+  }
+  function bind(s, rt, copy = null) {
+    detach(s)
+    if (!rt) return
+    const profile = {
+      id: newId(),
+      runtime: rt,
+      model: copy?.model ?? (rt === "deepseek-harness" ? "deepseek-flash" : ""),
+      effort: copy?.effort || "",
+    }
+    spec.profiles.push(profile)
+    s.profile = profile.id
+  }
+  panel.oninput = (e) => {
+    const x = e.target,
+      obj = uid(view, selected[view])
+    if (!obj) return
+    const k = x.dataset.f
+    if (!k && !x.dataset.role && !x.name) return
+    const seat = uid("sessions", x.closest("[data-sid]")?.dataset.sid)
+    if (view === "steps") customize()
+    if (k === "tool") {
+      if (seat) {
+        bind(seat, x.value)
+        logins.delete(seat.id)
+      } else if (x.value) addSession(obj.id, x.value)
+    } else if (k === "reuse") {
+      const p = prof(uid("sessions", x.value))
+      if (p) bind(obj, p.runtime, p)
+    } else if (x.name === "login") {
+      if (x.checked) logins.add(seat.id)
+      else logins.delete(seat.id)
+    } else if (["effort", "model"].includes(x.name)) {
+      const p = prof(seat)
+      if (spec.sessions.filter((a) => a.profile === p.id).length > 1) bind(seat, p.runtime, p)
+      prof(seat)[x.name] = x.value
+    } else if (x.dataset.role) {
+      obj.roles = x.checked ? [...obj.roles, x.dataset.role] : obj.roles.filter((r) => r !== x.dataset.role)
+    } else if (k) {
+      if (k === "name" && view === "roles" && assigned(obj.id).length === 1 && assigned(obj.id)[0].name === obj.name)
+        assigned(obj.id)[0].name = x.value
+      obj[k] = x.value || (["parent", "role"].includes(k) ? null : "")
+      if (k === "kind" && x.value === "gate") obj.roles = []
+    }
+    change()
+    if (["tool", "kind", "reuse"].includes(k)) render()
+    else if (k !== "duty" && k !== "instruction") draw()
+  }
+  async function handle(op, id) {
+    const item = uid(view, selected[view])
+    switch (op) {
+      case "hide":
+        return hide()
+      case "exit":
+        return quit()
+      case "discard":
+        return $("#modal").close()
+      case "gallery":
+        return library()
+      case "load": {
+        current = templates.find((t) => t.id === id)
+        selected.steps = null
+        selected.sessions = null
+        spec = current ? structuredClone(current.spec) : id === "blank" ? blankSpec() : exampleTeam(id === "eight")
+        auto = id === "blank" || (!!current && spec.steps.length > 0 && spec.steps.every(isAuto))
+        dirty = false
+        view = "roles"
+        selected.roles = null
+        logins.clear()
+        hide()
+        break
+      }
+      case "tab":
+        view = id
+        break
+      case "select":
+        selected[view] = id
+        break
+      case "session":
+        view = "sessions"
+        selected.sessions = id
+        break
+      case "newRole":
+      case "child":
+        addRole(id || null)
+        break
+      case "newSession":
+      case "clone": {
+        const p = op === "clone" ? prof(item) : null
+        const s = addSession(op === "clone" ? item.role : id || null, p?.runtime, p)
+        if (op === "clone" && logins.has(id)) logins.add(s.id)
+        view = "sessions"
+        selected.sessions = s.id
+        change()
+        break
+      }
+      case "batch":
+        return pop(
+          "批量连接到 " + item.name,
+          `<div class="st-pair">${input("岗位前缀", "prefix", "Worker")}<label>数量<input id="st-count" type="number" min="1" max="64" value="4"></label></div>
+ <label>工具<select id="st-rt">${tools("opencode")}</select></label><div id="st-pre">${selectionHTML("opencode")}</div>
+ <p>选定工具后，每个岗位都有独立会话。之后可以单独调整。</p><footer>${b("batchOk", "添加岗位", id, "primary")}</footer>`,
+        )
+      case "batchOk": {
+        const count = Number($("#st-count").value),
+          rt = $("#st-rt").value,
+          base = overlay.querySelector("[name=prefix]").value.trim().slice(0, 34) || "Worker"
+        if (
+          !Number.isInteger(count) ||
+          count < 1 ||
+          spec.roles.length + count > 64 ||
+          (rt && spec.sessions.length + count > 64)
+        )
+          return toast("请检查数量，岗位和会话各最多 64 个")
+        let serial = 1
+        for (let n = 1; n <= count; n++) {
+          while (spec.roles.some((r) => r.name === base + " " + serial)) serial++
+          const role = addRole(id, base + " " + serial++)
+          if (rt) {
+            const s = addSession(role.id, rt, {
+              model: overlay.querySelector("[name=model]").value,
+              effort: overlay.querySelector("[name=effort]").value,
+            })
+            if (overlay.querySelector("[name=login]")?.checked) logins.add(s.id)
+          }
+        }
+        selected.roles = id
+        change()
+        hide()
+        break
+      }
+      case "auto":
+        return pop(
+          "重新编排流程？",
+          "<p>已有步骤会被替换。顶层负责规划，下属执行，有至少两个直属执行岗的中层负责汇总，最后由你验收。</p><footer>" +
+            b("regen", "重新编排", "", "primary") +
+            "</footer>",
+        )
+      case "regen":
+        auto = true
+        change()
+        hide()
+        break
+      case "newStep": {
+        const step = { id: newId(), name: "新步骤", kind: "work", roles: [], instruction: "", input: "previous" }
+        customize()
+        spec.steps.push(step)
+        selected.steps = step.id
+        change()
+        break
+      }
+      case "up":
+      case "down": {
+        const i = spec.steps.indexOf(item),
+          j = i + (op === "up" ? -1 : 1)
+        if (!spec.steps[j]) return
+        customize()
+        spec.steps.splice(i, 1)
+        spec.steps.splice(j, 0, item)
+        change()
+        break
+      }
+      case "remove":
+        return pop(
+          "移除「" + item.name + "」？",
+          (view === "roles" ? "<p>下属改向其上级汇报，原会话保留为待分配，相关步骤移除该岗位。</p>" : "") +
+            "<footer>" +
+            b("hide", "取消") +
+            b("removeOk", "确认移除", "", "danger") +
+            "</footer>",
+        )
+      case "removeOk": {
+        if (view === "roles") {
+          for (const x of spec.roles) if (x.parent === item.id) x.parent = item.parent
+          for (const x of assigned(item.id)) x.role = null
+          for (const x of spec.steps) x.roles = x.roles.filter((r) => r !== item.id)
+        } else if (view === "sessions") {
+          detach(item)
+          logins.delete(item.id)
+        } else customize()
+        spec[view] = spec[view].filter((x) => x !== item)
+        hide()
+        change()
+        break
+      }
+      case "delete":
+        return pop(
+          "删除这个模板？",
+          "<p>已创建的房间不会受影响。</p><footer>" +
+            b("hide", "取消") +
+            b("deleteOk", "删除", id, "danger") +
+            "</footer>",
+        )
+      case "deleteOk": {
+        const t = templates.find((x) => x.id === id)
+        await api("deleteTemplate", { id, revision: t.revision })
+        templates.splice(templates.indexOf(t), 1)
+        if (t === current) current = null
+        return library()
+      }
+      case "save":
+        return pop(
+          "保存团队模板",
+          input("模板名称", "templateName", current?.name || "", "我的团队") +
+            "<p>保留岗位、会话配置、模型和流程。不复制登录选择、对话历史或项目目录。</p><footer>" +
+            (current ? b("saveNew", "另存为", "", "st-line") : "") +
+            b("saveOk", current ? "更新模板" : "保存模板", "", "primary") +
+            "</footer>",
+        )
+      case "saveNew":
+      case "saveOk": {
+        const replace = op === "saveOk" && current
+        const result = await api("saveTemplate", {
+          name: overlay.querySelector("input").value,
+          spec,
+          id: replace ? current.id : undefined,
+          revision: replace ? current.revision : undefined,
+        })
+        if (replace) templates.splice(templates.indexOf(current), 1)
+        current = result.template
+        templates.unshift(current)
+        hide()
+        if (!edit) dirty = false
+        return toast("已保存到「团队模板」")
+      }
+      case "apply": {
+        if (lock) return toast("运行中或已归档的团队可另存模板，结束后才能修改")
+        if (!spec.roles.length) return toast("请先创建岗位")
+        if (edit) {
+          const renewed = initial.seats.filter(
+            (x) =>
+              member(x.member)?.session && member(x.member).agent.runtime !== prof(uid("sessions", x.sid))?.runtime,
+          )
+          if (renewed.length)
+            return pop(
+              "确认更新会话",
+              "<p>" +
+                renewed.map((x) => name(x.member)).join("、") +
+                " 将解除原生会话绑定。原软件数据保留。</p><footer>" +
+                b("hide", "取消") +
+                b("applyOk", "保存团队", "", "primary") +
+                "</footer>",
+            )
+          return handle("applyOk", "")
+        }
+        return pop(
+          "创建项目房间",
+          input("房间名称", "title", current?.name || "", "例如 产品研发") +
+            input("项目目录", "directory", data.workspace) +
+            "<p>请使用可信项目的绝对路径。创建房间不会调用模型。</p><footer>" +
+            b("applyOk", "创建房间", "", "primary") +
+            "</footer>",
+        )
+      }
+      case "applyOk": {
+        if (room !== roomId) return toast("当前房间已切换，请重新打开")
+        const params = { spec, logins: [...logins], revision: initial?.revision, proposal: proposal?.id }
+        if (!edit)
+          Object.assign(params, {
+            name: overlay.querySelector("[name=title]").value,
+            directory: overlay.querySelector("[name=directory]").value,
+          })
+        return act(edit ? "saveFlow" : "createFlow", params)
+      }
+    }
+    render()
+  }
+  root.onclick = async (e) => {
+    const el = e.target.closest("[data-st]")
+    if (!el || submitting) return
+    submitting = true
+    try {
+      await handle(el.dataset.st, el.dataset.key)
+    } catch (err) {
+      toast(err.message)
+    } finally {
+      submitting = false
+    }
+  }
+  overlay.onchange = (e) => {
+    if (e.target.id === "st-rt")
+      $("#st-pre").innerHTML = e.target.value
+        ? selectionHTML(e.target.value, e.target.value === "deepseek-harness" ? "deepseek-flash" : "")
+        : ""
+  }
+  if (proposal) {
+    const m = initial.seats.find((x) => x.member === proposal.manager)
+    addRole(uid("sessions", m?.sid)?.role || null, proposal.name, proposal.duty)
+  }
+  render()
+  if (gallery) library()
+}
+
+function flowControls() {
+  const run = d.run
+  return (
+    (run
+      ? (d.flow.waiting
+          ? btn("gate", "查看交付", "", "primary")
+          : btn(
+              run.state === "paused" ? "resume" : "pause",
+              run.state === "paused" ? (run.usedWakes >= run.maxAutoWakes ? "追加 30 次并恢复" : "恢复") : "暂停",
+              "",
+              "muted",
+            )) + (d.jobs.length ? btn("stop", "停止", "", "danger") : "")
+      : btn("editStudio", icon("sliders", 15) + " 团队", "", "muted") +
+        btn("launch", icon("play", 14) + " 启动流程", "", "primary")) + btn("roomMenu", icon("more"), "", "small")
+  )
+}
+function flowMenu() {
+  modal(
+    esc(d.room.name),
+    "<p>" +
+      esc(d.directory) +
+      "</p>" +
+      btn("editStudio", icon("users") + " 查看团队与流程", "", "line") +
+      (d.room.archivedAt
+        ? btn("restore", "恢复房间", "", "line")
+        : (d.run ? btn("cancel", "取消本轮流程", "", "line") : "") + btn("archive", "归档房间", "", "line")),
+  )
+}
+function flowWelcome() {
+  if (!d.flow)
+    return `<div class="welcome st-home"><div class="st-art">${icon("users", 35)}<i></i>${["codex", "deepseek-harness", "opencode"].map(av).join("")}</div><h1>搭建你的 AI 团队</h1><p>从一个岗位开始，连接执行者，安排工作流程。<br>每个会话都能独立选择工具、模型和推理强度。</p><div class="suggest">${btn("studio", icon("plus", 16) + " 空白创建", "", "primary")}${btn("gallery", icon("box", 16) + " 从模板开始", "", "st-line")}</div>${btn("classic", "使用经典房间 " + icon("arrow", 14), "", "plain")}</div>`
+  const f = d.flow
+  return `<div class="welcome"><div class="st-band">${active()
+    .slice(0, 8)
+    .map((m) => av(m.agent.runtime))
+    .join(
+      "",
+    )}</div><h1>${esc(d.room.name)}</h1><p>${f.spec.roles.length} 个岗位 · ${f.spec.sessions.length} 个会话 · ${f.spec.steps.length} 个步骤</p><div class="suggest">${btn("editStudio", icon("users", 16) + " 编辑团队", "", "st-line")}${btn("launch", icon("play", 15) + " 启动流程", "", "primary")}</div></div>`
+}
+function flowSide() {
+  const f = d.flow,
+    t = d.run
+  const proposals = f.proposals.length
+    ? btn("proposals", icon("spark", 16) + " 岗位建议 · " + f.proposals.length, "", "line")
+    : ""
+  const edit = btn("editStudio", icon("sliders", 15) + (t ? " 查看设计" : " 编辑团队"), "", "plain")
+  const status = t
+    ? `<div class="mode"><div><strong>${state[t.state]} · ${t.usedWakes} / ${t.maxAutoWakes} 次</strong><p>${esc(t.objective)}</p></div></div>`
+    : ""
+  const gate = f.waiting ? btn("gate", "查看交付并决定", "", "primary") : ""
+  if (tab === "决策") return proposals + gate || empty("暂无待决定事项", "需要人工确认时，流程会在此等候。")
+  if (tab === "任务")
+    return `<div class="row"><h3>工作流程</h3>${edit}</div>${status}${gate}${f.spec.steps
+      .map(
+        (step, i) =>
+          `<div class="card"><small>${i + 1} · ${phaseNames[step.kind]} ${t ? (i < f.idx ? " · 已完成" : i === f.idx ? " · 当前环节" : "") : ""}</small><strong>${esc(step.name)}</strong><p>${esc(step.instruction)}</p>${f.results
+            .filter((x) => x.idx === i)
+            .map(flowResult)
+            .join("")}</div>`,
+      )
+      .join("")}`
+  return `<div class="row"><h3>团队 · ${active().length} 会话</h3>${edit}</div>${status}${gate}${proposals}${usageStrip()}
+ ${active()
+   .map((m) =>
+     btn(
+       "member",
+       av(m.agent.runtime) +
+         `<div><strong>${name(m.id)}</strong><small>${m.job && m.job !== m.name ? esc(m.job) + " · " : ""}${esc(m.model || tool(m.agent.runtime).name)}</small></div>${d.jobs.some((j) => j.member === m.id) ? '<i class="dot"></i>' : ""}`,
+       m.id,
+       "member",
+     ),
+   )
+   .join("")}
+ <hr>${btn("tab", icon("arrow", 16) + " 查看 " + f.spec.steps.length + " 步流程", "任务", "line")}`
+}
+function flowResult(x) {
+  return `<details class="st-result"><summary>${name(x.member)}</summary><div class="text">${esc(x.body)}</div>${x.artifact ? btn("artifact", "查看 diff", x.artifact, "plain") : ""}</details>`
+}
+function flowMember(m) {
+  const j = d.jobs.find((x) => x.member === m.id)
+  modal(
+    name(m.id),
+    `<div class="line">${av(m.agent.runtime)}${tool(m.agent.runtime).name} · ${esc(m.model || "默认")} · ${esc(m.effort || "默认")}</div><strong>${esc(m.job)}</strong><p>${esc(m.duty)}</p><p>${esc(m.session || "首次工作后绑定会话")}</p>${m.agent.runtime === "deepseek-harness" && !j && !d.room.archivedAt ? btn("login", m.login ? "改用环境配置" : "使用 Harness 已保存的登录", m.id, "line") : ""}${j ? "<p>" + esc(j.preview || "工作中…") + "</p>" : ""}<footer>${btn("editStudio", "团队设计", "", "muted")}${!d.run && !d.room.archivedAt ? btn("reply", "单独联系", m.id, "primary") : ""}</footer>`,
+  )
+}
+const flowActions = [
+  "gallery",
+  "editStudio",
+  "launch",
+  "gate",
+  "flowConfirm",
+  "flowBack",
+  "proposals",
+  "adopt",
+  "dismissProposal",
+]
+async function runFlowAction(op, id) {
+  const f = d.flow
+  if (op === "gallery") {
+    closeSides()
+    return studio(false, true)
+  }
+  if (op === "editStudio") return studio(true)
+  if (op === "proposals")
+    return modal(
+      "岗位建议",
+      f.proposals
+        .map(
+          (x) =>
+            `<div class="card"><small>${name(x.manager)} 提议增设</small><strong>${esc(x.name)}</strong><p>${esc(x.duty)}</p><p>${esc(x.reason)}</p><footer>${btn("dismissProposal", "忽略", x.id, "muted")}${!d.room.archivedAt && !d.run ? btn("adopt", "加入画布草稿", x.id, "primary") : "本轮结束后可加入画布"}</footer></div>`,
+        )
+        .join(""),
+    )
+  if (op === "adopt")
+    return studio(
+      true,
+      false,
+      f.proposals.find((x) => x.id === id),
+    )
+  if (op === "dismissProposal") return act(op, { proposal: id })
+  if (op === "launch") {
+    const missing = f.spec.sessions.find(
+      (s) =>
+        f.spec.steps.some((t) => t.roles.includes(s.role)) &&
+        !tool(f.spec.profiles.find((p) => p.id === s.profile)?.runtime)?.path,
+    )
+    if (missing)
+      return modal(
+        "请检查参与会话",
+        `<p>${esc(missing.name)} 尚未绑定可用的本机工具。</p>${btn("editStudio", "去配置", "", "primary")}`,
+      )
+    return modal(
+      "启动工作流程",
+      form(
+        "startFlow",
+        `<input type="hidden" name="revision" value="${f.revision}"><p>${esc(f.spec.steps.map((t) => t.name).join(" → "))}</p>
+ <label>本轮目标<textarea name="goal" rows="5" placeholder="说明要交付什么、允许修改的范围和验收标准" required maxlength="5000"></textarea></label>
+ <p>预计 ${f.calls} 次会话调用，每批最多 4 个并行。使用本机账户，可能产生费用。</p>`,
+        "开始执行",
+      ),
+    )
+  }
+  if (op === "gate") {
+    const step = f.spec.steps[f.idx]
+    const choices = f.spec.steps
+      .slice(0, f.idx)
+      .map((x, i) => (x.kind === "gate" ? "" : pick(i, x.name)))
+      .join("")
+    return modal(
+      esc(step?.name || "交付验收"),
+      `<div id="st-gate" data-run="${d.run.id}" data-v="${f.version}"><p>${esc(step?.instruction || d.run.objective)}</p>
+ ${f.spec.steps
+   .slice(0, f.idx)
+   .map((t, i) =>
+     t.kind === "gate"
+       ? ""
+       : `<label>${esc(t.name)}</label>${f.results
+           .filter((x) => x.idx === i)
+           .map(flowResult)
+           .join("")}`,
+   )
+   .join("")}
+ <label>意见<textarea rows="2" maxlength="2000" placeholder="退回时请说明修改要求"></textarea></label>
+ ${choices ? `<label>退回后从该步骤重新执行<select id="st-back"><option value="">选择步骤</option>${choices}</select></label>` : ""}
+ <footer>${choices ? btn("flowBack", "退回", "", "muted") : ""}${btn("flowConfirm", f.idx >= f.spec.steps.length - 1 ? "确认验收" : "确认并继续", "", "primary")}</footer></div>`,
+    )
+  }
+  const el = $("#st-gate")
+  return act("confirmFlow", {
+    run: el.dataset.run,
+    version: Number(el.dataset.v),
+    note: el.querySelector("textarea").value,
+    back: op === "flowBack" ? $("#st-back").value : undefined,
+  })
+}

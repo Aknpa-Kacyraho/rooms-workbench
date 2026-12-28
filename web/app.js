@@ -1,0 +1,932 @@
+const $ = (s) => document.querySelector(s)
+const icons = {
+  plus: "M12 5v14M5 12h14",
+  inbox: "M3 14 6 5h12l3 9v5H3zM3 14h5l2 3h4l2-3h5",
+  box: "M3 5h18v4H3zM5 9v11h14V9M10 13h4",
+  sliders: "M3 7h8m4 0h6M3 17h3m4 0h11M11 5v4h4V5zM6 15v4h4v-4z",
+  hash: "M10 4 6 20M18 4l-4 16M4 9h17M3 15h17",
+  down: "M6 9l6 6 6-6",
+  up: "M12 19V5M5 12l7-7 7 7",
+  pen: "M5 14 16 3l5 5-11 11-6 1zM13 6l5 5",
+  panel: "M3 5h18v14H3zM14 5v14",
+  menu: "M3 6h18M3 12h18M3 18h18",
+  close: "M6 6l12 12M6 18 18 6",
+  more: "M5 12h.2M12 12h.2M19 12h.2",
+  play: "M7 4v16l13-8z",
+  pause: "M8 5v14M16 5v14",
+  stop: "M6 6h12v12H6z",
+  users: "M3 20v-2a6 5 0 0 1 12 0v2M9 4a3.5 3.5 0 1 0 .01 0M16 5q6 3 0 6m1 3q4 1 4 6",
+  folder: "M3 6h7l2 2h9v11H3z",
+  check: "M4 12l5 5L20 6",
+  file: "M6 3h8l5 5v13H6zM14 3v6h5M9 13h6M9 17h5",
+  arrow: "M5 12h14m-6-6 6 6-6 6",
+  copy: "M9 9h11v12H9zM5 16H4V3h11v2",
+  spark: "M12 2q0 10 10 10-10 0-10 10 0-10-10-10 10 0 10-10z",
+  crown: "m3 6 5 5 4-7 4 7 5-5-3 11H6zm4 14h10",
+}
+const icon = (k, n = 18) =>
+  `<svg width="${n}" height="${n}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${k === "more" ? 3 : 1.8}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${icons[k]}"/></svg>`
+document.querySelectorAll("[data-i]").forEach((e) => (e.innerHTML = icon(e.dataset.i)))
+const esc = (v) =>
+  String(v ?? "").replace(
+    /[<>&"']/g,
+    (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&#39;" })[c],
+  )
+const btn = (op, label, id = "", cls = "", title = "") =>
+  `<button type="button" class="${cls}" data-do="${op}" data-id="${esc(id)}" title="${esc(title)}">${label}</button>`
+const av = (r) =>
+  `<b class="avatar ${r}">${r === "opencode" ? '<svg viewBox="0 0 24 24"><path d="M5 3h14v18H5z" fill="currentColor"/><path d="M9 7h6v10H9z" fill="#303634"/><path d="M9 13h6v4H9z" fill="#858b87"/></svg>' : r === "codex" ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"><path d="M6 18C0 16 2 8 7 8c2-7 12-5 12 1 5 3 3 9-1 9H6Z"/><path d="m8 10 3 3-3 3m5-1h3"/></svg>' : r === "deepseek-harness" ? '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M2 9q6-6 13 1 1-6 7-6-3 3-1 5l-3 2q-1 10-10 7-5-2-6-9z"/><path d="M6 10q4 6 9 4" stroke="#e3f0ff" fill="none"/><circle cx="8" cy="10" r="1" fill="white"/></svg>' : "我"}</b>`
+const key = location.hash.slice(1) || sessionStorage.roomsKey
+if (location.hash) {
+  sessionStorage.roomsKey = key
+  history.replaceState(null, "", "/")
+}
+let data,
+  d,
+  room = localStorage.lastRoom || "",
+  tab = "成员",
+  timer,
+  loading = false,
+  busy = false,
+  stick = true,
+  unread = false
+const member = (id) => d.members.find((m) => m.id === id)
+const active = () => d.members.filter((m) => !m.leftAt)
+const name = (id) => esc(member(id)?.name || "已离开成员")
+const tool = (r) => data.tools.find((t) => t.runtime === r)
+const state = {
+  assigned: "已指派",
+  running: "进行中",
+  review: "待审核",
+  done: "已完成",
+  blocked: "阻塞",
+  waiting_decision: "等待决定",
+  cancelled: "已取消",
+  failed: "失败",
+  planning: "规划中",
+  executing: "执行中",
+  verifying: "验证中",
+  reviewing: "审核中",
+  awaiting_acceptance: "待验收",
+  accepted: "已验收",
+  approved: "已处理",
+  rejected: "已拒绝",
+  delivered: "已回复",
+  admitted: "等待回复",
+  queued: "排队中",
+  unknown: "未知",
+  pending: "待决定",
+}
+const drafts = new Map()
+const time = (t) => new Date(t).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })
+function toast(t) {
+  const msg = $("#toast")
+  ;($("#modal").open ? $("#modal") : document.body).append(msg)
+  clearTimeout(timer)
+  $("#toast").hidden = false
+  $("#toast").textContent = t
+  timer = setTimeout(() => ($("#toast").hidden = true), 3800)
+}
+function put(id, v) {
+  const e = $(id)
+  if (e._html !== v) {
+    e.innerHTML = v
+    e._html = v
+    return true
+  }
+}
+async function api(op, fields = {}) {
+  const res = await fetch("/api", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Rooms": key },
+    body: JSON.stringify({ op, room, ...fields }),
+  })
+  const result = await res.json()
+  if (!res.ok) throw Error(result.error)
+  return result
+}
+async function refresh() {
+  if (busy || loading) return
+  loading = true
+  const before = data
+  try {
+    const next = await api("state")
+    if (!busy && data === before) render(next)
+    document.body.classList.remove("offline")
+  } catch (e) {
+    if (!data) put("#feed", `<div class="empty">${esc(e.message)}<br>请重新启动 Rooms。</div>`)
+    document.body.classList.add("offline")
+  } finally {
+    loading = false
+  }
+}
+async function act(op, p = {}) {
+  if (busy) return false
+  busy = true
+  try {
+    const next = await api(op, p)
+    $("#modal").close()
+    render(next)
+    return true
+  } catch (e) {
+    toast(e.message)
+    return false
+  } finally {
+    busy = false
+  }
+}
+function render(next) {
+  const changed = room !== next.detail.room.id
+  if (changed) {
+    if (d) drafts.set(room, [$("#input").value, $("#target").value])
+    tab = "成员"
+    unread = false
+    stick = true
+  }
+  data = next
+  d = data.detail
+  room = d.room.id
+  localStorage.lastRoom = room
+  const r = d.room,
+    arch = r.archivedAt,
+    managed = r.mode === "managed",
+    paused = d.run?.state === "paused",
+    limit = d.run && d.run.usedWakes >= d.run.maxAutoWakes
+  document.body.classList.toggle(
+    "st-first",
+    !arch && !d.flow && r.name === "协作大厅" && !d.messages.length && !active().length,
+  )
+  const list = data.rooms.filter((r) => !r.archivedAt)
+  put(
+    "#rooms",
+    list
+      .map((r) =>
+        btn(
+          "switch",
+          icon("hash") +
+            `<span>${esc(r.name)}</span>` +
+            (r.pending ? `<em>${r.pending}</em>` : r.active ? '<i class="dot"></i>' : ""),
+          r.id,
+          r.id === room ? "selected" : "",
+        ),
+      )
+      .join(""),
+  )
+  put("#count", String(list.length))
+  put("#pending", String(data.rooms.reduce((n, r) => n + r.pending, 0) || ""))
+  put("#connected", data.tools.filter((t) => t.path).length + "/3")
+  put(
+    "#head",
+    `<div><strong>${esc(r.name)}</strong><span class="badge">${arch ? "已归档" : d.flow ? "自定义流程" : d.lean ? "精简协作" : managed ? "管理模式" : "自由模式"}</span></div><button data-do="project" title="${esc(d.directory)}">${icon("folder", 14)}<span>${esc(d.directory)}</span></button>`,
+  )
+  const auto = paused || limit || !d.run ? "resume" : "pause"
+  put(
+    "#controls",
+    arch
+      ? btn("restore", "恢复房间", "", "primary")
+      : d.flow
+        ? flowControls()
+        : `${d.jobs.length ? btn("stop", icon("stop", 15) + "停止", "", "danger") : ""}${managed && !d.stage ? btn("stage", icon("plus", 16) + "启动阶段", "", "primary") : ""}${d.run ? btn(auto, icon(auto === "resume" ? "play" : "pause", 15) + (limit ? "追加 30 次" : paused ? "恢复" : "暂停") + `<span>${d.run.usedWakes}/${d.run.maxAutoWakes}</span>`, "", "muted", "自动唤醒次数，手动消息单独计算") : ""}${d.closed ? btn("resume", "开始新一轮", "", "muted") : ""}${btn("roomMenu", icon("more"), "", "small", "房间选项")}`,
+  )
+  const pending = d.decisions.filter((x) => x.state === "pending")
+  if (d.flow?.waiting) pending.push({ id: "gate" })
+  put(
+    "#tabs",
+    ["成员", "任务", "决策", "产物"]
+      .map((t) =>
+        btn(
+          "tab",
+          t + (t === "决策" && pending.length ? `<em>${pending.length}</em>` : ""),
+          t,
+          t === tab ? "current" : "",
+        ),
+      )
+      .join(""),
+  )
+  put("#side", sideHTML())
+  const feed = $("#feed")
+  if (put("#feed", d.messages.length ? messages() : welcome())) {
+    if (stick || changed) feed.scrollTop = feed.scrollHeight
+    else unread = true
+  }
+  $("#bottom").hidden = !!arch
+  const prev = changed ? drafts.get(room)?.[1] : $("#target").value
+  const options = `${d.lean || d.flow ? "" : '<option value="all">所有成员</option>'}${active()
+    .map((m) => `<option value="${m.id}">${esc(m.name)}</option>`)
+    .join("")}<option value="note">仅记录</option>`
+  if (put("#target", options) || changed)
+    $("#target").value =
+      prev && [...$("#target").options].some((o) => o.value === prev)
+        ? prev
+        : prev || d.lean || d.flow
+          ? "note"
+          : "all"
+  if (d.flow && d.run) $("#target").value = "note"
+  if (changed) $("#input").value = drafts.get(room)?.[0] || ""
+  const jobs = d.jobs.filter((j) => j.started)
+  put(
+    "#activity",
+    (unread ? btn("latest", "↓ 回到最新消息", "", "tag") : "") +
+      (d.flow?.proposals.length
+        ? btn("proposals", icon("spark", 15) + " 岗位建议 " + d.flow.proposals.length, "", "tag")
+        : "") +
+      (d.flow?.waiting
+        ? btn("gate", "查看交付 · 待确认", "", "tag")
+        : pending.length === 1
+          ? btn(
+              "decision",
+              icon("inbox", 15) +
+                (d.lean && pending[0].category === "stage_acceptance" ? "查看交付简报" : "查看待决策"),
+              pending[0].id,
+              "tag",
+            )
+          : pending.length
+            ? btn("inbox", icon("inbox", 15) + pending.length + " 项待决定", "", "tag")
+            : "") +
+      (jobs.length
+        ? btn("jobs", '<i class="dot"></i>' + jobs.map((j) => name(j.member)).join("、") + " 正在工作", "", "tag")
+        : ""),
+  )
+  hint()
+}
+function hint() {
+  const t = $("#target").value,
+    passive = t === "note"
+  $("#note").hidden = !!(d.lean || d.flow) && passive
+  $("#note").classList.toggle("on", passive)
+  $("#hint").textContent = passive
+    ? "仅保存在本地房间，不调用任何模型"
+    : t === "all"
+      ? "将同时唤醒 " + active().length + " 位成员，回复在房间内可见"
+      : "仅唤醒所选成员，回复在房间内可见"
+  $("#send").disabled = !$("#input").value.trim() || (!passive && !active().length)
+}
+function welcome() {
+  if (!d.room.archivedAt && (d.flow || (d.room.name === "协作大厅" && !d.run))) return flowWelcome()
+  if (d.lean && !d.room.archivedAt) return leanWelcome()
+  const team = active()
+  return `<div class="welcome"><div class="illustration"><svg viewBox="0 0 300 128" fill="none"><g stroke="#bed6cd" stroke-dasharray="4 4"><path d="M70 76q60 65 160 0M70 68Q150-6 230 68"/></g><g fill="#79b09b"><path d="M49 33q0 9 8 9-8 0-8 9 0-9-8-9 8 0 8-9M212 22q0 6 6 6-6 0-6 6 0-6-6-6 6 0 6-6"/></g><circle cx="151" cy="103" r="3" fill="#69ab93"/></svg>${["opencode", "codex", "deepseek-harness"].map(av).join("")}</div>
+  <h1>${team.length ? "从这里开始协作" : "邀请第一位成员"}</h1>
+  <p>${team.length ? "让成员同时回答，或用 @ 选择一位成员。<br>选择「仅记录」可以把想法留在房间里。" : "选择本机工具，并为它指定项目目录。"}</p>
+  <div class="suggest">${team.length ? (!d.room.archivedAt ? btn("create", icon("users", 16) + "按岗位组队", "", "primary") + btn("sessions", icon("sliders", 16) + "会话与模型") : "") + btn("prompt", icon("spark", 16) + "一起评审方案", "请从各自的专业视角评审下面的方案，指出主要风险和改进建议。\\n") + btn("prompt", icon("file", 16) + "梳理当前项目", "请只读查看当前项目，简要介绍代码结构、启动方式和待解决的问题。") : btn("add", icon("plus") + "添加成员", "", "primary")}</div></div>`
+}
+function messages() {
+  let last = ""
+  return d.messages
+    .map((m) => {
+      const day = new Date(m.createdAt).toLocaleDateString("zh-CN"),
+        date = day === last ? "" : `<div class="day">${day}</div>`
+      last = day
+      const human = m.senderKind === "human",
+        sys = m.senderKind === "system"
+      const who = member(m.senderMemberId)
+      const receipts = d.deliveries.filter((x) => x.messageId === m.id)
+      return (
+        date +
+        `<article class="${sys ? "system" : ""}">${sys ? '<b class="avatar sys">' + icon("spark") + "</b>" : av(human ? "me" : who?.agent.runtime || "old")}<div><div class="by"><strong>${human ? "我" : sys ? "Rooms" : name(m.senderMemberId)}</strong><time>${time(m.createdAt)}</time>${btn("copy", icon("copy", 15), m.id, "small", "复制内容")}${!d.room.archivedAt && !sys ? btn("quote", "引用", m.id, "small") : ""}${human && !d.room.archivedAt && d.messages.filter((x) => x.parentMessageId === m.id && x.senderKind === "member").length >= 2 ? btn("combine", "汇总回复", m.id, "small") : ""}${who && !who.leftAt && !d.room.archivedAt && !(d.flow && d.run) ? btn("reply", "@ 回复", who.id, "small") : ""}</div>
+ ${m.targets.length ? `<div class="mentions">${m.targets.map((id) => "@" + name(id)).join("　")}</div>` : ""}
+ <div class="text">${esc(m.text)}</div>${receipts.length ? `<div class="receipts">${receipts.map((x) => `<span class="${x.state}">${name(x.memberId)} · ${state[x.state]}</span>`).join("")}</div>` : ""}</div></article>`
+      )
+    })
+    .join("")
+}
+function sideHTML() {
+  if (d.flow && tab !== "产物") return flowSide()
+  const team = active(),
+    arch = d.room.archivedAt
+  if (tab === "成员")
+    return (
+      `<div class="row"><h3>会话 <small>${team.length}</small></h3>${arch ? "" : btn("sessions", icon("sliders", 16) + " 会话与模型", "", "plain") + btn("add", icon("plus", 16), "", "small", "新建会话")}</div>` +
+      (d.lean ? orderedTeam(team) : team)
+        .map((m) => {
+          const jobs = d.jobs.filter((j) => j.member === m.id),
+            toolInfo = tool(m.agent.runtime)
+          return btn(
+            "member",
+            av(m.agent.runtime) +
+              `<div><strong>${esc(m.name)} ${m.role === "manager" ? icon("crown", 15) : ""}</strong><small>${esc(m.job || (m.role === "manager" ? "管理者" : "执行者"))} · ${esc(m.model || toolInfo.name)}${m.effort ? " / " + esc(m.effort) : ""}</small></div><span class="status ${jobs.length ? "working" : ""}"><i class="dot"></i>${jobs.length ? "工作中" : toolInfo.path ? "空闲" : "未安装"}</span>`,
+            m.id,
+            "member" + (d.lean && m.supervisor && m.supervisor !== rChief() ? " sub-seat" : ""),
+            [m.job, m.model, m.effort].filter(Boolean).join(" · "),
+          )
+        })
+        .join("") +
+      usageStrip() +
+      `<hr><div class="row"><h3>协作方式</h3>${arch ? "" : btn("mode", "设置", "", "plain")}</div><div class="mode">${icon(d.room.mode === "flat" ? "users" : "crown", 20)}<div><strong>${d.lean ? "精简协作" : d.room.mode === "flat" ? "自由讨论" : "分工管理"}</strong><p>${d.lean ? "按需派工，分组汇总。主策只在启动及手动点名时参与。" + (d.shareDiff ? "组长可获得差异片段。" : "差异节选默认只在本机查看。") : d.room.mode === "flat" ? "每位成员都可以参与讨论。指定管理者后，可拆分任务、审核结果并提交验收。" : name(d.room.rootManagerMemberId) + " 负责拆分任务和审核结果。最终验收由你决定。"}</p></div></div>${d.stage ? stageCard(d.stage) : ""}`
+    )
+  if (tab === "任务")
+    return (
+      `<div class="row"><h3>阶段与任务</h3>${!arch && !d.stage ? btn(d.room.mode === "flat" ? "mode" : "stage", d.room.mode === "flat" ? "指定管理者" : "启动阶段", "", "plain") : ""}</div>` +
+      (d.stage ? stageCard(d.stage) : d.stages.slice(0, 1).map(stageCard).join("")) +
+      ([...d.tasks]
+        .reverse()
+        .map(
+          (t) =>
+            `<div class="card"><small>${name(t.assignedToMemberId)} · ${state[t.state]}</small><strong>${esc(t.objective)}</strong><p>${esc(t.acceptanceCriteria.join(" · "))}</p>${d.reports
+              .filter((r) => r.taskId === t.id)
+              .map(reportHTML)
+              .join(
+                "",
+              )}${!arch && !["done", "cancelled", "failed", "review"].includes(t.state) ? btn("report", "联系执行者", t.id, "plain") : ""}</div>`,
+        )
+        .join("") || empty("还没有任务", "管理者指派的任务会显示在这里。"))
+    )
+  if (tab === "决策")
+    return (
+      `<div class="row"><h3>决策与验收</h3></div>` +
+      (d.decisions
+        .map((x) =>
+          btn(
+            "decision",
+            `<small>${state[x.state]} · ${d.lean && x.category === "stage_acceptance" ? "团队简报" : name(x.submittedByManagerId)}</small><strong>${esc(x.title)}</strong><p>${esc(x.summary)}</p>`,
+            x.id,
+            "card",
+          ),
+        )
+        .join("") || empty("暂无待决定事项", "人工决策、实测请求和阶段验收会在这里汇总。"))
+    )
+  return (
+    `<div class="row"><h3>共享产物</h3></div>` +
+    (d.artifacts
+      .map((a) =>
+        btn(
+          "artifact",
+          `<small>v${a.version} · ${a.sizeBytes} B</small><strong>${esc(a.name)}</strong><p>${name(a.publisherMemberId)}</p>`,
+          a.id,
+          "card",
+        ),
+      )
+      .join("") || empty("没有共享产物", "成员发布的文本快照会保存在这里。"))
+  )
+}
+const empty = (t, p) => `<div class="empty">${icon("inbox", 30)}<strong>${t}</strong><p>${p}</p></div>`
+const stageCard = (s) =>
+  `<div class="card"><small>${state[s.state]} · 第 ${s.iteration} / ${s.maxIterations} 轮</small><strong>${esc(s.goal)}</strong>${s.criteria.map((c) => `<p>· ${esc(c.description)}</p>`).join("")}${s.autoPaused ? btn("resumeStage", "继续自动推进", "", "plain") : ""}</div>`
+function modal(title, html) {
+  if ($("#toast")) document.body.append($("#toast"))
+  const el = $("#modal")
+  $("#dialog").innerHTML =
+    `<div class="row"><h2>${title}</h2>${btn("dismiss", icon("close"), "", "small", "关闭")}</div>${html}`
+  if (!el.open) el.showModal()
+  el.scrollTop = 0
+}
+const input = (label, n, value = "", placeholder = "", required = true) =>
+  `<label>${label}<input name="${n}" value="${esc(value)}" placeholder="${esc(placeholder)}" ${required ? "required" : ""}></label>`
+const form = (op, body, label) =>
+  `<form data-op="${op}">${body}<footer>${btn("dismiss", "取消", "", "muted")}<button class="primary" type="submit">${label}</button></footer></form>`
+const runtimeOptions = () =>
+  data.tools
+    .map(
+      (t) =>
+        `<option value="${t.runtime}" ${t.path ? "" : "disabled"}>${t.name}${t.path ? "" : "（未找到）"}</option>`,
+    )
+    .join("")
+function chooseMode() {
+  modal(
+    d.lean ? "选择主策" : "协作方式",
+    (d.lean
+      ? "<p>主策只在启动时规划和手动点名时参与。组长负责整理交付简报。</p>"
+      : (active().length > 1 ? btn("leanPicker", icon("spark", 16) + " 启用精简协作", "", "primary") : "") +
+        "<p>传统管理模式下，选择以下成员负责分配、自动审核和阶段检查。</p>") +
+      active()
+        .map((m) =>
+          btn("manage", av(m.agent.runtime) + name(m.id) + (m.role === "manager" ? icon("check") : ""), m.id, "line"),
+        )
+        .join("") +
+      (!active().length ? btn("add", "添加成员", "", "primary") : "") +
+      (d.room.mode === "managed" ? btn("flat", "退出管理，恢复自由讨论", "", "danger") : ""),
+  )
+}
+function evidence(id) {
+  const t = d.tasks.find((t) => t.id === id),
+    r = d.reports.find((r) => r.id === id),
+    a = d.artifacts.find((a) => a.id === id)
+  if (t) return name(t.assignedToMemberId) + " · " + esc(t.objective) + "（" + state[t.state] + "）"
+  if (r) return name(r.workerMemberId) + " · " + esc(r.text)
+  return esc(a?.name || id)
+}
+function decision(id) {
+  const x = d.decisions.find((d) => d.id === id)
+  if (!x) return toast("决策不存在")
+  modal(
+    esc(x.title),
+    `<p class="text">${esc(x.summary)}</p>${d.lean && x.category === "stage_acceptance" ? briefHTML(x) : ""}${x.test ? x.test.steps.map((s, i) => `<p>${i + 1}. ${esc(s)}</p>`).join("") : ""}${
+      x.category === "stage_acceptance"
+        ? d.stageChecks
+            .filter((c) => c.stageId === x.stageId && c.stageRevision === x.stageRevision)
+            .map(
+              (c) =>
+                `<div class="card"><strong>${esc(c.integrationSummary)}</strong>${c.criteriaResults.map((z) => `<p>${esc(d.stages.find((s) => s.id === x.stageId)?.criteria.find((k) => k.id === z.criterionId)?.description || z.criterionId)} · ${esc(z.explanation)}<br>${z.evidenceRefs.map(evidence).join("<br>")}</p>`).join("")}</div>`,
+            )
+            .join("")
+        : ""
+    }` +
+      (x.state === "pending"
+        ? input(
+            d.lean && x.category === "stage_acceptance" ? "补充说明（返工时必填）" : "补充说明（可选）",
+            "note",
+            "",
+            "",
+            false,
+          ) +
+          x.options
+            .map((o) =>
+              btn(
+                "resolve",
+                `<strong>${esc(o.label)} ${x.recommendedOptionId === o.id ? " · 推荐" : ""}</strong>${o.description !== o.label ? `<p>${esc(o.description)}</p>` : ""}`,
+                x.id + "|" + o.id,
+                "card",
+              ),
+            )
+            .join("")
+        : `<strong>${state[x.state]} · ${esc(x.options.find((o) => o.id === x.resolution?.selectedOptionId)?.label)}</strong><p>${esc(x.resolution?.instruction)}</p>`),
+  )
+}
+function togglePanel(show) {
+  document.body.classList.toggle("sideOpen", show)
+  document.body.classList.toggle("sideOff", !show)
+  $("#veil").hidden = !show || innerWidth > 1060
+}
+function closeSides() {
+  document.body.classList.remove("navOpen", "sideOpen")
+  $("#veil").hidden = true
+}
+function target(id) {
+  $("#modal").close()
+  closeSides()
+  $("#target").value = id
+  hint()
+  $("#input").focus()
+}
+function bottom() {
+  stick = true
+  unread = false
+  $("#feed").scrollTop = $("#feed").scrollHeight
+  render(data)
+}
+async function send() {
+  const box = $("#input"),
+    text = box.value,
+    t = $("#target").value
+  if (!text.trim() || busy || $("#send").disabled) return
+  if (await act("send", { target: t, text })) {
+    if (box.value === text) box.value = ""
+    box.style.height = ""
+    hint()
+    bottom()
+    box.focus()
+  }
+}
+function info(m) {
+  if (d.flow) return flowMember(m)
+  const r = m.agent.runtime,
+    j = d.jobs.find((j) => j.member === m.id),
+    locked = d.room.archivedAt
+  modal(
+    name(m.id),
+    `<div class="line">${av(r)} ${tool(r).name} · ${esc(m.model || "默认模型")}</div><p>${esc(m.job)} ${m.supervisor && d.lean ? " · 向 " + name(m.supervisor) + " 汇报" : ""} ${m.effort ? " · 推理 " + esc(m.effort) : ""}</p><p>${esc(m.duty)}</p>${!locked ? btn("configure", icon("sliders", 16) + "岗位与模型", m.id, "plain") : ""}<label>工作目录</label><p>${esc(m.agent.directory)}</p><label>原生会话 ID</label><p>${esc(m.session || "首次成功回复后生成")}</p>${j ? `<p class="text">${esc(j.preview || "请求进行中…")}</p>` + btn("stop", "停止该成员", m.id, "danger") : ""}` +
+      (locked
+        ? ""
+        : `${r === "deepseek-harness" ? `<p>${m.login ? "使用 Harness 已保存的登录。" : "无界面模式默认使用环境中的 API 配置，不会自动读取桌面登录。"}</p>` + btn("login", m.login ? "改用环境配置" : "使用 Harness 已保存的登录", m.id, "muted") : ""}<footer>${btn("remove", "移出房间", m.id, "danger")}${m.role !== "manager" ? btn("manage", d.lean ? "设为主策" : "设为管理者", m.id, "muted") : ""}${btn("reply", "@ 发消息", m.id, "primary")}</footer>`),
+  )
+}
+function detailList(archive) {
+  const list = data.rooms.filter((r) => (archive ? r.archivedAt : r.pending))
+  modal(
+    archive ? "已归档房间" : "待我决定",
+    list
+      .map((r) =>
+        btn(
+          archive ? "switch" : "openDecision",
+          icon(archive ? "box" : "inbox") + esc(r.name) + (archive ? "" : ` · ${r.pending} 项`),
+          r.id,
+          "line",
+        ),
+      )
+      .join("") || empty(archive ? "还没有归档房间" : "全部处理完毕", ""),
+  )
+}
+const warnings = {
+  remove: "仅从本房间移除会话，保留历史记录和原软件的数据。将停止该成员并取消其未完成任务。组员改向主策汇报。",
+  archive: "将停止房间内的工作，取消活动任务及决策，保留历史记录。",
+  flat: "将停止本轮工作，取消进行中的任务、阶段与普通决策。",
+  cancel: "将停止本轮工作，并取消未完成的阶段、任务与决策。",
+  stop: "将终止选中范围内的运行与排队请求。工具已完成的文件修改不会撤销。",
+}
+async function click(op, id) {
+  if (op === "dismiss") {
+    $("#modal").close()
+    return
+  }
+  if (!d) return
+  if (flowActions.includes(op)) return runFlowAction(op, id)
+  if (warnings[op])
+    return modal(
+      op === "remove" ? "移除会话 · " + name(id) : "确认操作",
+      `<p>${warnings[op]}</p><footer>${btn("dismiss", "返回", "", "muted")}${btn("yes-" + op, "确认", id, "danger")}</footer>`,
+    )
+  if (op.startsWith("yes-")) return act(op.slice(4), { member: id })
+  switch (op) {
+    case "send":
+      return send()
+    case "note":
+      return target($("#target").value === "note" && !d.lean && !d.flow ? "all" : "note")
+    case "nav":
+      document.body.classList.add("navOpen")
+      $("#veil").hidden = false
+      break
+    case "close":
+      closeSides()
+      break
+    case "panel":
+      togglePanel(
+        innerWidth <= 1060
+          ? !document.body.classList.contains("sideOpen")
+          : document.body.classList.contains("sideOff"),
+      )
+      break
+    case "tab":
+      tab = id
+      render(data)
+      break
+    case "switch":
+    case "openDecision":
+      closeSides()
+      if ((await act("state", { room: id })) && op === "openDecision") {
+        tab = "决策"
+        render(data)
+        togglePanel(true)
+      }
+      break
+    case "archives":
+    case "inbox":
+      detailList(op === "archives")
+      break
+    case "tools":
+      modal(
+        "工具与连接",
+        `<p>使用本机安装的工具。检测到程序仅表示可启动，账户和模型连接在实际发消息时验证。</p>` +
+          data.tools
+            .map(
+              (t) =>
+                `<div class="line">${av(t.runtime)}<div>${t.name}<small>${esc(t.path || "未找到，请配置启动路径")}</small></div></div>`,
+            )
+            .join("") +
+          "<p>已登录 DeepSeek 桌面版时，可在成员详情中选择使用已保存的登录。工作台不保存密钥。</p>",
+      )
+      break
+
+    case "create":
+    case "studio":
+      closeSides()
+      return studio()
+    case "classic":
+      return teamDialog()
+    case "sessions":
+      return sessionDialog()
+    case "add":
+      return newSession()
+    case "duplicate":
+      return newSession(member(id))
+    case "configure": {
+      const m = member(id)
+      modal(
+        "岗位与模型 · " + name(id),
+        form(
+          "configure",
+          '<input type="hidden" name="member" value="' +
+            id +
+            '">' +
+            input("会话名", "name", m.name) +
+            positionEditor(m) +
+            selectionHTML(m.agent.runtime, m.model, m.effort, m.login) +
+            "<p>下一次调用生效，保留原生会话。模型必须在当前工具中可用。</p>",
+          "保存设置",
+        ),
+      )
+      break
+    }
+    case "usage":
+      return usageDialog()
+    case "brief":
+      return act("brief", { decision: id })
+    case "mode":
+      return chooseMode()
+    case "roomMenu":
+    case "project":
+      if (d.flow) return flowMenu()
+      modal(
+        esc(d.room.name),
+        `<label>项目目录</label><p>${esc(d.directory)}</p><p>自动协作每轮最多唤醒 30 次，手动发送独立计算。暂停后仍可手动发送，已经启动的工作会继续。</p>` +
+          (d.room.archivedAt
+            ? btn("restore", "恢复房间", "", "line")
+            : btn("sessions", "会话与模型", "", "line") +
+              btn("add", "新建会话", "", "line") +
+              btn("mode", "设置管理者", "", "line") +
+              btn(
+                d.closed || d.run?.state === "paused" ? "resume" : "pause",
+                d.closed ? "开始新一轮自动协作" : d.run?.state === "paused" ? "恢复自动协作" : "暂停自动协作",
+                "",
+                "line",
+              ) +
+              (d.run ? btn("cancel", "结束本轮工作", "", "line") : "") +
+              btn("archive", "归档房间", "", "line")),
+      )
+      break
+    case "member":
+      return info(member(id))
+    case "login":
+      return act(op, { member: id, login: !member(id).login })
+    case "leanPicker":
+      return modal(
+        "选择精简协作的主策",
+        "<p>沿用每个会话的模型和历史。初始都向主策汇报，可在「会话与模型」设置组长。切换不会调用模型。</p>" +
+          active()
+            .map((m) =>
+              btn(
+                "enableLean",
+                av(m.agent.runtime) + name(m.id) + " · " + esc(m.model || tool(m.agent.runtime).name),
+                m.id,
+                "line",
+              ),
+            )
+            .join(""),
+      )
+    case "enableLean":
+    case "manage":
+      return act(op, { member: id })
+    case "reply":
+      return target(id)
+    case "report": {
+      const task = d.tasks.find((t) => t.id === id)
+      if (!$("#input").value)
+        $("#input").value =
+          "请核对任务「" +
+          task.objective +
+          "」的当前情况，并按本轮协作格式用 report 汇报真实结果、验证证据或阻塞原因。"
+      target(task.assignedToMemberId)
+      break
+    }
+    case "quote":
+    case "combine": {
+      const origin = d.messages.find((m) => m.id === id)
+      const list =
+        op === "quote"
+          ? [origin]
+          : [origin, ...d.messages.filter((m) => m.parentMessageId === id && m.senderKind === "member")]
+      const quote = list
+        .map(
+          (m) =>
+            "【" + (m.senderKind === "human" ? "我" : member(m.senderMemberId)?.name || "成员") + "】\n" + m.text,
+        )
+        .join("\n\n")
+      const box = $("#input")
+      const content =
+        (box.value ? box.value + "\n\n" : "") +
+        quote +
+        "\n\n" +
+        (op === "combine" ? "请综合上述回复，列出共识、分歧和你建议的下一步。" : "")
+      if (content.length > 64000) return toast("引用内容过长，请复制所需部分")
+      box.value = content
+      box.dispatchEvent(new Event("input"))
+      box.scrollTop = box.scrollHeight
+      if (op === "combine")
+        modal(
+          "选择汇总人",
+          "<p>原问题和回复已放入草稿，确认后再发送。</p>" +
+            active()
+              .map((m) => btn("reply", av(m.agent.runtime) + name(m.id), m.id, "line"))
+              .join(""),
+        )
+      else box.focus()
+      break
+    }
+    case "copy":
+      await navigator.clipboard.writeText(d.messages.find((m) => m.id === id).text)
+      toast("已复制")
+      break
+    case "latest":
+      return bottom()
+    case "prompt":
+      $("#input").value = id.replaceAll("\\n", "\n")
+      $("#input").focus()
+      hint()
+      break
+    case "jobs":
+      modal(
+        "正在工作",
+        d.jobs
+          .map((j) =>
+            btn(
+              "member",
+              `<strong>${name(j.member)}</strong><p>${esc(j.preview || (j.started ? "等待工具回复…" : "排队中"))}</p>`,
+              j.member,
+              "card",
+            ),
+          )
+          .join(""),
+      )
+      break
+    case "stage":
+      modal(
+        "启动阶段",
+        form(
+          "stage",
+          '<label>阶段目标<textarea name="goal" rows="5" placeholder="说明需要交付的结果、允许范围和验收要求" required></textarea></label><p>' +
+            (d.lean
+              ? "启动只通知主策一次，由主策按需派工。执行者自测后逐层提交简报，最终由你验收。"
+              : "启动会立即通知管理者。管理者可以分派任务，检查结果后提交给你验收。") +
+            "</p>",
+          "启动阶段",
+        ),
+      )
+      break
+    case "decision":
+      decision(id)
+      break
+    case "resolve": {
+      const [decision, option] = id.split("|")
+      return act("resolve", { decision, option, task: $("#redo-task")?.value, note: $("[name=note]").value })
+    }
+    case "artifact": {
+      const a = await api(op, { artifact: id })
+      modal(
+        "共享产物",
+        d.artifacts.find((t) => t.id === id)?.mimeType === "text/x-diff"
+          ? diffHTML(a.text)
+          : `<pre>${esc(a.text)}</pre>`,
+      )
+      break
+    }
+    case "restore":
+    case "pause":
+    case "resume":
+    case "resumeStage":
+      return act(op)
+  }
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-do]")
+  if (b) {
+    e.preventDefault()
+    click(b.dataset.do, b.dataset.id || "").catch((err) => toast(err.message))
+  }
+})
+document.addEventListener("submit", (ev) => {
+  ev.preventDefault()
+  const form = ev.target,
+    f = new FormData(form),
+    fields = Object.fromEntries(f)
+  if (form.dataset.op === "create") fields.team = f.getAll("team")
+  if (form.dataset.op === "startFlow") fields.revision = Number(fields.revision)
+  fields.login = f.get("login") === "on"
+  act(form.dataset.op, fields)
+})
+document.addEventListener("change", (e) => {
+  if (e.target.name === "runtime") {
+    $("#model").innerHTML = selectionHTML(e.target.value)
+    $("[name=session]").value = ""
+  }
+  if (e.target.id === "target") hint()
+})
+$("#feed").onscroll = () => {
+  const el = $("#feed")
+  stick = el.scrollTop + el.clientHeight > el.scrollHeight - 50
+  if (stick && unread) {
+    unread = false
+    render(data)
+  }
+}
+$("#input").onkeydown = (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    e.preventDefault()
+    send()
+  }
+}
+$("#input").oninput = (e) => {
+  const box = e.target
+  box.style.height = "auto"
+  box.style.height = Math.min(180, box.scrollHeight) + "px"
+  if (e.data === "@" && box.value === "@" && !(d.flow && d.run)) {
+    box.value = ""
+    modal(
+      "选择收件人",
+      (d.lean || d.flow ? "" : btn("reply", "所有成员", "all", "line")) +
+        active()
+          .map((m) => btn("reply", av(m.agent.runtime) + name(m.id), m.id, "line"))
+          .join("") +
+        btn("reply", "仅记录", "note", "line"),
+    )
+  }
+  hint()
+}
+$("#modal").addEventListener("click", (e) => {
+  if (e.target === $("#modal") && !$("#studio")) $("#modal").close()
+})
+window.addEventListener("resize", () => {
+  if (innerWidth > 1060) closeSides()
+})
+refresh()
+setInterval(refresh, 1800)
+
+function rChief() {
+  return d.room.rootManagerMemberId
+}
+function orderedTeam(team) {
+  const ordered = []
+  function visit(parent) {
+    for (const m of team.filter((m) => m.supervisor === parent && !ordered.includes(m))) {
+      ordered.push(m)
+      visit(m.id)
+    }
+  }
+  visit(null)
+  return ordered.concat(team.filter((m) => !ordered.includes(m)))
+}
+function positionEditor(m = {}) {
+  const parent = m.supervisor || rChief()
+  return (
+    `<label>岗位<input name="job" maxlength="40" placeholder="例如：前端工程师" value="${esc(m.job)}"></label>
+ <label>职责<textarea name="duty" rows="3" maxlength="600" placeholder="负责的模块、工作方法与交付要求">${esc(m.duty)}</textarea></label>` +
+    (d.lean && m.id !== rChief()
+      ? `<label>向谁汇报<select name="supervisor">${active()
+          .filter((n) => n.id !== m.id)
+          .map((n) => `<option value="${n.id}" ${parent === n.id ? "selected" : ""}>${esc(n.name)}</option>`)
+          .join("")}</select></label>`
+      : "")
+  )
+}
+function leanWelcome() {
+  const groups = new Set(
+    active()
+      .map((m) => m.supervisor)
+      .filter((id) => id && id !== rChief()),
+  ).size
+  return `<div class="welcome lean-welcome">
+ <div class="org">${av(member(rChief()).agent.runtime)}<span></span><div>${active()
+   .filter((m) => m.id !== rChief())
+   .map((m) => av(m.agent.runtime))
+   .join("")}</div></div>
+ <h1>由${name(rChief())}规划，按需派工</h1>
+ <p>${active().length - 1} 个执行岗 · ${groups ? groups + " 个组长逐层汇总" : "直接汇总"}<br>执行者自测并提交差异，主策不自动复查。</p>
+ <div class="suggest">${btn("stage", icon("play", 16) + "启动阶段", "", "primary")}${btn("usage", icon("sliders", 16) + "查看调用量")}</div>
+ </div>`
+}
+function usageStrip() {
+  const total = d.stats.reduce((n, t) => n + t.calls, 0)
+  const plans = d.stats.reduce((n, t) => n + t.plans, 0)
+  return btn(
+    "usage",
+    `<span>房间调用 · ${total} 次</span><span>${d.lean || d.flow ? "规划 " + plans + " 次" : "用量明细"} ${icon("arrow", 13)}</span>`,
+    "",
+    "usage-strip",
+  )
+}
+function usageDialog() {
+  modal(
+    "模型调用与用量",
+    `<p>按房间累计。调用次数按发起的命令计，包含失败请求。Token 仅统计工具返回用量的轮次，缓存命中包含在输入中。</p>` +
+      (d.stats
+        .map(
+          (t) =>
+            `<div class="card"><strong>${name(t.member)} · ${t.calls} 次${t.briefs ? "（含 " + t.briefs + " 次简报评议）" : ""}</strong><p>${t.counted ? "输入 " + t.input.toLocaleString() + " · 输出 " + t.output.toLocaleString() + " · 命中缓存 " + t.cached.toLocaleString() : "工具未提供可统计的单轮用量"}</p><small>${t.counted} / ${t.calls} 轮有用量数据</small></div>`,
+        )
+        .join("") || empty("尚未调用", "创建团队不会启动模型。")),
+  )
+}
+function reportHTML(r) {
+  return `<p class="text">${esc(r.text)}</p>${r.summary ? `<p>验证 · ${esc(r.checks || "未提供")}<br>风险 · ${esc(r.risks || "未说明")}</p><small>${esc(r.summary)}</small>` : ""}${r.artifact ? btn("artifact", icon("file", 14) + "查看 diff", r.artifact, "plain") : ""}`
+}
+function briefHTML(x) {
+  const tasks = d.tasks.filter((t) => x.taskIds.includes(t.id))
+  return `<div class="brief"><p>以下为执行者提交的证据，请核验后决定。</p>
+ ${tasks
+   .map(
+     (t) =>
+       `<details><summary>${name(t.assignedToMemberId)} · ${esc(t.objective)}</summary>${d.reports
+         .filter((r) => r.taskId === t.id && r.createdAt <= x.createdAt)
+         .slice(-1)
+         .map(reportHTML)
+         .join("")}</details>`,
+   )
+   .join("")}
+ ${
+   x.state === "pending"
+     ? `<div class="mode"><div><strong>可选 · 主策评议</strong><p>一次独立调用，只提供目标和简报，不附原始 diff 或历史会话。不会替你验收。</p>${d.reviewed === x.id ? "<strong>已评议 · 建议见房间消息</strong>" : btn("brief", "请主策只看简报", x.id, "muted")}</div></div>
+ <label>返工对象（退回时选择）<select id="redo-task"><option value="">选择任务</option>${tasks.map((t) => `<option value="${t.id}">${name(t.assignedToMemberId)} · ${esc(t.objective)}</option>`).join("")}</select></label>`
+     : ""
+ }</div>`
+}
+function diffHTML(text) {
+  return (
+    '<section id="patch"><small>本轮相对执行前基线的变更节选，仅供核对。</small><pre>' +
+    text
+      .split("\n")
+      .map(
+        (line) =>
+          `<span class="${line.startsWith("+") ? "ins" : line.startsWith("-") ? "del" : line.startsWith("@@") ? "pos" : ""}">${esc(line)}</span>`,
+      )
+      .join("") +
+    "</pre></section>"
+  )
+}

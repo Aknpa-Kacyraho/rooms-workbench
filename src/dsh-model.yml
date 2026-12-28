@@ -1,0 +1,7 @@
+- id: agent-default-model
+  config:
+    provider: !!js process.env.ROOMS_DSH_PROVIDER
+    model: !!js process.env.ROOMS_DSH_MODEL
+    reasoningEffort: !!js process.env.ROOMS_DSH_EFFORT
+- id: session-title-llm
+  disabled: true

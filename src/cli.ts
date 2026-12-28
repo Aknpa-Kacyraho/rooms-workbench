@@ -1,0 +1,341 @@
+import { spawn, spawnSync } from "node:child_process"
+import { existsSync, readFileSync, statSync } from "node:fs"
+import { homedir } from "node:os"
+import { delimiter, dirname, isAbsolute, join } from "node:path"
+import { createInterface } from "node:readline"
+import { fileURLToPath } from "node:url"
+import type { RuntimeKind } from "./types.ts"
+
+export const names = { opencode: "OpenCode", codex: "Codex", "deepseek-harness": "DeepSeek Harness" }
+const keys = { opencode: "OPENCODE", codex: "CODEX", "deepseek-harness": "DSH" }
+const win = process.platform === "win32"
+export function detect(runtime: RuntimeKind) {
+  const custom = process.env["ROOMS_" + keys[runtime]]
+  const name = runtime === "deepseek-harness" ? "dsh" : runtime
+  const paths = (process.env.PATH || "").split(delimiter).filter(isAbsolute)
+  const choices = paths.flatMap((p) => (win ? [".exe", ".cmd"] : [""]).map((ext) => join(p, name + ext)))
+  if (win) {
+    if (runtime === "opencode")
+      choices.push(join(process.env.LOCALAPPDATA || "", "Programs", "@opencode-aidesktop", "opencode-cli.exe"))
+    if (runtime === "deepseek-harness" && process.env.DSH_HOME)
+      choices.push(join(dirname(process.env.DSH_HOME), "dsh.cmd"))
+  }
+  return (custom ? [custom] : choices).find((p) => isAbsolute(p) && statSync(p, { throwIfNoEntry: false })?.isFile())
+}
+
+const variant = /^[a-z0-9][a-z0-9_.-]{0,39}$/i
+const modelName = /^[a-z0-9][a-z0-9_.:-]*(?:\/[a-z0-9][a-z0-9_.:-]*)*$/i
+const deepSeekEfforts = ["off", "low", "high", "max"]
+const codexEfforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
+
+function codexOptions() {
+  const models = new Set<string>()
+  const levels = new Set<string>()
+  try {
+    const file = join(process.env.CODEX_HOME || join(homedir(), ".codex"), "models_cache.json")
+    for (const row of JSON.parse(readFileSync(file, "utf8")).models) {
+      if (row?.visibility !== "list" || typeof row.slug !== "string" || !modelName.test(row.slug)) continue
+      models.add(row.slug)
+      for (const level of row.supported_reasoning_levels ?? []) levels.add(level.effort)
+    }
+  } catch {}
+  const efforts = codexEfforts.filter((level) => levels.has(level))
+  return {
+    models: [...models],
+    efforts: efforts.length ? efforts : ["low", "medium", "high", "xhigh"],
+    hint: "可填写 Codex 模型 ID。不同型号支持的推理强度可能不同。",
+  }
+}
+const codex = codexOptions()
+
+export function selectionOptions(runtime: RuntimeKind): { models: string[]; efforts: string[]; hint: string } {
+  if (runtime === "codex") return codex
+  if (runtime === "opencode")
+    return {
+      models: ["deepseek/deepseek-flash", "deepseek/deepseek-v4-pro", "opencode/deepseek-v4.1-flash-free"],
+      efforts: ["none", "low", "medium", "high", "xhigh", "max"],
+      hint: "填写 provider/model 或 provider/model#variant。DeepSeek 推荐 low、high、max，其他变体依模型而定。",
+    }
+  return {
+    models: ["deepseek-flash", "deepseek-v4-pro"],
+    efforts: [...deepSeekEfforts],
+    hint: "使用已保存登录或单独指定强度时，未选型号默认使用 deepseek-flash。续接留空可能沿用原强度。",
+  }
+}
+
+export function validateSelection(runtime: RuntimeKind, model: string, effort: string): void {
+  if (
+    typeof model !== "string" ||
+    model.length > 160 ||
+    typeof effort !== "string" ||
+    (effort && !variant.test(effort))
+  )
+    throw Error("模型名称或推理强度格式不正确")
+  if (runtime === "opencode") {
+    if (!model && !effort) return
+    const [name, embedded, extra] = model.split("#")
+    if (
+      !modelName.test(name) ||
+      !name.includes("/") ||
+      extra !== undefined ||
+      (embedded !== undefined && !variant.test(embedded))
+    )
+      throw Error("请按 provider/model 或 provider/model#variant 填写 OpenCode 模型")
+    if (embedded && effort && embedded !== effort) throw Error("模型名称中的变体与所选推理强度冲突")
+    return
+  }
+  if (model && !modelName.test(model)) throw Error("模型名称格式不正确")
+  if (runtime === "deepseek-harness" && model.includes("/")) throw Error("请填写 DeepSeek 模型 ID，无需服务商前缀")
+  if (effort && !(runtime === "codex" ? codexEfforts : deepSeekEfforts).includes(effort))
+    throw Error(names[runtime] + " 不支持这种推理强度")
+}
+
+export interface CliInput {
+  runtime: RuntimeKind
+  cwd: string
+  session?: string
+  model?: string
+  effort?: string
+  briefOnly?: boolean
+  previousUsage?: Usage
+  login?: boolean
+  prompt: string
+  signal: AbortSignal
+  preview: (text: string) => void
+}
+export function argsFor({ runtime, session, model = "", effort = "", login, briefOnly }: CliInput) {
+  if (briefOnly && session) throw Error("独立评议不能续接已有会话")
+  if (session && !/^[a-z0-9][a-z0-9_-]{1,159}$/i.test(session)) throw Error("会话 ID 格式不正确")
+  validateSelection(runtime, model, effort)
+  if (runtime === "opencode" && effort && !model.includes("#")) model += "#" + effort
+  const m = model ? ["--model", model] : []
+  if (runtime === "codex")
+    return [
+      "exec",
+      ...(session ? ["resume"] : []),
+      "--skip-git-repo-check",
+      "--json",
+      ...(briefOnly ? ["--ephemeral", "--sandbox", "read-only"] : []),
+      ...m,
+      ...(effort ? ["--effort", effort] : []),
+      ...(session ? [session] : []),
+      "-",
+    ]
+  if (runtime === "opencode")
+    return ["run", "--standalone", "--format", "json", ...m, ...(session ? ["--session", session] : [])]
+  return [
+    "--profile",
+    "headless",
+    ...(login ? ["--patch", fileURLToPath(new URL("./dsh-login.yml", import.meta.url))] : []),
+    ...(login || model || effort ? ["--patch", fileURLToPath(new URL("./dsh-model.yml", import.meta.url))] : []),
+    "--json",
+    "--approval-policy",
+    "never",
+    ...(session ? ["--session-id", session] : []),
+    "-",
+  ]
+}
+
+function command(exe: string, args: string[], runtime: RuntimeKind) {
+  if (win && /\.cmd$/i.test(exe)) {
+    const bin = join(dirname(exe), "node_modules")
+    const entry = join(bin, "@deepseek-ai", "dsh", "lib", "bin.js")
+    if (runtime === "deepseek-harness" && existsSync(entry)) {
+      const node = join(bin, "node-win-x64", "bin", "node.exe")
+      return [existsSync(node) ? node : process.execPath, entry, ...args]
+    }
+    if ([exe, ...args].some((a) => /["&|<>^%!\r\n]/.test(a)))
+      throw Error("启动路径包含批处理特殊字符，请指定原生可执行文件")
+    return [
+      join(process.env.SystemRoot!, "System32", "cmd.exe"),
+      "/d",
+      "/v:off",
+      "/s",
+      "/c",
+      '"' + [exe, ...args].map((a) => '"' + a + '"').join(" ") + '"',
+    ]
+  }
+  return [exe, ...args]
+}
+
+export interface Usage {
+  input: number
+  output: number
+  cached: number
+}
+
+export class Stream {
+  session = ""
+  text = ""
+  done = false
+  error = ""
+  message = ""
+  usage?: Usage
+  private incomplete = false
+  amounts(input: Pick<CliInput, "runtime" | "session" | "previousUsage">): { usage?: Usage; usageTotal?: Usage } {
+    const total = this.usage
+    if (input.runtime !== "codex" || !total) return { usage: total }
+    if (!input.session) return { usage: total, usageTotal: total }
+    const prev = input.previousUsage
+    if (!prev) return { usageTotal: total }
+    const usage = {
+      input: total.input - prev.input,
+      output: total.output - prev.output,
+      cached: total.cached - prev.cached,
+    }
+    if (Object.values(usage).some((n) => !Number.isSafeInteger(n) || n < 0) || usage.cached > usage.input)
+      return { usageTotal: total }
+    return { usage, usageTotal: total }
+  }
+
+  private account(input: number, output: number, cached = 0, written = 0, reasoning = 0) {
+    if (this.incomplete) return
+    if (![input, output, cached, written, reasoning].every((n) => Number.isSafeInteger(n) && n >= 0)) {
+      this.incomplete = true
+      this.usage = undefined
+      return
+    }
+    this.usage ??= { input: 0, output: 0, cached: 0 }
+    this.usage.input += input + cached + written
+    this.usage.output += output + reasoning
+    this.usage.cached += cached
+  }
+  read(runtime: RuntimeKind, line: string) {
+    let e
+    try {
+      e = JSON.parse(line)
+    } catch {
+      return
+    }
+    if (!e || typeof e !== "object") return
+    if (e.type === "error" || e.type === "turn.failed") {
+      this.error = String(e.error?.data?.message || e.error?.message || e.message || "调用失败")
+      return
+    }
+    if (runtime === "codex") {
+      if (e.type === "thread.started") this.session = e.thread_id
+      if (e.type === "item.completed" && e.item?.type === "agent_message") this.text = e.item.text
+      if (e.type === "turn.completed") {
+        this.done = true
+        const u = e.usage
+        const cached = u?.cached_input_tokens ?? 0
+        this.account(u?.input_tokens - cached, u?.output_tokens, cached)
+      }
+    } else if (runtime === "opencode") {
+      if (e.sessionID) this.session = e.sessionID
+      if (e.type === "step_start") this.done = false
+      if (e.type === "text" && typeof e.part?.text === "string") {
+        if (this.message !== e.part.messageID) this.text = ""
+        this.message = e.part.messageID
+        this.text += e.part.text
+      }
+      if (e.type === "step_finish") {
+        this.done = e.part?.reason === "stop" || e.part?.reason === "end_turn"
+        const u = e.part?.tokens
+        this.account(u?.input, u?.output, u?.cache?.read, u?.cache?.write, u?.reasoning)
+      }
+    } else if (e.type === "status" && e.phase === "step_end") {
+      const u = e.usage
+      this.account(u?.inputTokens, u?.outputTokens, u?.cacheReadTokens, u?.cacheWriteTokens)
+    } else if (e.type === "final") {
+      this.done = e.reason?.kind === "completed"
+      this.session = e.sessionId
+      this.text = e.text
+      this.error = e.reason?.error?.message || ""
+    } else if (e.type === "text") this.text = e.text
+  }
+}
+
+function failure(detail: string, code: number | null) {
+  if (/auth|401|403|api.?key|login|sign.?in|credential|登录|密钥/i.test(detail))
+    return "认证失败，请检查此工具的登录状态或模型配置"
+  if (/rate.limit|429|quota|limit reached|credit|balance|余额/i.test(detail))
+    return "请求受限或额度不足，请检查模型账户"
+  if (/session|thread|resume|会话/i.test(detail)) return "会话续接失败，请检查会话 ID、占用情况和项目目录"
+  if (/connect|fetch failed|network|timeout/i.test(detail)) return "连接模型服务失败，请检查网络及服务地址"
+  if (/model|provider/i.test(detail)) return "请检查此工具的默认模型和服务商设置"
+  return "未收到完整回复，退出码 " + (code ?? "未知") + "。请在同一目录检查工具的命令行配置"
+}
+
+export async function runCli(
+  input: CliInput,
+): Promise<{ session: string; text: string; usage?: Usage; usageTotal?: Usage }> {
+  input.signal.throwIfAborted()
+  const exe = detect(input.runtime)
+  if (!exe) throw Error("未找到 " + names[input.runtime] + "，请检查安装路径")
+  const [file, ...args] = command(exe, argsFor(input), input.runtime)
+  const env = { ...process.env }
+  for (const key of Object.keys(env))
+    if (/^ROOMS_|^CODEX_THREAD_ID$|^CODEX_INTERNAL_|^OPENCODE_ROOMS_ADMIN_TOKEN$/.test(key)) delete env[key]
+  if (input.runtime === "deepseek-harness" && (input.login || input.model || input.effort)) {
+    env.ROOMS_DSH_PROVIDER = input.login ? "deepseek-account" : "deepseek-official"
+    env.ROOMS_DSH_MODEL = input.model || "deepseek-flash"
+    if (input.effort) env.ROOMS_DSH_EFFORT = input.effort
+  }
+  const child = spawn(file, args, {
+    cwd: input.cwd,
+    windowsHide: true,
+    windowsVerbatimArguments: win && /cmd\.exe$/i.test(file),
+    env,
+    detached: !win,
+  })
+  const stream = new Stream()
+  let detail = "",
+    reason = "",
+    bytes = 0
+  const stop = (why: string) => {
+    if (reason) return
+    reason = why
+    if (!child.pid || child.exitCode !== null) return
+    if (win)
+      spawnSync(join(process.env.SystemRoot!, "System32", "taskkill.exe"), ["/pid", String(child.pid), "/t", "/f"], {
+        windowsHide: true,
+        timeout: 5000,
+        stdio: "ignore",
+      })
+    else
+      try {
+        process.kill(-child.pid, "SIGKILL")
+      } catch {}
+    child.kill()
+  }
+  const cancel = () => stop("已停止")
+  input.signal.addEventListener("abort", cancel, { once: true })
+  const timer = setTimeout(() => stop("单轮超过 30 分钟，已停止"), 1800000)
+  try {
+    const code = await new Promise<number | null>((resolve, reject) => {
+      child.once("error", () => reject(Error("无法启动命令，请检查路径、项目目录和执行权限")))
+      child.once("exit", (code) => {
+        const guard = setTimeout(() => {
+          child.stdout.destroy()
+          child.stderr.destroy()
+          resolve(code)
+        }, 700)
+        guard.unref()
+        child.once("close", () => clearTimeout(guard))
+      })
+      child.once("close", resolve)
+      child.stdin.on("error", () => {})
+      child.stderr.setEncoding("utf8").on("data", (s) => {
+        detail = (detail + s).slice(-4096)
+      })
+      child.stdout.on("data", (b) => {
+        if ((bytes += b.length) > 32 * 1024 * 1024) stop("输出超过 32 MiB，已停止")
+      })
+      createInterface({ input: child.stdout, crlfDelay: Infinity }).on("line", (line) => {
+        const last = stream.text
+        stream.read(input.runtime, line)
+        if (stream.text && stream.text !== last) input.preview(stream.text.slice(0, 3000))
+      })
+      child.stdin.end(input.prompt + "\n")
+    })
+    if (reason) throw Error(reason)
+    if (code !== 0 || !stream.done || !stream.text?.trim() || !stream.session)
+      throw Error(failure(stream.error + " " + detail, code))
+    if (input.session && stream.session !== input.session) throw Error("工具返回了不同的会话，已阻止混入上下文")
+    return { session: stream.session, text: stream.text, ...stream.amounts(input) }
+  } finally {
+    clearTimeout(timer)
+    input.signal.removeEventListener("abort", cancel)
+  }
+}

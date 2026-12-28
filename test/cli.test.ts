@@ -1,0 +1,131 @@
+import assert from "node:assert/strict"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { test } from "node:test"
+import { argsFor, runCli, selectionOptions, Stream, validateSelection, type CliInput } from "../src/cli.ts"
+import { tmpdir } from "./temp.ts"
+
+const base: CliInput = {
+  runtime: "codex",
+  cwd: process.cwd(),
+  signal: new AbortController().signal,
+  prompt: "仅走标准输入",
+  preview: () => {},
+}
+
+test("OpenCode 分离与内嵌变体均可续接，拒绝混淆或注入参数", () => {
+  const input = { ...base, runtime: "opencode" as const, model: "deepseek/deepseek-v4-pro", session: "ses_12" }
+  const args = argsFor({ ...input, effort: "max" })
+  assert.deepEqual(args, argsFor({ ...input, model: input.model + "#max" }))
+  assert.deepEqual(args.slice(-4), ["--model", input.model + "#max", "--session", "ses_12"])
+  assert.throws(() => argsFor({ ...input, model: input.model + "#high", effort: "max" }))
+  assert.throws(() => argsFor({ ...input, model: "", effort: "max" }))
+  for (const model of ["deepseek", "a/b#x#y", "a/b --auto", "a/b#x&echo", "-a/b", "a/"]) {
+    assert.throws(() => validateSelection("opencode", model, ""))
+  }
+})
+
+test("Codex 原生强度可用于续接，独立评议仅允许新建临时只读会话", () => {
+  const input = { ...base, model: "gpt-5.4", effort: "high" }
+  const args = argsFor({ ...input, session: "test-session" })
+  assert.deepEqual(args.slice(0, 2), ["exec", "resume"])
+  assert.deepEqual(args.slice(-6), ["--model", "gpt-5.4", "--effort", "high", "test-session", "-"])
+  assert.ok(!args.includes("--ephemeral"))
+  assert.deepEqual(argsFor({ ...input, briefOnly: true }).slice(3, 6), ["--ephemeral", "--sandbox", "read-only"])
+  assert.throws(() => argsFor({ ...input, briefOnly: true, session: "test-session" }))
+  assert.throws(() => argsFor({ ...input, effort: "xhigh & whoami" }))
+  assert.throws(() => argsFor({ ...input, model: "gpt-5.4#high" }))
+})
+
+test("DeepSeek 登录与模型补丁独立启用，两个并发进程不共享选择", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cli-"))
+  const original = process.env.ROOMS_DSH
+  const script = join(dir, "fixture.cjs")
+  const win = process.platform === "win32"
+  try {
+    writeFileSync(
+      script,
+      `#!/usr/bin/env node
+const {ROOMS_DSH_MODEL:model,ROOMS_DSH_EFFORT:effort,ROOMS_DSH_PROVIDER:provider}=process.env
+const args=process.argv.slice(2)
+const sessionId=args.includes('--session-id')?args[args.indexOf('--session-id')+1]:'session-new'
+const patches=args.filter(x=>x.endsWith('.yml')).map(x=>require('node:path').basename(x))
+process.stdin.resume().once('end',()=>console.log(JSON.stringify({type:'final',reason:{kind:'completed'},sessionId,text:JSON.stringify({model,effort,provider,patches})})))
+`,
+      { mode: 0o700 },
+    )
+    const exe = win ? join(dir, "fixture.cmd") : script
+    if (win) writeFileSync(exe, '@echo off\r\n"' + process.execPath + '" "%~dp0fixture.cjs" %*\r\n')
+    process.env.ROOMS_DSH = exe
+    const input = { ...base, runtime: "deepseek-harness" as const, cwd: dir }
+    assert.deepEqual(selectionOptions(input.runtime).efforts, ["off", "low", "high", "max"])
+    assert.throws(() => argsFor({ ...input, effort: "xhigh" }))
+    assert.throws(() => argsFor({ ...input, model: "provider/deepseek-flash" }))
+    const [a, b, c] = await Promise.all([
+      runCli({ ...input, login: true, session: "session-1", model: "deepseek-v4-pro", effort: "max" }),
+      runCli({ ...input, effort: "off" }),
+      runCli(input),
+    ])
+    assert.equal(a.session, "session-1")
+    assert.deepEqual(JSON.parse(a.text), {
+      model: "deepseek-v4-pro",
+      effort: "max",
+      provider: "deepseek-account",
+      patches: ["dsh-login.yml", "dsh-model.yml"],
+    })
+    assert.deepEqual(JSON.parse(b.text), {
+      model: "deepseek-flash",
+      effort: "off",
+      provider: "deepseek-official",
+      patches: ["dsh-model.yml"],
+    })
+    assert.deepEqual(JSON.parse(c.text), { patches: [] })
+  } finally {
+    if (original === undefined) delete process.env.ROOMS_DSH
+    else process.env.ROOMS_DSH = original
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("用量统一为含缓存的输入与含推理的输出，Codex 续接按历史差值计算", () => {
+  const stream = new Stream()
+  stream.read(
+    "codex",
+    JSON.stringify({
+      type: "turn.completed",
+      usage: { input_tokens: 50, output_tokens: 15, cached_input_tokens: 20 },
+    }),
+  )
+  const usageTotal = { input: 50, output: 15, cached: 20 }
+  const resumed = { ...base, session: "session-1" }
+  assert.deepEqual(stream.amounts(base), { usage: usageTotal, usageTotal })
+  assert.deepEqual(stream.amounts(resumed), { usageTotal })
+  assert.deepEqual(stream.amounts({ ...resumed, previousUsage: { input: 30, output: 10, cached: 13 } }), {
+    usage: { input: 20, output: 5, cached: 7 },
+    usageTotal,
+  })
+  assert.deepEqual(stream.amounts({ ...resumed, previousUsage: { ...usageTotal, input: 100 } }), { usageTotal })
+  const oc = new Stream()
+  const ds = new Stream()
+  for (let i = 0; i < 2; i++) {
+    oc.read(
+      "opencode",
+      JSON.stringify({
+        type: "step_finish",
+        part: { tokens: { input: 13, output: 2, reasoning: 3, cache: { read: 7, write: 0 } } },
+      }),
+    )
+    ds.read(
+      "deepseek-harness",
+      JSON.stringify({
+        type: "status",
+        phase: "step_end",
+        usage: { inputTokens: 12, outputTokens: 5, cacheReadTokens: 7, cacheWriteTokens: 1 },
+      }),
+    )
+  }
+  assert.deepEqual(oc.usage, { input: 40, output: 10, cached: 14 })
+  assert.deepEqual(ds.usage, oc.usage)
+  ds.read("deepseek-harness", '{"type":"status","phase":"step_end"}')
+  assert.equal(ds.usage, undefined)
+})

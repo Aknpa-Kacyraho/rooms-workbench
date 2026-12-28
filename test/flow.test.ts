@@ -1,0 +1,278 @@
+import assert from "node:assert/strict"
+import { mkdtempSync } from "node:fs"
+import { rm } from "node:fs/promises"
+import { join } from "node:path"
+import { test, type TestContext } from "node:test"
+import { setTimeout as delay } from "node:timers/promises"
+import type { Blueprint } from "../src/blueprint.ts"
+import type { CliInput } from "../src/cli.ts"
+import { Workbench } from "../src/workbench.ts"
+import { tmpdir } from "./temp.ts"
+
+function team(count: number): Blueprint {
+  return {
+    roles: [
+      { id: "lead", name: "策划", department: "产品", duty: "规划目标", parent: null },
+      { id: "dev", name: "研发", department: "工程", duty: "实现功能", parent: "lead" },
+    ],
+    profiles: [
+      { id: "ds", runtime: "deepseek-harness", model: "deepseek-v4-pro", effort: "max" },
+      { id: "cx", runtime: "codex", model: "gpt-5.4", effort: "high" },
+      { id: "oc", runtime: "opencode", model: "deepseek/deepseek-flash", effort: "low" },
+    ],
+    sessions: [
+      ...Array.from({ length: count }, (_, i) => ({ id: "dev" + i, name: "开发" + i, role: "dev", profile: "cx" })),
+      { id: "owner", name: "规划人", role: "lead", profile: "ds" },
+    ],
+    steps: [
+      { id: "plan", name: "规划", roles: ["lead"], instruction: "说明边界", input: "goal", kind: "plan" },
+      { id: "work", name: "实现", roles: ["dev"], instruction: "实现并自测", input: "previous", kind: "work" },
+      { id: "gate", name: "评审", roles: [], instruction: "确认可继续", input: "previous", kind: "gate" },
+      { id: "sum", name: "总结", roles: ["lead"], instruction: "归纳验证证据", input: "all", kind: "summary" },
+    ],
+  }
+}
+
+type Call = {
+  session: string
+  input: CliInput
+  context: { 会话: string; 环节: string; 岗位: string; 人工意见?: string; 材料: { 摘要: string }[] }
+}
+
+async function setup(t: TestContext, spec: Blueprint, respond: (c: Call) => Promise<string>) {
+  const dir = mkdtempSync(join(tmpdir(), "flow-"))
+  const project = join(dir, "work")
+  const calls: Call[] = []
+  const open = () =>
+    Workbench.open(dir, project, async (input) => {
+      const session = input.session ?? "native-" + calls.length
+      const call = { input, session, context: JSON.parse(input.prompt.split("\n").at(-1)!) }
+      calls.push(call)
+      return { session, text: await respond(call) }
+    })
+  let app = await open()
+  t.after(async () => {
+    await app.close()
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  })
+  const created = await app.action({ op: "createFlow", name: "自定义", directory: project, spec, logins: ["owner"] })
+  if (!("detail" in created)) throw Error("没有返回房间")
+  const room = created.detail.room.id
+  const act = (op: string, payload = {}) => app.action({ op, room, ...payload })
+  const flow = () => app.snapshot(room).detail.flow!
+  const run = () => app.service.getActiveRun(room)
+  const review = () => ({ run: run()!.id, version: flow().version })
+  const idle = async () => {
+    for (let i = 0; i < 20 && app.jobs.size; i++) await Promise.all([...app.jobs.values()].map((j) => j.done))
+    assert.equal(app.jobs.size, 0)
+  }
+  const start = () => act("startFlow", { revision: flow().revision, goal: "交付测试项目" })
+  const reopen = async () => {
+    await app.close()
+    app = await open()
+  }
+  return { calls, act, flow, run, review, idle, start, reopen }
+}
+
+test("自定义规划与五个执行会话分批并行，退回只重做指定环节，过期审核不能重复提交", async (t) => {
+  let active = 0,
+    peak = 0
+  let release!: () => void
+  const ready = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const f = await setup(t, team(5), async ({ context }) => {
+    if (context.环节 !== "实现") return context.环节 + "已完成"
+    peak = Math.max(peak, ++active)
+    if (active === 4) release()
+    await Promise.race([ready, delay(2000, undefined, { ref: false })])
+    active--
+    return context.会话 + (context.人工意见 ? "修订版" : "初版") + "\nFILES []"
+  })
+  await f.start()
+  await f.idle()
+  assert.equal(peak, 4)
+  assert.equal(f.run()?.state, "waiting_decision")
+  assert.equal(f.flow().idx, 2)
+  assert.equal(f.calls.length, 6)
+  const leader = f.calls[0].input
+  assert.deepEqual(
+    [leader.runtime, leader.model, leader.effort, leader.login],
+    ["deepseek-harness", "deepseek-v4-pro", "max", true],
+  )
+  const sessions = new Map(f.calls.slice(1).map(({ context, session }) => [context.会话, session]))
+  assert.equal(sessions.size, 5)
+  assert.equal(new Set(sessions.values()).size, 5)
+  for (const { context } of f.calls.slice(1))
+    assert.deepEqual(
+      context.材料.map((m) => m.摘要),
+      ["规划已完成"],
+    )
+  const gate = f.review()
+  await assert.rejects(f.start())
+  await assert.rejects(f.act("saveFlow", { revision: f.flow().revision, spec: team(1) }))
+  await assert.rejects(f.act("send", { target: "all", text: "不要唤醒" }))
+  await f.act("send", { target: "note", text: "仅记录" })
+  assert.deepEqual(f.review(), gate)
+  await assert.rejects(f.act("confirmFlow", { ...gate, back: 1 }))
+  await f.act("confirmFlow", { ...gate, back: 1, note: "补充证据" })
+  await f.idle()
+  await assert.rejects(f.act("confirmFlow", gate))
+  assert.equal(f.calls.length, 11)
+  for (const { input, context } of f.calls.slice(6)) {
+    assert.equal(context.人工意见, "补充证据")
+    assert.equal(input.session, sessions.get(context.会话))
+  }
+  const updated = f.review()
+  await f.reopen()
+  assert.deepEqual(f.review(), updated)
+  await f.act("confirmFlow", updated)
+  await f.idle()
+  const summary = f.calls.at(-1)!
+  assert.equal(summary.context.环节, "总结")
+  assert.equal(summary.input.briefOnly, true)
+  assert.equal(summary.input.session, undefined)
+  const inputs = summary.context.材料.map((m) => m.摘要)
+  assert.equal(inputs.length, 6)
+  assert.equal(inputs.filter((s) => s.endsWith("修订版")).length, 5)
+  assert.equal(f.run()?.state, "waiting_decision")
+  await f.act("confirmFlow", f.review())
+  assert.equal(f.run(), undefined)
+})
+
+test("失败与遇阻均暂停，恢复只重试缺失的并行交付", async (t) => {
+  const spec = team(2)
+  spec.steps = [spec.steps[1]]
+  let attempts = 0
+  const f = await setup(t, spec, async ({ context }) => {
+    if (context.会话 === "开发0") return "已自测"
+    if (++attempts === 1) throw Error("模拟断线")
+    return attempts === 2 ? "BLOCKED 缺少依赖" : "已解决"
+  })
+  await f.start()
+  for (let i = 1; i <= 2; i++) {
+    await f.idle()
+    assert.equal(f.run()?.state, "paused")
+    assert.deepEqual(
+      f.flow().results.map((r) => r.body),
+      ["已自测"],
+    )
+    await f.act("resume")
+  }
+  await f.idle()
+  assert.equal(f.run()?.state, "waiting_decision")
+  assert.equal(f.flow().results.length, 2)
+  assert.equal(f.calls.filter((c) => c.context.会话 === "开发0").length, 1)
+  assert.equal(attempts, 3)
+})
+
+test("同工具改岗续用原生会话，改用另一工具后新建会话", async (t) => {
+  const spec = team(1)
+  spec.sessions.pop()
+  spec.steps = [spec.steps[1]]
+  const f = await setup(t, spec, async () => "已交付")
+  const finish = async () => {
+    await f.start()
+    await f.idle()
+    await f.act("confirmFlow", f.review())
+  }
+  await finish()
+  const revision = f.flow().revision
+  spec.sessions[0].role = "lead"
+  spec.steps[0].roles = ["lead"]
+  spec.profiles[1].effort = "low"
+  await f.act("saveFlow", { revision, spec })
+  await assert.rejects(f.act("saveFlow", { revision, spec }))
+  await f.reopen()
+  await finish()
+  spec.sessions[0].profile = "oc"
+  await f.act("saveFlow", { revision: f.flow().revision, spec })
+  await finish()
+  assert.deepEqual(
+    f.calls.map(({ input, context }) => [input.runtime, input.session, context.岗位, input.effort]),
+    [
+      ["codex", undefined, "研发", "high"],
+      ["codex", "native-0", "策划", "low"],
+      ["opencode", undefined, "策划", "low"],
+    ],
+  )
+})
+
+test("执行中关闭后不自动重放，显式恢复跳过已完成的规划", async (t) => {
+  let started!: () => void
+  const entered = new Promise<void>((resolve) => {
+    started = resolve
+  })
+  let interrupted = false
+  const f = await setup(t, team(1), async ({ input, context }) => {
+    if (context.环节 === "实现" && !interrupted) {
+      started()
+      await new Promise<void>((resolve) => input.signal.addEventListener("abort", () => resolve(), { once: true }))
+      interrupted = true
+      return "不应回写"
+    }
+    return "正常交付"
+  })
+  await f.start()
+  await Promise.race([entered, delay(5000, undefined, { ref: false }).then(() => assert.fail("未进入执行环节"))])
+  await f.reopen()
+  await f.idle()
+  assert.ok(interrupted)
+  assert.equal(f.run()?.state, "paused")
+  assert.deepEqual(
+    f.flow().results.map((r) => r.idx),
+    [0],
+  )
+  assert.equal(f.calls.length, 2)
+  await f.act("resume")
+  await f.idle()
+  assert.deepEqual(
+    f.calls.map((c) => c.context.环节),
+    ["规划", "实现", "实现"],
+  )
+  assert.equal(f.run()?.state, "waiting_decision")
+})
+
+test("主策在规划时提出增岗建议，只传各自任务；建议不直接修改团队，重启后可忽略", async (t) => {
+  const f = await setup(t, team(2), async ({ context }) =>
+    context.环节 === "规划"
+      ? [
+          "共享接口约定",
+          'TASK {"to":"开发0","text":"负责模块甲"}',
+          'TASK {"to":"开发1","text":"负责模块乙"}',
+          'STAFF {"name":"检查员","duty":"独立验证","reason":"缺少回归岗位"}',
+        ].join("\n")
+      : "已验证",
+  )
+  await f.start()
+  await f.idle()
+  assert.equal(f.calls.length, 3)
+  const proposal = f.flow().proposals[0]
+  assert.equal(proposal.name, "检查员")
+  assert.equal(f.flow().spec.roles.length, 2)
+  for (const c of f.calls.slice(1)) {
+    const brief = c.context.材料[0].摘要
+    assert.equal(brief, "共享接口约定\n负责模块" + (c.context.会话 === "开发0" ? "甲" : "乙"))
+  }
+  await f.reopen()
+  assert.equal(f.flow().proposals[0].id, proposal.id)
+  await f.act("dismissProposal", { proposal: proposal.id })
+  assert.equal(f.flow().proposals.length, 0)
+  assert.equal(f.calls.length, 3)
+})
+
+test("中层汇总仅使用本组的工作结果，其他组的内容不进入摘要会话", async (t) => {
+  const spec = team(3)
+  spec.roles.push({ id: "other", name: "其他组", department: "", duty: "", parent: null })
+  spec.sessions[2].role = "other"
+  spec.steps = [
+    { ...spec.steps[1], roles: ["dev", "other", "lead"] },
+    { ...spec.steps[3], id: "auto-summary-1", input: "all" },
+  ]
+  const f = await setup(t, spec, async (c) => c.context.会话 + "的结果")
+  await f.start()
+  await f.idle()
+  const last = f.calls.at(-1)!
+  assert.equal(last.input.briefOnly, true)
+  assert.deepEqual(last.context.材料.map((m) => m.摘要).sort(), ["开发0的结果", "开发1的结果", "规划人的结果"].sort())
+})

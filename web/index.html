@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Rooms · 协作工作台</title>
+    <link rel="icon" href="/mark.svg" />
+    <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/team.css" />
+    <script src="/app.js" defer></script>
+    <script src="/team.js" defer></script>
+    <link rel="stylesheet" href="/org.css" />
+    <link rel="stylesheet" href="/studio.css" />
+    <script src="/org.js" defer></script>
+    <script src="/studio.js" defer></script>
+  </head>
+  <body>
+    <nav id="nav">
+      <div class="brand">
+        <img src="/mark.svg" width="34" alt="" />Rooms<button
+          class="small mobile"
+          data-do="close"
+          data-i="close"
+          title="关闭"
+        ></button>
+      </div>
+      <button class="new" data-do="create"><i data-i="plus"></i>新建房间</button>
+      <div class="label">工作空间</div>
+      <button data-do="gallery"><i data-i="users"></i>团队模板</button>
+      <button data-do="inbox"><i data-i="inbox"></i>待我决定<span id="pending"></span></button>
+      <button data-do="archives"><i data-i="box"></i>已归档</button>
+      <div class="label">我的房间<span id="count"></span></div>
+      <div id="rooms"></div>
+      <button class="settings" data-do="tools"><i data-i="sliders"></i>工具与连接<span id="connected"></span></button>
+      <div class="foot"><span class="dot"></span>本地工作台<span>v0.3</span></div>
+    </nav>
+    <main>
+      <header>
+        <button class="small menu" data-do="nav" data-i="menu" title="房间"></button>
+        <div id="head"></div>
+        <div id="controls"></div>
+        <button class="small desktop" data-do="panel" title="切换协作面板" data-i="panel"></button>
+      </header>
+      <section id="feed" aria-label="房间消息"></section>
+      <div id="bottom">
+        <div id="activity"></div>
+        <div id="composer">
+          <textarea
+            rows="2"
+            id="input"
+            placeholder="发送消息，或输入 @ 选择成员…"
+            maxlength="64000"
+            aria-label="消息"
+          ></textarea>
+          <div class="tools">
+            <div class="target">
+              <span>@</span
+              ><select id="target" aria-label="收件人"></select
+              ><i data-i="down"></i>
+            </div>
+            <button data-do="note" id="note" title="仅记录，不唤醒成员"><i data-i="pen"></i>仅记录</button>
+            <small>Shift + Enter 换行</small><button id="send" data-do="send" title="发送 Enter" data-i="up"></button>
+          </div>
+        </div>
+        <div id="hint"></div>
+      </div>
+    </main>
+    <aside id="panel">
+      <div id="tabs"></div>
+      <div id="side"></div>
+    </aside>
+    <div id="veil" hidden data-do="close"></div>
+    <dialog id="modal"><div id="dialog"></div></dialog>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>
