@@ -430,3 +430,30 @@ body.st-first #feed {
 #st-inspector .st-config .model-options small {
   line-height: 1.5;
 }
+
+#studio .st-budget {
+  font-size: 12px;
+  padding: 3px 0;
+  flex-shrink: 0;
+  color: #136e58;
+}
+#st-hint {
+  color: var(--sub);
+  margin-right: 8px;
+}
+.st-cost {
+  margin-top: 18px;
+}
+.st-cost strong {
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.st-cost b, .st-cost span {
+  color: #136e58;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.st-cost .st-entry {
+  margin-top: 6px;
+  text-align: left;
+}

@@ -7,6 +7,10 @@ import { spawn } from "node:child_process"
 import { Workbench } from "./workbench.ts"
 import { RoomError } from "./service.ts"
 
+import { launchDesktop, ownsConnection } from "./desktop.ts"
+
+const desktop = process.argv.includes("--desktop")
+let windowProcess: ReturnType<typeof launchDesktop> | undefined
 const root = fileURLToPath(new URL("../", import.meta.url))
 const port = 43721,
   host = "127.0.0.1:" + port,
@@ -47,6 +51,14 @@ const server = createServer(async (req, res) => {
   try {
     const file = assets.get(req.url || "")
     if (req.method === "GET" && file) {
+      if (desktop && file === "index.html") {
+        const pid = windowProcess?.pid
+        if (!pid || !req.socket.remotePort || !(await ownsConnection(pid, req.socket.remotePort, port))) {
+          res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" })
+          return res.end("无法验证桌面窗口，请关闭后重试或改用网页启动器。")
+        }
+        res.setHeader("Set-Cookie", "roomsDesktop=" + key + "; Path=/api; HttpOnly; SameSite=Strict")
+      }
       const bytes = readFileSync(join(root, "web", file))
       res.writeHead(200, { "Content-Type": types[file.split(".")[1]] + "; charset=utf-8" })
       return res.end(bytes)
@@ -55,7 +67,7 @@ const server = createServer(async (req, res) => {
       req.url !== "/api" ||
       req.method !== "POST" ||
       req.headers.origin !== origin ||
-      req.headers["x-rooms"] !== key ||
+      (desktop ? !req.headers.cookie?.split(/;\s*/).includes("roomsDesktop=" + key) : req.headers["x-rooms"] !== key) ||
       req.headers["content-type"] !== "application/json"
     )
       return end(403, { error: "请使用启动器打开工作台" })
@@ -83,6 +95,31 @@ server.on("error", () => {
 })
 server.listen(port, "127.0.0.1", async () => {
   app = await Workbench.open(join(root, "data"), join(root, "projects", "起始空间"))
+  const timer = setInterval(() => app.service.escalateStalledTasks(), 30000)
+  let closing = false
+  const stop = async () => {
+    if (closing) return
+    closing = true
+    process.stdin.pause()
+    clearInterval(timer)
+    server.close()
+    server.closeAllConnections()
+    if (windowProcess?.exitCode === null && !windowProcess.killed) windowProcess.kill()
+    await app.close()
+  }
+  process.on("SIGINT", stop)
+  process.on("SIGTERM", stop)
+  if (desktop) {
+    try {
+      windowProcess = launchDesktop(root, origin, stop)
+      console.log("Rooms 桌面版已启动。关闭应用窗口会停止工作台和运行中的任务。")
+    } catch {
+      console.error("无法启动桌面版，请检查 Microsoft Edge 或改用网页启动器。")
+      process.exitCode = 1
+      await stop()
+    }
+    return
+  }
   const url = origin + "/#" + key
   console.log("Rooms 已启动。请保留窗口，按回车重新打开界面，按 Ctrl+C 停止工作台。")
   if (process.argv.includes("--no-open")) console.log(url)
@@ -98,17 +135,4 @@ server.listen(port, "127.0.0.1", async () => {
     open()
     if (process.stdin.isTTY) process.stdin.on("data", open)
   }
-  const timer = setInterval(() => app.service.escalateStalledTasks(), 30000)
-  let closing = false
-  const stop = async () => {
-    if (closing) return
-    closing = true
-    process.stdin.pause()
-    clearInterval(timer)
-    server.close()
-    server.closeAllConnections()
-    await app.close()
-  }
-  process.on("SIGINT", stop)
-  process.on("SIGTERM", stop)
 })

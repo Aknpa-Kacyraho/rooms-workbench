@@ -17,6 +17,7 @@ export function initFlow(db: RoomStore) {
       "CREATE TABLE IF NOT EXISTS designs(room TEXT PRIMARY KEY REFERENCES rooms(id),revision INTEGER NOT NULL,spec TEXT NOT NULL);" +
       "CREATE TABLE IF NOT EXISTS seats(room TEXT REFERENCES rooms(id),sid TEXT,member TEXT UNIQUE REFERENCES members(id),PRIMARY KEY(room,sid));" +
       "CREATE TABLE IF NOT EXISTS flow_runs(run TEXT PRIMARY KEY REFERENCES runs(id),idx INTEGER NOT NULL DEFAULT 0,note TEXT NOT NULL DEFAULT '',version INTEGER NOT NULL DEFAULT 1);" +
+      "CREATE TABLE IF NOT EXISTS flow_corrections(run TEXT REFERENCES runs(id),idx INTEGER,member TEXT REFERENCES members(id),issue TEXT,PRIMARY KEY(run,idx,member));" +
       "CREATE TABLE IF NOT EXISTS flow_results(run TEXT REFERENCES runs(id),idx INTEGER,member TEXT REFERENCES members(id),body TEXT,artifact TEXT,PRIMARY KEY(run,idx,member));",
   )
   db.run("UPDATE runs SET state='paused' WHERE state='running' AND id IN (SELECT run FROM flow_runs)")
@@ -118,24 +119,41 @@ export function flowState(s: RoomService, id: string) {
     calls: designRow.spec.steps.reduce((n, step) => n + targets(designRow.spec, step).length, 0),
   }
 }
-function selectiveBrief(text: string, name: string) {
-  const lines = text.split("\n")
-  const shared: string[] = [],
-    assigned: string[] = []
-  for (const line of lines) {
-    if (!line.startsWith("TASK ")) {
+function splitBrief(text: string) {
+  const shared: string[] = []
+  const tasks = new Map<string, string[]>()
+  let malformed = false
+  for (const line of text.split("\n")) {
+    if (!/^\s*TASK(?:\s|$)/.test(line)) {
       shared.push(line)
       continue
     }
     try {
-      const entry = JSON.parse(line.slice(5))
-      if (typeof entry.to !== "string" || typeof entry.text !== "string" || !entry.text.trim()) return text
-      if (entry.to === name) assigned.push(entry.text)
+      const { to, text: job } = JSON.parse(line.trim().slice(4))
+      if (typeof to !== "string" || !to.trim() || typeof job !== "string" || !job.trim()) malformed = true
+      else tasks.set(to, [...(tasks.get(to) ?? []), job])
     } catch {
-      return text
+      malformed = true
     }
   }
-  return assigned.length ? [...shared, ...assigned].join("\n") : text
+  return { shared, tasks, malformed }
+}
+function selectiveBrief(text: string, name: string) {
+  const { shared, tasks } = splitBrief(text)
+  return [...shared, ...(tasks.get(name) ?? [])].join("\n")
+}
+function assignmentIssue(spec: Blueprint, idx: number, body: string) {
+  const next = spec.steps.slice(idx + 1).find((x) => x.kind !== "gate")
+  if (next?.kind !== "work" || next.input === "goal") return
+  const { tasks, malformed } = splitBrief(body)
+  if (malformed) return "TASK 格式不完整或内容为空"
+  if (!tasks.size) return
+  const names = targets(spec, next).map((x) => x.name)
+  const unknown = [...tasks.keys()].filter((name) => !names.includes(name))
+  const missing = names.filter((name) => !tasks.has(name))
+  return [unknown.length && "未知会话 " + unknown.join("、"), missing.length && "缺少分工 " + missing.join("、")]
+    .filter(Boolean)
+    .join("；")
 }
 function context(s: RoomService, run: string, spec: Blueprint, idx: number, step: Step, seatName: string) {
   if (step.input === "goal") return []
@@ -178,7 +196,7 @@ export function flowPrompt(s: RoomService, e: DeliveryEnvelope) {
   const peers = targets(spec, step)
   const mode =
     step.kind === "plan"
-      ? '本轮担任主策，给出可落地的分工、接口、步骤、文件边界和验收标准，不修改文件。按现有岗位覆盖、重叠和负载主动提出精简的团队优化建议。若确有缺口，按现有人员先分工，在最后单独一行输出一条增岗建议 STAFF {"name":"新岗位名","duty":"职责","reason":"缺口和收益"}，不自动增岗。按会话名单明确分工，不同会话不要写同一文件。先写共用约定和必要的团队优化建议。若下一步是多人执行，再为每位执行者单独一行输出 TASK {"to":"准确会话名","text":"详细步骤、范围、接口、验证"}，每人只看共用约定和自己的 TASK，最后按需输出 STAFF。'
+      ? '本轮担任主策，给出可落地的分工、接口、步骤、文件边界和验收标准，不修改文件。按现有岗位覆盖、重叠和负载主动提出精简的团队优化建议。若确有缺口，按现有人员先分工，在最后单独一行输出一条增岗建议 STAFF {"name":"新岗位名","duty":"职责","reason":"缺口和收益"}，不自动增岗。按会话名单明确分工，不同会话不要写同一文件。先写共用约定和必要的团队优化建议。若下一步是多人执行，必须覆盖后续分工中的全部会话，为每位执行者单独一行输出 TASK {"to":"准确会话名","text":"详细步骤、范围、接口、验证"}，每人只看共用约定和自己的 TASK，最后按需输出 STAFF。'
       : step.kind === "summary"
         ? "只根据材料汇总关键改动、验证证据和风险。不调用工具、不复查代码，控制在 400 字内。"
         : '按岗位和指令执行并自测，报告改动、验证、风险。末尾单独一行 FILES 后跟改动的相对路径 JSON 数组，例如 FILES ["src/main.ts"]。遇阻请以 BLOCKED 开头说明。'
@@ -208,6 +226,15 @@ export function flowPrompt(s: RoomService, e: DeliveryEnvelope) {
       后续分工:
         next && step.kind === "plan"
           ? targets(spec, next).map((p) => [p.name, spec.roles.find((r) => r.id === p.role)?.name])
+          : undefined,
+      分工纠正:
+        step.kind === "plan"
+          ? s.store.get<{ issue: string }>(
+              "SELECT issue FROM flow_corrections WHERE run=? AND idx=? AND member=?",
+              run.id,
+              idx,
+              e.member.id,
+            )?.issue
           : undefined,
       人工意见: note || undefined,
       材料: context(s, run.id, spec, idx, step, seat.name),
@@ -299,8 +326,19 @@ export async function flowReply(
     await status(s, e.roomId, "会话遇阻，已暂停。解决后可恢复，已交付的会话不会重跑。")
     return
   }
+  if (e.metadata.purpose === "plan") {
+    const issue = assignmentIssue(design(db, e.roomId)!.spec, idx, body)
+    if (issue) {
+      db.run("INSERT OR REPLACE INTO flow_corrections VALUES(?,?,?,?)", run.id, idx, e.member.id, clip(issue, 500))
+      if (run.state === "running") s.pauseRun(run.id)
+      await status(s, e.roomId, "派工前已暂停 · " + issue + "。恢复后重新请求未完成的规划，已交付的会话不会重跑。")
+      return
+    }
+  }
   if (valid())
     db.transaction(() => {
+      if (e.metadata.purpose === "plan")
+        db.run("DELETE FROM flow_corrections WHERE run=? AND idx=? AND member=?", run.id, idx, e.member.id)
       db.run("INSERT INTO flow_results VALUES(?,?,?,?,?)", run.id, idx, e.member.id, body, artifact)
       if (proposal)
         db.run(

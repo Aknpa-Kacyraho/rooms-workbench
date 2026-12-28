@@ -1,6 +1,5 @@
 const phaseNames = { plan: "规划", work: "执行", summary: "汇总", gate: "人工确认" }
-const pick = (id, text, chosen) =>
-  `<option value="${esc(id)}" ${id === chosen ? "selected" : ""}>${esc(text)}</option>`
+const pick = (id, text, chosen) => `<option value="${esc(id)}" ${id === chosen ? "selected" : ""}>${esc(text)}</option>`
 const newId = () => crypto.randomUUID()
 const blankSpec = () => ({ roles: [], sessions: [], profiles: [], steps: [] })
 function autoSteps(spec) {
@@ -108,7 +107,8 @@ async function studio(edit = false, gallery = false, proposal = null) {
   const uid = (group, id) => spec[group].find((x) => x.id === id)
   const prof = (s) => uid("profiles", s?.profile)
   const assigned = (r) => spec.sessions.filter((s) => s.role === r)
-  const totalCalls = () => spec.steps.reduce((n, t) => n + t.roles.reduce((v, id) => v + assigned(id).length, 0), 0)
+  const totalCalls = () =>
+    spec.steps.reduce((n, t) => n + t.roles.reduce((v, id) => v + assigned(id).filter(prof).length, 0), 0)
   const unique = (group, base) => {
     let n = 1,
       value = base
@@ -131,7 +131,7 @@ async function studio(edit = false, gallery = false, proposal = null) {
    .join("")}</div>
  <div class="st-actions">${b("save", "保存模板", "", "st-line")}${b("apply", edit ? (lock ? "仅预览" : "保存团队") : "创建房间" + icon("arrow", 15), "", "primary")}${b("exit", icon("close"), "", "small")}</div></div>
  <div class="st-body"><div id="st-area"></div><div id="st-inspector"></div></div>
- <div class="st-foot"><span id="st-info"></span><span id="st-hint"></span></div><div id="st-overlay" hidden></div></div>`,
+ <div class="st-foot"><span id="st-info"></span><button type="button" data-st="budget" class="plain st-budget"><span id="st-hint"></span>调用明细 ${icon("arrow", 13)}</button></div><div id="st-overlay" hidden></div></div>`,
   )
   const root = $("#studio"),
     area = $("#st-area"),
@@ -189,6 +189,46 @@ async function studio(edit = false, gallery = false, proposal = null) {
       spec.roles.length + " 个岗位　·　" + spec.sessions.length + " 个会话　·　" + spec.steps.length + " 个步骤"
     $("#st-hint").textContent =
       (auto ? "自动编排" : "自定义流程") + "　/　预计 " + totalCalls() + " 次模型调用（不含重试）"
+  }
+  function budget() {
+    const groups = new Map()
+    const inactive = []
+    for (const seat of spec.sessions) {
+      const p = prof(seat)
+      const stages = spec.steps.filter((t) => t.roles.includes(seat.role))
+      if (!p || !stages.length) {
+        inactive.push(seat.name + (p ? " · 未参与" : " · 未绑定"))
+        continue
+      }
+      const key = JSON.stringify([p.runtime, p.model, p.effort])
+      if (!groups.has(key)) groups.set(key, { p, count: 0, rows: [] })
+      const group = groups.get(key)
+      group.count += stages.length
+      const detail = stages.map((t) => t.name).join(" → ")
+      group.rows.push(
+        b(
+          "inspectSeat",
+          "<div>" + esc(seat.name) + "<small>" + esc(detail) + "</small></div><span>" + stages.length + " 次</span>",
+          seat.id,
+          "st-entry",
+        ),
+      )
+    }
+    const cards = [...groups.values()].map(({ p, count, rows }) => {
+      const tool = data.tools.find((t) => t.runtime === p.runtime)?.name || p.runtime
+      const label = [tool, p.model || "默认模型", p.effort].filter(Boolean).join(" · ")
+      return '<div class="st-cost">' + section(esc(label), "<b>" + count + " 次</b>") + rows.join("") + "</div>"
+    })
+    pop(
+      "预计调用 " + totalCalls() + " 次",
+      "<p>按工具、模型和推理强度分组。每个会话每参与一步计一次，不含退回与重试。点击会话可调整模型。</p>" +
+        cards.join("") +
+        (inactive.length ? "<p>未计入　" + esc(inactive.join("、")) + "</p>" : "") +
+        (!spec.sessions.length ? "<p>添加会话并配置流程后，这里会显示分工。</p>" : "") +
+        "<footer>" +
+        b("inspectSteps", "调整工作流程", "", "st-line") +
+        "</footer>",
+    )
   }
   function customize() {
     if (!auto) return
@@ -467,6 +507,17 @@ async function studio(edit = false, gallery = false, proposal = null) {
   async function handle(op, id) {
     const item = uid(view, selected[view])
     switch (op) {
+      case "budget":
+        return budget()
+      case "inspectSeat":
+        hide()
+        view = "sessions"
+        selected.sessions = id
+        break
+      case "inspectSteps":
+        hide()
+        view = "steps"
+        break
       case "hide":
         return hide()
       case "exit":

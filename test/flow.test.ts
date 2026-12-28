@@ -36,7 +36,7 @@ function team(count: number): Blueprint {
 type Call = {
   session: string
   input: CliInput
-  context: { 会话: string; 环节: string; 岗位: string; 人工意见?: string; 材料: { 摘要: string }[] }
+  context: { 分工纠正?: string; 会话: string; 环节: string; 岗位: string; 人工意见?: string; 材料: { 摘要: string }[] }
 }
 
 async function setup(t: TestContext, spec: Blueprint, respond: (c: Call) => Promise<string>) {
@@ -275,4 +275,36 @@ test("中层汇总仅使用本组的工作结果，其他组的内容不进入�
   const last = f.calls.at(-1)!
   assert.equal(last.input.briefOnly, true)
   assert.deepEqual(last.context.材料.map((m) => m.摘要).sort(), ["开发0的结果", "开发1的结果", "规划人的结果"].sort())
+})
+
+test("不完整分工在派工前暂停，恢复后仅投递各自任务", async (t) => {
+  let attempt = 0
+  const f = await setup(t, team(2), async ({ context }) => {
+    if (context.环节 !== "规划") return "已验证"
+    const tasks = ['TASK {"to":"开发0","text":"甲"}']
+    if (++attempt === 2) tasks.push("TASK {")
+    if (attempt === 3) tasks.push('TASK {"to":"不存在","text":"乙"}')
+    if (attempt === 4) tasks.push('TASK {"to":"开发1","text":"乙"}')
+    return tasks.join("\n")
+  })
+  await f.start()
+  for (let i = 1; i <= 3; i++) {
+    await f.idle()
+    assert.equal(f.run()?.state, "paused")
+    assert.equal(f.calls.length, i)
+    await f.act("resume")
+  }
+  await f.idle()
+  assert.match(f.calls[1].context.分工纠正 ?? "", /缺少分工 开发1/)
+  assert.match(f.calls[2].context.分工纠正 ?? "", /格式不完整/)
+  assert.match(f.calls[3].context.分工纠正 ?? "", /未知会话 不存在/)
+  assert.equal(f.calls[4].context.分工纠正, undefined)
+  assert.equal(f.run()?.state, "waiting_decision")
+  assert.deepEqual(
+    f.calls
+      .slice(4)
+      .map((c) => c.context.材料[0].摘要)
+      .sort(),
+    ["乙", "甲"],
+  )
 })
