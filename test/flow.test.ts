@@ -525,3 +525,31 @@ test("精简工具不再每轮新建会话，同一岗位跨轮续接并传递�
   assert.equal(f.calls[1].input.localOnly, true)
   assert.deepEqual(f.calls[1].input.mcp, ["github"])
 })
+
+test("因单轮超时暂停的流程在重启后自动恢复并只重试未完成会话", async (t) => {
+  let fail = true
+  const spec = team(2)
+  spec.steps = [spec.steps[1]]
+  const f = await setup(t, spec, async ({ context }) => {
+    if (context.会话 === "开发1" && fail) {
+      fail = false
+      throw Error("单轮超过 30 分钟，已停止")
+    }
+    return "已完成"
+  })
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "paused")
+  assert.equal(f.calls.length, 2)
+  await f.reopen()
+  await f.idle()
+  assert.equal(f.run()?.state, "waiting_decision")
+  assert.equal(f.calls.length, 3)
+  assert.deepEqual(
+    f.calls.slice(2).map((c) => c.context.会话),
+    ["开发1"],
+  )
+  assert.equal(f.flow().results.length, 2)
+  const snap = (await f.act("state")) as any
+  assert.ok(snap.detail.messages.some((m: any) => m.text.includes("自动恢复流程")))
+})

@@ -46,6 +46,7 @@ type Settings = {
   tokens: number
   calls: number
   retries: number
+  timeout: number
   seats: Record<string, { access: Access; calls: number; input: number; output: number; mcp: string[] }>
   cost: number
 }
@@ -70,6 +71,7 @@ const defaults: Settings = {
   tokens: 0,
   calls: 0,
   retries: 0,
+  timeout: 120,
   seats: {},
   cost: 0,
 }
@@ -106,9 +108,12 @@ export class Controls {
       calls: amount(input.calls, 10000),
       cost: amount(input.cost, 1e9, false),
       retries: amount(input.retries, 3),
+      timeout: input.timeout === undefined || input.timeout === "" ? 120 : Number(input.timeout),
       seats: {},
     }
     if (!settings.parallel) throw Error("并发数应为 1 至 8")
+    if (!Number.isInteger(settings.timeout) || settings.timeout < 1 || settings.timeout > 720)
+      throw Error("单轮超时时间应为 1 至 720 分钟")
     if (active && settings.localOnly !== !!current.localOnly) throw Error("请在下一轮开始前切换工具范围")
     if (active && (command !== current.command || settings.isolated !== current.isolated))
       throw Error("运行期间不能切换隔离方式或验证命令")

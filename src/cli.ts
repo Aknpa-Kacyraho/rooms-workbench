@@ -561,6 +561,7 @@ export function opencodeMcpConfig(current: Record<string, any>, global: Record<s
 
 export interface CliInput {
   localOnly?: boolean
+  timeoutMs?: number
   mcp?: string[]
   mcpServers?: string[]
   runtime: RuntimeKind
@@ -865,7 +866,8 @@ export async function runCli(
   }
   const cancel = () => stop("已停止")
   input.signal.addEventListener("abort", cancel, { once: true })
-  const timer = setTimeout(() => stop("单轮超过 30 分钟，已停止"), 1800000)
+  const limit = input.timeoutMs && input.timeoutMs > 0 ? input.timeoutMs : 120 * 60 * 1000
+  const timer = setTimeout(() => stop("单轮超过 " + Math.round(limit / 60000) + " 分钟，已停止"), limit)
   try {
     const code = await new Promise<number | null>((resolve, reject) => {
       child.once("error", () => reject(Error("无法启动命令，请检查路径、项目目录和执行权限")))

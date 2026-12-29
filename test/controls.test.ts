@@ -213,6 +213,14 @@ test("文件未落盘时不记完成，恢复只补缺失会话并携带反馈",
   assert.equal(f.detail().controls.usage?.output, 9)
 })
 
+test("单轮超时默认 120 分钟并可在运行设置调整", async (t) => {
+  const f = await fixture(t)
+  assert.equal(f.detail().controls.settings.timeout, 120)
+  await f.save({ timeout: 240 })
+  assert.equal(f.detail().controls.settings.timeout, 240)
+  await assert.rejects(f.save({ timeout: 0 }), /1 至 720/)
+})
+
 test("运行设置可更改项目目录，同步成员路径并阻止运行中修改", async (t) => {
   const f = await fixture(t)
   const next = realpathSync(mkdtempSync(join(tmpdir(), "moved-")))

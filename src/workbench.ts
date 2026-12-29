@@ -100,6 +100,27 @@ export class Workbench implements AgentAdapter {
         text: "上次关闭时仍有未结束的请求。已停止自动协作，请检查工具里的会话和文件变更，再决定是否继续。",
       })
     }
+    for (const row of db.all<{ id: string; room_id: string }>(
+      "SELECT r.id,r.room_id FROM runs r JOIN flow_runs f ON f.run=r.id WHERE r.state='paused'",
+    )) {
+      const recent = db.all<{ text: string }>(
+        "SELECT text FROM messages WHERE room_id=? AND sender_kind='system' ORDER BY created_at DESC LIMIT 4",
+        row.room_id,
+      )
+      if (!recent.some((m) => /单轮超过\s*\d+\s*分钟，已停止/.test(m.text))) continue
+      try {
+        app.service.resumeRun(row.id)
+        await pump(app.service, row.room_id)
+        await app.service.sendMessage({
+          roomId: row.room_id,
+          senderKind: "system",
+          text:
+            "检测到上次因单轮超时暂停，已自动恢复流程并重试未完成的会话（单轮超时 " +
+            (limits(db, row.room_id).timeout ?? 120) +
+            " 分钟）。",
+        })
+      } catch {}
+    }
     if (!app.service.listRooms().length && !app.service.listArchivedRooms().length) {
       mkdirSync(workspace, { recursive: true })
       await app.create("协作大厅", workspace, [], "")
@@ -337,6 +358,7 @@ export class Workbench implements AgentAdapter {
       )
       const result = await this.execute({
         localOnly,
+        timeoutMs: (rules.timeout ?? 120) * 60 * 1000,
         mcp,
         access,
         scratch: restricted

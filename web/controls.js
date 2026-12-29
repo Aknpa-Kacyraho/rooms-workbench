@@ -159,8 +159,8 @@ function showControls() {
  <p>外部 MCP 默认全部不加载。需要某个功能时，在下方对应会话里只勾选它要用的 MCP；调用该会话时才加载所选，其它保持关闭。</p><div class="rc-cols">
  ${num("parallel", "并行会话", c.parallel, 8, 1, 1)}${num("retries", "执行失败自动重试", c.retries, 3)}
  ${num("calls", "本轮调用上限", c.calls, 10000)}${num("tokens", "本轮 Token 预算", c.tokens)}
- ${num("cost", "本轮估算费用上限", c.cost, 1e9, "any")}</div>
- <p>预算填 0 表示不另设限制。按已回报用量拦截后续调用，在途调用可能超出预算。单价请使用同一币种，不折算缓存优惠。自动重试可能重复写文件。</p>
+ ${num("cost", "本轮估算费用上限", c.cost, 1e9, "any")}${num("timeout", "单轮超时（分钟）", c.timeout ?? 120, 720, "1", 1)}</div>
+ <p>预算填 0 表示不另设限制。按已回报用量拦截后续调用，在途调用可能超出预算。单价请使用同一币种，不折算缓存优惠。自动重试可能重复写文件。单轮超时默认 120 分钟，可设 1 至 720 分钟，已开始的调用不受后续修改影响。</p>
  <h3>会话权限与计价</h3><p>Codex 可选原生沙箱权限。OpenCode、Harness 可在 Windows 便携版限制文件写入，可写模式需 Git 隔离。受限会话使用独立配置目录和环境认证，不加载桌面登录。仍可读取文件及联网。</p>${list}
  <footer>${btn("dismiss", "关闭", "", "muted")}<button class="primary" type="submit">保存设置</button></footer></form>`,
   )
