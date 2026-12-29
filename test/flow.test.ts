@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtempSync } from "node:fs"
+import { mkdtempSync, realpathSync } from "node:fs"
 import { rm } from "node:fs/promises"
 import { join } from "node:path"
 import { test, type TestContext } from "node:test"
@@ -46,7 +46,11 @@ async function setup(t: TestContext, spec: Blueprint, respond: (c: Call) => Prom
   const open = () =>
     Workbench.open(dir, project, async (input) => {
       const session = input.session ?? "native-" + calls.length
-      const call = { input, session, context: JSON.parse(input.prompt.split("\n").at(-1)!) }
+      let context: Call["context"] = {} as Call["context"]
+      try {
+        context = JSON.parse(input.prompt.split("\n").at(-1)!)
+      } catch {}
+      const call = { input, session, context }
       calls.push(call)
       return { session, text: await respond(call) }
     })
@@ -233,7 +237,7 @@ test("执行中关闭后不自动重放，显式恢复跳过已完成的规划",
   assert.equal(f.run()?.state, "waiting_decision")
 })
 
-test("主策在规划时提出增岗建议，只传各自任务；建议不直接修改团队，重启后可忽略", async (t) => {
+test("主策规划里的 STAFF 自动创建岗位和会话，并为缺失的新会话补上 TASK", async (t) => {
   const f = await setup(t, team(2), async ({ context }) =>
     context.环节 === "规划"
       ? [
@@ -246,19 +250,52 @@ test("主策在规划时提出增岗建议，只传各自任务；建议不直�
   )
   await f.start()
   await f.idle()
-  assert.equal(f.calls.length, 3)
-  const proposal = f.flow().proposals[0]
-  assert.equal(proposal.name, "检查员")
-  assert.equal(f.flow().spec.roles.length, 2)
-  for (const c of f.calls.slice(1)) {
-    const brief = c.context.材料[0].摘要
-    assert.equal(brief, "共享接口约定\n负责模块" + (c.context.会话 === "开发0" ? "甲" : "乙"))
-  }
-  await f.reopen()
-  assert.equal(f.flow().proposals[0].id, proposal.id)
-  await f.act("dismissProposal", { proposal: proposal.id })
+  assert.equal(f.calls.length, 4)
   assert.equal(f.flow().proposals.length, 0)
-  assert.equal(f.calls.length, 3)
+  const spec = f.flow().spec
+  assert.ok(spec.roles.some((r) => r.name === "检查员" && r.parent === "lead"))
+  const seat = spec.sessions.find((s) => s.name === "检查员")!
+  assert.ok(seat && spec.profiles.some((p) => p.id === seat.profile && p.runtime === "deepseek-harness"))
+  const checker = f.calls.find((c) => c.context.会话 === "检查员")!
+  assert.match(checker.context.材料[0].摘要, /共享接口约定/)
+  assert.match(checker.context.材料[0].摘要, /独立验证/)
+  assert.ok(!checker.context.材料[0].摘要.includes("负责模块甲"))
+  const dev0 = f.calls.find((c) => c.context.会话 === "开发0")!
+  assert.equal(dev0.context.材料[0].摘要, "共享接口约定\n负责模块甲")
+  await f.reopen()
+  assert.ok(f.flow().spec.roles.some((r) => r.name === "检查员"))
+  assert.equal(f.flow().proposals.length, 0)
+})
+
+test("空闲时主策可通过对话一次新增多个岗位，并可更改项目目录", async (t) => {
+  const next = realpathSync(mkdtempSync(join(tmpdir(), "flow-moved-")))
+  t.after(() => rm(next, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+  const f = await setup(t, team(1), async ({ input, context }) => {
+    if (context.环节) return "已交付"
+    if (input.prompt.includes("更换工作目录")) return '已切换项目目录\nWORKSPACE {"directory":' + JSON.stringify(next) + "}"
+    return '已安排好\nSTAFF {"name":"Worker","duty":"独立开发与自测","reason":"用户要求 4 个执行者","count":4}'
+  })
+  const owner = f.flow().seats.find((x) => x.sid === "owner")!.member
+  await f.act("send", { target: owner, text: "我要 4 个执行者" })
+  await f.idle()
+  const spec = f.flow().spec
+  assert.deepEqual(
+    spec.sessions
+      .filter((s) => s.name.startsWith("Worker "))
+      .map((s) => s.name)
+      .sort(),
+    ["Worker 1", "Worker 2", "Worker 3", "Worker 4"],
+  )
+  assert.equal(spec.profiles.filter((p) => p.runtime === "deepseek-harness").length >= 5, true)
+  const afterStaff = (await f.act("state")) as any
+  assert.ok(afterStaff.detail.messages.some((m: any) => m.text.includes("已自动新增岗位并绑定会话")))
+  const before = f.calls.length
+  await f.act("send", { target: owner, text: "请更换工作目录" })
+  await f.idle()
+  assert.ok(f.calls.length > before)
+  const snap = (await f.act("state")) as any
+  assert.equal(snap.detail.directory, next)
+  assert.ok(snap.detail.members.every((m: any) => m.agent.directory === next))
 })
 
 test("中层汇总仅使用本组的工作结果，其他组的内容不进入摘要会话", async (t) => {

@@ -400,7 +400,7 @@ async function studio(edit = false, gallery = false, proposal = null) {
           ) +
           `<label>参与岗位 · 同一步并行</label><div class="st-checks">${spec.roles.map((r) => `<label class="choice">${esc(r.name)} · ${assigned(r.id).length} 个会话<input type="checkbox" data-role="${r.id}" ${t.roles.includes(r.id) ? "checked" : ""}></label>`).join("") || "请先添加岗位"}</div>`) +
       areaField("instruction", t.kind === "gate" ? "确认要求" : "本步指令", t.instruction, 2000) +
-      (t.kind === "plan" ? "<p>本步负责人会结合团队分工提出优化或增岗建议，不会自行增员。</p>" : "") +
+      (t.kind === "plan" ? "<p>本步负责人可按用户要求或岗位缺口自动新增岗位和执行会话，并加入执行步骤；新岗位默认沿用主策的工具、模型和强度。</p>" : "") +
       `<div class="st-next">${b("up", icon("up", 14) + " 上移", "", "st-line")}${b("down", icon("down", 14) + " 下移", "", "st-line")}</div>`
     )
   }

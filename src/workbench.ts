@@ -6,8 +6,10 @@ import {
   design,
   flowState,
   applyDesign,
+  designChatReply,
   flowPrompt,
   flowReply,
+  isFlowManager,
   pump,
   launchFlow,
   confirmFlow,
@@ -271,6 +273,7 @@ export class Workbench implements AgentAdapter {
     const isolated = state?.run === flowId ? state.isolation?.dirs[member.id] : undefined
     const restricted = runtime !== "codex" && access !== "native"
     const localOnly = !!flowId && !!rules.localOnly
+    const flowDesign = design(this.store, roomId)
     const mcp = rules.seats[member.id]?.mcp ?? []
     const separate = (!!isolated || restricted) && !briefOnly
     const persistent = !!isolated && !restricted && !briefOnly
@@ -348,8 +351,14 @@ export class Workbench implements AgentAdapter {
           ? (isolated
               ? "本轮在独立工作树中，只操作当前工作目录。禁止提交、切换分支或操作其他工作树。请以当前工作树和所附交付材料为准。\n"
               : "") + flowPrompt(s, e)
-          : design(this.store, roomId)
-            ? "请仅回答当前消息，不触发其他会话。\n" + e.text
+          : flowDesign
+            ? (isFlowManager(this.store, roomId, member.id)
+                ? "请仅回答当前消息，不触发其他会话。\n如需按用户明确要求管理团队，只在需要时另起单独一行输出：\n" +
+                  'STAFF {"name":"岗位名","duty":"职责","reason":"原因","count":1}\n' +
+                  'WORKSPACE {"directory":"新的绝对路径"}\n' +
+                  "用户要求新增 N 个执行者时，用 count=N 或逐行 STAFF 一次性创建齐；STAFF 会立即新增岗位和独立会话并加入执行步骤（默认沿用你的工具、模型和强度，可用 runtime/model/effort 指定）。WORKSPACE 会立即切换整个房间的项目目录，仅在用户明确要求时使用。\n" +
+                  e.text
+                : "请仅回答当前消息，不触发其他会话。\n" + e.text)
             : buildPrompt(s, e),
         signal: controller.signal,
         preview: (t) => {
@@ -393,15 +402,8 @@ export class Workbench implements AgentAdapter {
       if (tree && !/^BLOCKED\b/i.test(result.text.trim())) await captureIsolation(tree, member.id, idx)
       if (!valid()) return
       if (e.metadata.flow) await flowReply(s, e, result.text, base, valid)
-      else if (design(this.store, roomId))
-        await s.sendMessage({
-          roomId,
-          senderKind: "member",
-          senderMemberId: member.id,
-          kind: "reply",
-          parentMessageId: String(e.metadata.messageId),
-          text: result.text,
-        })
+      else if (flowDesign)
+        await designChatReply(s, e, result.text, valid, (path) => this.changeDirectory(roomId, path, deliveryId))
       else await acceptReply(s, e, result.text, base, valid)
       if (s.finishDelivery(deliveryId, "delivered") && member.role === "manager" && !this.closing)
         await s.scheduleReconcile(roomId, "manager_idle")
@@ -583,11 +585,14 @@ export class Workbench implements AgentAdapter {
     }
     return this.snapshot(key)
   }
-  private changeDirectory(id: string, path: string) {
+  private changeDirectory(id: string, path: string, ignoreDelivery?: string) {
     const cwd = directory(field(path, 2048))
     const old = this.project(id)
     if (cwd === old) return
-    if (this.service.getActiveRun(id) || this.roomBusy(id) || this.service.getActiveStage(id))
+    const otherJobs = [...this.jobs.values()].some(
+      (j) => j.e.roomId === id && (!ignoreDelivery || j.e.deliveryId !== ignoreDelivery),
+    )
+    if (this.service.getActiveRun(id) || otherJobs || this.service.getActiveStage(id))
       throw Error("请先结束当前流程或阶段再更改项目目录")
     const state = this.controls.record(id)
     if (state?.isolation && !state.cleaned)

@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto"
+import { names, validateSelection } from "./cli.ts"
 import { limits } from "./controls.ts"
 import { ancestors, dependencies, normalize, type Blueprint } from "./blueprint.ts"
 import type { RoomService } from "./service.ts"
 import type { RoomStore } from "./store.ts"
 import type { DeliveryEnvelope } from "./adapter.ts"
+import type { RuntimeKind } from "./types.ts"
 import { clip } from "./handoff.ts"
 import { collectDiff, type Baseline } from "./diff.ts"
 
@@ -245,7 +247,7 @@ export function flowPrompt(s: RoomService, e: DeliveryEnvelope) {
   const policy = limits(s.store, e.roomId)
   const mode =
     step.kind === "plan"
-      ? '本轮担任主策，给出可落地的分工、接口、步骤、文件边界和验收标准，不修改文件。按现有岗位覆盖、重叠和负载主动提出精简的团队优化建议。若确有缺口，按现有人员先分工，在最后单独一行输出一条增岗建议 STAFF {"name":"新岗位名","duty":"职责","reason":"缺口和收益"}，不自动增岗。按会话名单明确分工，不同会话不要写同一文件。先写共用约定和必要的团队优化建议。若下一步是多人执行，必须覆盖后续分工中的全部会话，为每位执行者单独一行输出 TASK {"to":"准确会话名","text":"详细步骤、范围、接口、验证"}，每人只看共用约定和自己的 TASK，最后按需输出 STAFF。'
+      ? '本轮担任主策，给出可落地的分工、接口、步骤、文件边界和验收标准，不修改文件。按现有岗位覆盖、重叠和负载主动提出精简的团队优化建议。如用户明确要求新增岗位或执行者（例如“要 4 个执行者”），或确有岗位缺口，逐行输出 STAFF {"name":"新岗位名","duty":"职责","reason":"缺口和收益","count":1}：工作台会立即创建岗位和独立会话并加入本步之后的执行步骤，默认沿用你的工具、模型和强度，也可在 STAFF 中用 runtime、model、effort 指定；要求 N 个时用 count=N 或逐行输出。按会话名单明确分工，不同会话不要写同一文件。先写共用约定和必要的团队优化建议。若下一步是多人执行，必须覆盖后续分工中的全部会话（包括新增岗位对应的会话名，会话名通常等于岗位名，重名时自动加序号），为每位执行者单独一行输出 TASK {"to":"准确会话名","text":"详细步骤、范围、接口、验证"}，每人只看共用约定和自己的 TASK。'
       : step.kind === "summary"
         ? "只根据材料汇总关键改动、验证证据和风险。不调用工具、不复查代码，控制在 400 字内。"
         : '涉及文件修改时必须实际调用工具写入并核对文件存在。按岗位和指令执行并自测，报告改动、验证、风险。末尾单独一行 FILES 后跟改动的相对路径 JSON 数组，例如 FILES ["src/main.ts"]。遇阻请以 BLOCKED 开头说明。'
@@ -297,6 +299,301 @@ export function flowPrompt(s: RoomService, e: DeliveryEnvelope) {
     }),
   ].join("\n")
 }
+export type StaffRequest = {
+  name: string
+  duty: string
+  reason: string
+  count: number
+  runtime?: string
+  model?: string
+  effort?: string
+}
+export function extractStaff(text: string): { text: string; items: StaffRequest[] } {
+  const items: StaffRequest[] = []
+  const kept: string[] = []
+  for (const line of text.split("\n")) {
+    const hit = line.match(/^\s*STAFF\s+(\{[^\n]*\})\s*$/)
+    if (!hit) {
+      kept.push(line)
+      continue
+    }
+    try {
+      const x = JSON.parse(hit[1])
+      if (
+        typeof x?.name !== "string" ||
+        !x.name.trim() ||
+        typeof x?.duty !== "string" ||
+        !x.duty.trim() ||
+        typeof x?.reason !== "string" ||
+        !x.reason.trim()
+      )
+        throw Error()
+      const count = x.count === undefined ? 1 : Number(x.count)
+      if (!Number.isInteger(count) || count < 1 || count > 32) throw Error()
+      items.push({
+        name: clip(x.name.trim(), 40),
+        duty: clip(x.duty.trim(), 600),
+        reason: clip(x.reason.trim(), 500),
+        count,
+        runtime: typeof x.runtime === "string" ? x.runtime.trim() : undefined,
+        model: typeof x.model === "string" ? x.model.trim() : undefined,
+        effort: typeof x.effort === "string" ? x.effort.trim() : undefined,
+      })
+      continue
+    } catch {}
+    kept.push(line)
+  }
+  return { text: kept.join("\n").trim(), items }
+}
+export function extractWorkspace(text: string): { text: string; directory: string } {
+  let directory = ""
+  const kept: string[] = []
+  for (const line of text.split("\n")) {
+    const hit = line.match(/^\s*WORKSPACE\s+(\{[^\n]*\})\s*$/)
+    if (!hit) {
+      kept.push(line)
+      continue
+    }
+    try {
+      const x = JSON.parse(hit[1])
+      if (typeof x?.directory !== "string" || !x.directory.trim()) throw Error()
+      directory = x.directory.trim()
+      continue
+    } catch {}
+    kept.push(line)
+  }
+  return { text: kept.join("\n").trim(), directory }
+}
+export function isFlowManager(db: RoomStore, roomId: string, memberId: string) {
+  const spec = design(db, roomId)?.spec
+  if (!spec) return false
+  const binding = db.get<{ sid: string }>("SELECT sid FROM seats WHERE room=? AND member=?", roomId, memberId)
+  const seat = spec.sessions.find((x) => x.id === binding?.sid)
+  const role = spec.roles.find((r) => r.id === seat?.role)
+  return !!role && role.parent === null
+}
+export function addStaffingWorkers(
+  s: RoomService,
+  roomId: string,
+  items: StaffRequest[],
+  actor: { memberId?: string; idx?: number } = {},
+) {
+  const db = s.store
+  const row = design(db, roomId)
+  if (!row) throw Error("房间没有团队设计")
+  const spec = structuredClone(row.spec)
+  const member = actor.memberId ? s.listMembers(roomId).find((m) => m.id === actor.memberId) : undefined
+  const binding = actor.memberId
+    ? db.get<{ sid: string }>("SELECT sid FROM seats WHERE room=? AND member=?", roomId, actor.memberId)
+    : undefined
+  const actorSeat = spec.sessions.find((x) => x.id === binding?.sid)
+  const actorRole = spec.roles.find((r) => r.id === actorSeat?.role)
+  const actorProfile = spec.profiles.find((p) => p.id === actorSeat?.profile)
+  const actorLink = actor.memberId
+    ? db.get<{ model: string; login: number }>("SELECT model,login FROM links WHERE member=?", actor.memberId)
+    : undefined
+  const directory =
+    member?.agent.directory ||
+    db.get<{ directory: string }>("SELECT directory FROM projects WHERE room=?")?.directory ||
+    s.listMembers(roomId)[0]?.agent.directory ||
+    ""
+  let target = -1
+  if (actor.idx !== undefined) {
+    const range = spec.steps.map((step, i) => ({ step, i })).filter(({ i }) => i > actor.idx!)
+    const hit =
+      range.find(
+        ({ step, i }) => step.kind === "work" && step.input !== "goal" && dependencies(spec, i).includes(actor.idx!),
+      ) ||
+      range.find(({ step }) => step.kind === "work" && step.input !== "goal") ||
+      range.find(({ step }) => step.kind === "work")
+    if (hit) target = hit.i
+  } else {
+    const hit =
+      spec.steps
+        .map((step, i) => ({ step, i }))
+        .find(({ step }) => step.kind === "work" && step.input !== "goal" && step.roles.length) ||
+      spec.steps.map((step, i) => ({ step, i })).find(({ step }) => step.kind === "work")
+    if (hit) target = hit.i
+  }
+  const roleNames = new Set(spec.roles.map((r) => r.name))
+  const sessionNames = new Set(spec.sessions.map((x) => x.name))
+  const unique = (set: Set<string>, base: string, max: number) => {
+    let value = base.slice(0, max)
+    let n = 2
+    while (set.has(value)) {
+      const suffix = " " + n++
+      value = base.slice(0, Math.max(1, max - suffix.length)) + suffix
+    }
+    set.add(value)
+    return value
+  }
+  const actorRuntime = actorProfile?.runtime || member?.agent.runtime
+  const reusedNames: string[] = []
+  const reusedDuties = new Map<string, string>()
+  let specChanged = false
+  const created: {
+    memberId: string
+    sessionId: string
+    name: string
+    roleName: string
+    duty: string
+    runtime: RuntimeKind
+    model: string
+    effort: string
+    login: number
+  }[] = []
+  for (const item of items) {
+    if (item.count === 1) {
+      const existingRole = spec.roles.find((r) => r.name === item.name && r.duty === item.duty)
+      const existingSession = existingRole && spec.sessions.find((x) => x.role === existingRole.id)
+      if (existingRole && existingSession) {
+        reusedNames.push(existingSession.name)
+        reusedDuties.set(existingSession.name, existingRole.duty)
+        if (target >= 0 && !spec.steps[target].roles.includes(existingRole.id)) {
+          spec.steps[target].roles.push(existingRole.id)
+          specChanged = true
+        }
+        continue
+      }
+    }
+    for (let n = 0; n < item.count; n++) {
+      if (spec.roles.length >= 64 || spec.sessions.length >= 64 || spec.profiles.length >= 64) break
+      let runtime = actorRuntime
+      let model = actorProfile?.model ?? actorLink?.model ?? ""
+      let effort = actorProfile?.effort ?? ""
+      let login = runtime === "deepseek-harness" && actorLink?.login ? 1 : 0
+      if (item.runtime) {
+        try {
+          if (!Object.hasOwn(names, item.runtime)) throw Error()
+          validateSelection(item.runtime as RuntimeKind, item.model || "", item.effort || "")
+          runtime = item.runtime as RuntimeKind
+          model = item.model || ""
+          effort = item.effort || ""
+          login = runtime === "deepseek-harness" && runtime === actorRuntime && actorLink?.login ? 1 : 0
+        } catch {}
+      } else if (item.model || item.effort) {
+        try {
+          if (!runtime) throw Error()
+          validateSelection(runtime, item.model || "", item.effort || "")
+          model = item.model || ""
+          effort = item.effort || ""
+        } catch {}
+      }
+      if (!runtime || !Object.hasOwn(names, runtime)) continue
+      const base = item.count > 1 ? item.name + " " + (n + 1) : item.name
+      const roleName = unique(roleNames, base, 40)
+      const sessionName = unique(sessionNames, base, 48)
+      const role = {
+        id: "r_" + randomUUID().replaceAll("-", "").slice(0, 20),
+        name: roleName,
+        department: actorRole?.department || "",
+        duty: item.duty,
+        parent: actorRole?.id ?? null,
+      }
+      const profile = {
+        id: "p_" + randomUUID().replaceAll("-", "").slice(0, 20),
+        runtime,
+        model,
+        effort,
+      }
+      const session = {
+        id: "s_" + randomUUID().replaceAll("-", "").slice(0, 20),
+        name: sessionName,
+        role: role.id,
+        profile: profile.id,
+      }
+      spec.roles.push(role)
+      spec.profiles.push(profile)
+      spec.sessions.push(session)
+      specChanged = true
+      if (target >= 0 && !spec.steps[target].roles.includes(role.id)) spec.steps[target].roles.push(role.id)
+      created.push({
+        memberId: "mem_" + randomUUID().replaceAll("-", ""),
+        sessionId: session.id,
+        name: sessionName,
+        roleName,
+        duty: item.duty,
+        runtime,
+        model,
+        effort,
+        login,
+      })
+    }
+  }
+  const allNames = [...reusedNames, ...created.map((c) => c.name)]
+  const allDuties = new Map<string, string>([...reusedDuties, ...created.map((c) => [c.name, c.duty] as const)])
+  if (!specChanged) return { names: allNames, duties: allDuties }
+  db.transaction(() => {
+    for (const c of created) {
+      db.run(
+        "INSERT INTO members(id,room_id,runtime,session_id,directory,name,role,joined_at) VALUES(?,?,?,?,?,?,'worker',?)",
+        c.memberId,
+        roomId,
+        c.runtime,
+        randomUUID(),
+        directory,
+        c.name,
+        Date.now(),
+      )
+      db.run("INSERT INTO seats VALUES(?,?,?)", roomId, c.sessionId, c.memberId)
+      db.run("INSERT INTO links(member,runtime,session,model,login) VALUES(?,?,NULL,?,?)", c.memberId, c.runtime, c.model, c.login)
+      db.run(
+        "INSERT OR REPLACE INTO positions(member,job,duty,effort,supervisor) VALUES(?,?,?,?,NULL)",
+        c.memberId,
+        c.roleName,
+        c.duty,
+        c.effort,
+      )
+    }
+    db.run("UPDATE designs SET revision=revision+1,spec=? WHERE room=?", JSON.stringify(spec), roomId)
+  })
+  return { names: allNames, duties: allDuties }
+}
+export async function designChatReply(
+  s: RoomService,
+  e: DeliveryEnvelope,
+  text: string,
+  valid: () => boolean,
+  changeDirectory: (path: string) => void | Promise<void>,
+) {
+  if (!valid()) return
+  let body = text
+  const notes: string[] = []
+  if (isFlowManager(s.store, e.roomId, e.member.id)) {
+    const staff = extractStaff(body)
+    body = staff.text
+    if (staff.items.length) {
+      try {
+        const added = addStaffingWorkers(s, e.roomId, staff.items, { memberId: e.member.id })
+        if (added.names.length) notes.push("已自动新增岗位并绑定会话：" + added.names.join("、"))
+      } catch (err) {
+        notes.push("自动增岗失败：" + (err instanceof Error ? err.message : "请检查岗位配置"))
+      }
+    }
+    const workspace = extractWorkspace(body)
+    body = workspace.text
+    if (workspace.directory) {
+      try {
+        await changeDirectory(workspace.directory)
+        notes.push("已将项目目录更改为：" + workspace.directory)
+      } catch (err) {
+        notes.push("更改项目目录失败：" + (err instanceof Error ? err.message : "请检查路径"))
+      }
+    }
+  }
+  if (!valid()) return
+  if (!body.trim() && notes.length) body = "已按你的要求处理。"
+  if (body.trim())
+    await s.sendMessage({
+      roomId: e.roomId,
+      senderKind: "member",
+      senderMemberId: e.member.id,
+      kind: "reply",
+      parentMessageId: String(e.metadata.messageId),
+      text: body,
+    })
+  for (const note of notes) await s.sendMessage({ roomId: e.roomId, senderKind: "system", text: note })
+}
 export async function flowReply(
   s: RoomService,
   e: DeliveryEnvelope,
@@ -309,25 +606,16 @@ export async function flowReply(
   if (!run || run.id !== e.metadata.flow || !valid()) return
   const idx = Number(e.metadata.index)
   if (!Number.isInteger(idx) || idx < cursor(db, run.id).idx) return
-  let proposal: { name: string; duty: string; reason: string } | undefined
+  let staff: StaffRequest[] = []
   if (e.metadata.purpose === "plan") {
-    const line = text.match(/(?:^|\n)STAFF\s+(\{[^\n]*\})\s*$/)
-    if (line && text.slice(0, line.index).trim())
-      try {
-        const x = JSON.parse(line[1])
-        if ([x.name, x.duty, x.reason].every((v) => typeof v === "string" && v.trim())) {
-          proposal = {
-            name: clip(x.name.trim(), 40),
-            duty: clip(x.duty.trim(), 600),
-            reason: clip(x.reason.trim(), 500),
-          }
-          text = text.slice(0, line.index).trim()
-        }
-      } catch {}
+    const extracted = extractStaff(text)
+    text = extracted.text
+    staff = extracted.items
   }
   const files = text.match(/(?:^|\n)FILES\s+(\[[^\n]*\])\s*$/)
   let body = clip(text.slice(0, files?.index ?? text.length).trim(), 12000)
-  if (!body) throw Error("没有收到有效交付")
+  if (!body && !staff.length) throw Error("没有收到有效交付")
+  if (!body) body = "已创建新岗位：" + staff.map((x) => x.name).join("、")
   let artifact: string | null = null
   if (files && e.metadata.purpose === "execute") {
     let paths: unknown
@@ -369,6 +657,36 @@ export async function flowReply(
       body += "\n" + diff.summary
     }
   }
+  let failedStaff: StaffRequest[] = []
+  let addedNames: string[] = []
+  if (e.metadata.purpose === "plan" && staff.length) {
+    try {
+      const added = addStaffingWorkers(s, e.roomId, staff, { memberId: e.member.id, idx })
+      addedNames = added.names
+      if (added.names.length && /^\s*TASK(?:\s|$)/m.test(body)) {
+        for (const name of added.names) {
+          const hasTask = body.split("\n").some((line) => {
+            if (!/^\s*TASK(?:\s|$)/.test(line)) return false
+            try {
+              return JSON.parse(line.trim().slice(4))?.to === name
+            } catch {
+              return false
+            }
+          })
+          if (!hasTask)
+            body +=
+              "\n" +
+              "TASK " +
+              JSON.stringify({
+                to: name,
+                text: (added.duties.get(name) || "按共用约定执行") + "。按共用约定执行并自测，报告改动、验证与风险。",
+              })
+        }
+      }
+    } catch {
+      failedStaff = staff
+    }
+  }
   if (!valid()) return
   const display =
     e.metadata.purpose === "plan"
@@ -392,6 +710,7 @@ export async function flowReply(
     kind: "reply",
     parentMessageId: String(e.metadata.messageId),
   })
+  if (addedNames.length) await status(s, e.roomId, "已自动新增岗位并加入执行步骤：" + addedNames.join("、"))
   if (/^BLOCKED\b/i.test(body)) {
     if (run.state === "running") s.pauseRun(run.id)
     await status(s, e.roomId, "会话遇阻，已暂停。解决后可恢复，已交付的会话不会重跑。")
@@ -412,16 +731,8 @@ export async function flowReply(
         db.run("DELETE FROM flow_corrections WHERE run=? AND idx=? AND member=?", run.id, idx, e.member.id)
       db.run("DELETE FROM flow_revisions WHERE run=? AND idx=? AND member=?", run.id, idx, e.member.id)
       db.run("INSERT INTO flow_results VALUES(?,?,?,?,?)", run.id, idx, e.member.id, body, artifact)
-      if (proposal)
-        db.run(
-          "INSERT INTO staffing VALUES(?,?,?,?,?,?)",
-          randomUUID(),
-          e.roomId,
-          e.member.id,
-          proposal.name,
-          proposal.duty,
-          proposal.reason,
-        )
+      for (const item of failedStaff)
+        db.run("INSERT INTO staffing VALUES(?,?,?,?,?,?)", randomUUID(), e.roomId, e.member.id, item.name, item.duty, item.reason)
     })
 }
 const status = (s: RoomService, id: string, text: string) => s.sendMessage({ roomId: id, senderKind: "system", text })
