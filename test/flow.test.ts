@@ -328,6 +328,47 @@ test("空闲时主策可通过对话一次新增多个岗位，并可更改项�
   assert.ok(renamed.detail.members.some((m: any) => m.id === owner && m.name === "总策划"))
 })
 
+test("只有主策的自动流程在增岗后补齐执行步骤，对话 START 启动流程并派工给下属", async (t) => {
+  const spec = team(1)
+  spec.steps = [
+    { id: "auto-plan", name: "制定方案", kind: "plan", roles: ["lead"], instruction: "", input: "goal" },
+    { id: "auto-gate", name: "交付验收", kind: "gate", roles: [], instruction: "", input: "previous" },
+  ]
+  const f = await setup(t, spec, async ({ input, context }) => {
+    if (input.prompt.includes("开始干活"))
+      return (
+        "好的\n" +
+        'STAFF {"name":"新同事","duty":"协助开发","reason":"需要人手"}\n' +
+        'START {"goal":"请分工完成实现"}'
+      )
+    if (context.环节 === "制定方案")
+      return (
+        "共享约定\n" +
+        'TASK {"to":"开发0","text":"负责主体实现"}\n' +
+        'TASK {"to":"新同事","text":"负责辅助实现"}'
+      )
+    return "已完成"
+  })
+  const owner = f.flow().seats.find((x) => x.sid === "owner")!.member
+  await f.act("send", { target: owner, text: "开始干活" })
+  await f.idle()
+  const state = f.flow()
+  assert.deepEqual(
+    state.spec.steps.map((s) => [s.name, s.kind]),
+    [
+      ["制定方案", "plan"],
+      ["分工执行", "work"],
+      ["交付验收", "gate"],
+    ],
+  )
+  const worker = state.spec.roles.find((r) => r.name === "新同事")!
+  assert.ok(state.spec.steps[1].roles.includes(worker.id))
+  assert.equal(f.run()?.state, "waiting_decision")
+  const workCalls = f.calls.filter((c) => c.context.环节 === "分工执行")
+  assert.deepEqual(workCalls.map((c) => c.context.会话).sort(), ["开发0", "新同事"])
+  assert.equal(workCalls.find((c) => c.context.会话 === "新同事")!.context.材料[0].摘要, "共享约定\n负责辅助实现")
+})
+
 test("中层汇总仅使用本组的工作结果，其他组的内容不进入摘要会话", async (t) => {
   const spec = team(3)
   spec.roles.push({ id: "other", name: "其他组", department: "", duty: "", parent: null })

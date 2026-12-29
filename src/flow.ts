@@ -424,6 +424,25 @@ export function applyWorkflow(s: RoomService, roomId: string, raw: any): string 
   s.store.run("UPDATE designs SET revision=revision+1,spec=? WHERE room=?", JSON.stringify(next), roomId)
   return next.steps.map((x) => x.name).join(" → ")
 }
+export function extractStart(text: string): { text: string; goal: string } {
+  let goal = ""
+  const kept: string[] = []
+  for (const line of text.split("\n")) {
+    const hit = line.match(/^\s*START\s+(\{.*\})\s*$/)
+    if (!hit) {
+      kept.push(line)
+      continue
+    }
+    try {
+      const x = JSON.parse(hit[1])
+      if (typeof x?.goal !== "string" || !x.goal.trim()) throw Error()
+      goal = x.goal.trim()
+      continue
+    } catch {}
+    kept.push(line)
+  }
+  return { text: kept.join("\n").trim(), goal }
+}
 export function isFlowManager(db: RoomStore, roomId: string, memberId: string) {
   const spec = design(db, roomId)?.spec
   if (!spec) return false
@@ -431,6 +450,52 @@ export function isFlowManager(db: RoomStore, roomId: string, memberId: string) {
   const seat = spec.sessions.find((x) => x.id === binding?.sid)
   const role = spec.roles.find((r) => r.id === seat?.role)
   return !!role && role.parent === null
+}
+function isAutoSteps(steps: Blueprint["steps"]) {
+  return steps.length > 0 && steps.every((step) => step.id === "auto-" + step.kind || /^auto-summary-\d+$/.test(step.id))
+}
+export function ensureStaffingSteps(spec: Blueprint) {
+  if (!isAutoSteps(spec.steps)) return false
+  const staffed = spec.roles.filter((role) => spec.sessions.some((seat) => seat.role === role.id && seat.profile))
+  const roots = staffed.filter((role) => !role.parent)
+  const rest = staffed.filter((role) => role.parent)
+  const result: Blueprint["steps"] = []
+  const put = (name: string, kind: Blueprint["steps"][number]["kind"], list: typeof staffed) =>
+    result.push({
+      id: "auto-" + kind,
+      name,
+      kind,
+      roles: list.map((role) => role.id),
+      instruction: "",
+      input: result.length ? "previous" : "goal",
+    })
+  if (roots.length) put("制定方案", "plan", roots)
+  if (rest.length) put("分工执行", "work", rest)
+  const groups = new Map<number, typeof rest>()
+  for (const leader of rest) {
+    if (staffed.filter((role) => role.parent === leader.id).length < 2) continue
+    let depth = 0
+    let parent = leader
+    while (parent.parent) {
+      depth++
+      parent = spec.roles.find((role) => role.id === parent.parent)!
+    }
+    if (!groups.has(depth)) groups.set(depth, [])
+    groups.get(depth)!.push(leader)
+  }
+  for (const depth of [...groups.keys()].sort((a, b) => b - a))
+    result.push({
+      id: "auto-summary-" + depth,
+      name: "第 " + (depth + 1) + " 层汇总",
+      kind: "summary",
+      roles: groups.get(depth)!.map((role) => role.id),
+      instruction: "归纳本组成员的交付、验证与遗留问题，不重新执行。",
+      input: "all",
+    })
+  if (!result.length) return false
+  result.push({ id: "auto-gate", name: "交付验收", kind: "gate", roles: [], instruction: "", input: "previous" })
+  spec.steps = result
+  return true
 }
 export function addStaffingWorkers(
   s: RoomService,
@@ -490,7 +555,22 @@ export function addStaffingWorkers(
   const actorRuntime = actorProfile?.runtime || member?.agent.runtime
   const reusedNames: string[] = []
   const reusedDuties = new Map<string, string>()
+  const autoSteps = isAutoSteps(spec.steps)
   let specChanged = false
+  if (!autoSteps && target < 0 && items.length) {
+    const gate = spec.steps.findIndex((step, i) => (actor.idx === undefined || i > actor.idx) && step.kind === "gate")
+    const pos = gate >= 0 ? gate : spec.steps.length
+    spec.steps.splice(pos, 0, {
+      id: "wf_" + randomUUID().replaceAll("-", "").slice(0, 16),
+      name: "分工执行",
+      kind: "work",
+      roles: [],
+      instruction: "",
+      input: "previous",
+    })
+    target = pos
+    specChanged = true
+  }
   const created: {
     memberId: string
     sessionId: string
@@ -580,6 +660,7 @@ export function addStaffingWorkers(
       })
     }
   }
+  if (autoSteps && created.length && ensureStaffingSteps(spec)) specChanged = true
   const allNames = [...reusedNames, ...created.map((c) => c.name)]
   const allDuties = new Map<string, string>([...reusedDuties, ...created.map((c) => [c.name, c.duty] as const)])
   if (!specChanged) return { names: allNames, duties: allDuties }
@@ -615,6 +696,7 @@ export async function designChatReply(
   text: string,
   valid: () => boolean,
   changeDirectory: (path: string) => void | Promise<void>,
+  startFlow: (goal: string) => void | Promise<void> = () => {},
 ) {
   if (!valid()) return
   let body = text
@@ -648,6 +730,16 @@ export async function designChatReply(
         notes.push("已更新工作流程：" + summary)
       } catch (err) {
         notes.push("更新工作流程失败：" + (err instanceof Error ? err.message : "请检查步骤配置"))
+      }
+    }
+    const start = extractStart(body)
+    body = start.text
+    if (start.goal) {
+      try {
+        await startFlow(start.goal)
+        notes.push("已启动一轮流程：" + clip(start.goal, 80))
+      } catch (err) {
+        notes.push("启动流程失败：" + (err instanceof Error ? err.message : "请检查团队配置"))
       }
     }
   }
@@ -908,7 +1000,9 @@ export async function launchFlow(s: RoomService, id: string, goal: string, revis
   if (s.getActiveRun(id)) throw Error("已有流程运行中")
   const row = design(s.store, id)!
   if (row.revision !== revision) throw Error("团队已更新，请重新确认")
-  const spec = normalize(row.spec, true)
+  const raw = structuredClone(row.spec)
+  if (ensureStaffingSteps(raw)) s.store.run("UPDATE designs SET spec=? WHERE room=?", JSON.stringify(raw), id)
+  const spec = normalize(raw, true)
   const total = spec.steps.reduce((n, step) => n + targets(spec, step).length, 0)
   const run = s.startRun(id, goal, {
     maxAutoWakes: Math.max(total, 30),
