@@ -78,6 +78,18 @@ const state = {
   pending: "待决定",
 }
 const drafts = new Map()
+window.addEventListener("beforeunload", (e) => {
+  const unsent =
+    $("#input").value.trim() ||
+    [...drafts].some(([id, [text]]) => id !== room && text.trim()) ||
+    (!$("#modal[open] #studio") &&
+      [...document.querySelectorAll("#modal[open] textarea")].some(
+        (box) => box.value.trim() && box.value !== box.defaultValue,
+      ))
+  if (!busy && !data?.activeJobs && !unsent && !$("#modal[open] #studio[data-dirty=true]")) return
+  e.preventDefault()
+  e.returnValue = true
+})
 const time = (t) => new Date(t).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })
 function toast(t) {
   const msg = $("#toast")
@@ -175,6 +187,14 @@ function render(next) {
   put("#count", String(list.length))
   put("#pending", String(data.rooms.reduce((n, r) => n + r.pending, 0) || ""))
   put("#connected", data.tools.filter((t) => t.path).length + "/3")
+  if (!key) {
+    const foot = $("nav .foot")
+    foot.dataset.idle ??= foot.innerHTML
+    put(
+      "nav .foot",
+      data.activeJobs ? '<span class="dot"></span>' + data.activeJobs + " 项任务 · 关窗将停止" : foot.dataset.idle,
+    )
+  }
   put(
     "#head",
     `<div><strong>${esc(r.name)}</strong><span class="badge">${arch ? "已归档" : d.flow ? "自定义流程" : d.lean ? "精简协作" : managed ? "管理模式" : "自由模式"}</span></div><button data-do="project" title="${esc(d.directory)}">${icon("folder", 14)}<span>${esc(d.directory)}</span></button>`,
@@ -216,11 +236,7 @@ function render(next) {
     .join("")}<option value="note">仅记录</option>`
   if (put("#target", options) || changed)
     $("#target").value =
-      prev && [...$("#target").options].some((o) => o.value === prev)
-        ? prev
-        : prev || d.lean || d.flow
-          ? "note"
-          : "all"
+      prev && [...$("#target").options].some((o) => o.value === prev) ? prev : prev || d.lean || d.flow ? "note" : "all"
   if (d.flow && d.run) $("#target").value = "note"
   if (changed) $("#input").value = drafts.get(room)?.[0] || ""
   const jobs = d.jobs.filter((j) => j.started)
@@ -377,8 +393,7 @@ const form = (op, body, label) =>
 const runtimeOptions = () =>
   data.tools
     .map(
-      (t) =>
-        `<option value="${t.runtime}" ${t.path ? "" : "disabled"}>${t.name}${t.path ? "" : "（未找到）"}</option>`,
+      (t) => `<option value="${t.runtime}" ${t.path ? "" : "disabled"}>${t.name}${t.path ? "" : "（未找到）"}</option>`,
     )
     .join("")
 function chooseMode() {
@@ -519,6 +534,11 @@ async function click(op, id) {
     return
   }
   if (!d) return
+  if (op === "quick") return quickStart()
+  if (op === "controls") return showControls()
+  if (op === "checkProject") return checkProject()
+  if (op === "stopCheck") return api("stopCheck")
+  if (["cleanTrees", "restoreTrees", "keepTrees"].includes(op)) return treeAction(op)
   if (flowActions.includes(op)) return runFlowAction(op, id)
   if (warnings[op])
     return modal(
@@ -661,9 +681,7 @@ async function click(op, id) {
       const task = d.tasks.find((t) => t.id === id)
       if (!$("#input").value)
         $("#input").value =
-          "请核对任务「" +
-          task.objective +
-          "」的当前情况，并按本轮协作格式用 report 汇报真实结果、验证证据或阻塞原因。"
+          "请核对任务「" + task.objective + "」的当前情况，并按本轮协作格式用 report 汇报真实结果、验证证据或阻塞原因。"
       target(task.assignedToMemberId)
       break
     }
@@ -676,8 +694,7 @@ async function click(op, id) {
           : [origin, ...d.messages.filter((m) => m.parentMessageId === id && m.senderKind === "member")]
       const quote = list
         .map(
-          (m) =>
-            "【" + (m.senderKind === "human" ? "我" : member(m.senderMemberId)?.name || "成员") + "】\n" + m.text,
+          (m) => "【" + (m.senderKind === "human" ? "我" : member(m.senderMemberId)?.name || "成员") + "】\n" + m.text,
         )
         .join("\n\n")
       const box = $("#input")

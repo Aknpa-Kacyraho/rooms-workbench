@@ -18,6 +18,7 @@ const port = 43721,
 const key = randomBytes(32).toString("hex")
 const assets = new Map([
   ["/", "index.html"],
+  ["/controls.js","controls.js"],
   ["/app.js", "app.js"],
   ["/org.js", "org.js"],
   ["/org.css", "org.css"],

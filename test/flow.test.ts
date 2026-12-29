@@ -308,3 +308,84 @@ test("不完整分工在派工前暂停，恢复后仅投递各自任务", async
     ["乙", "甲"],
   )
 })
+
+test("八人交付只退回一人，保留七份成果，纠正意见不传给下游", async (t) => {
+  const f = await setup(t, team(8), async ({ context }) => context.会话 + (context.人工意见 ? "修订" : "原稿"))
+  await f.start()
+  await f.idle()
+  const gate = f.review()
+  const before = f.flow().results
+  const original = before.find((x) => x.body === "开发3原稿")!
+  const request = { ...gate, back: 1, note: "补上边界验证" }
+  for (const members of [[], [before[0].member], [original.member, original.member], ["unknown"]])
+    await assert.rejects(f.act("confirmFlow", { ...request, members }))
+  assert.deepEqual(f.flow().results, before)
+  await f.act("confirmFlow", { ...request, members: [original.member] })
+  await f.idle()
+  assert.equal(f.calls.length, 10)
+  const last = f.calls.at(-1)!.context
+  assert.equal(last.会话, "开发3")
+  assert.equal(last.人工意见, request.note)
+  assert.equal(Reflect.get(last, "本人上次交付"), original.body)
+  assert.deepEqual(
+    f.flow().results.filter((x) => x.member !== original.member),
+    before.filter((x) => x.member !== original.member),
+  )
+  await f.reopen()
+  await f.act("confirmFlow", f.review())
+  await f.idle()
+  const summary = f.calls.at(-1)!.context
+  assert.equal(summary.人工意见, undefined)
+  assert.equal(summary.材料.filter((x) => x.摘要.endsWith("修订")).length, 1)
+  assert.equal(summary.材料.filter((x) => x.摘要.startsWith("开发")).length, 8)
+})
+
+test("独立分支并行，后继不等待旁支，材料和退回沿依赖传播", async (t) => {
+  const spec = team(2)
+  spec.roles.push({ ...spec.roles[1], id: "api", name: "接口" })
+  spec.sessions[1].role = "api"
+  const work = spec.steps[1]
+  spec.steps = [
+    { ...work, id: "slow", name: "慢分支" },
+    { ...work, id: "quick", name: "快分支", roles: ["api"], dependsOn: [] },
+    { ...work, id: "next", name: "快分支后继", roles: ["lead"], dependsOn: ["quick"], input: "all" },
+    { ...spec.steps[3], id: "join", name: "合流", dependsOn: ["slow", "next"], input: "previous", roles: ["lead"] },
+    spec.steps[2],
+  ]
+  let release!: () => void
+  const block = new Promise<void>((r) => {
+    release = r
+  })
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    release()
+  }, 5000)
+  t.after(() => clearTimeout(timer))
+  const f = await setup(t, spec, async ({ context }) => {
+    if (context.环节 === "慢分支") await block
+    if (context.环节 === "快分支后继") release()
+    return context.环节
+  })
+  await f.start()
+  await f.idle()
+  clearTimeout(timer)
+  assert.equal(timedOut, false)
+  assert.equal(f.run()?.state, "waiting_decision")
+  assert.equal(f.calls.length, 4)
+  assert.deepEqual(
+    f.calls[2].context.材料.map((m) => m.摘要),
+    ["快分支"],
+  )
+  assert.deepEqual(
+    f.calls[3].context.材料.map((m) => m.摘要),
+    ["慢分支", "快分支后继"],
+  )
+  await f.act("confirmFlow", { ...f.review(), back: 1, note: "修订快分支" })
+  await f.idle()
+  assert.deepEqual(
+    f.calls.slice(4).map((x) => x.context.环节),
+    ["快分支", "快分支后继", "合流"],
+  )
+  assert.equal(f.flow().results.length, 4)
+})

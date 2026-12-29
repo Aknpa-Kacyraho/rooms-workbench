@@ -1,0 +1,176 @@
+import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { mkdtempSync, existsSync, writeFileSync, readFileSync } from "node:fs"
+import { rm } from "node:fs/promises"
+import { join } from "node:path"
+import { test, type TestContext } from "node:test"
+import type { CliInput } from "../src/cli.ts"
+import type { Blueprint } from "../src/blueprint.ts"
+import { Workbench } from "../src/workbench.ts"
+import { tmpdir } from "./temp.ts"
+
+async function fixture(t: TestContext, git = false) {
+  const root = mkdtempSync(join(tmpdir(), "controls-"))
+  const project = join(root, "project")
+  const calls: CliInput[] = []
+  const open = () =>
+    Workbench.open(root, project, async (input) => {
+      calls.push(input)
+      const file = input.runtime + ".txt"
+      if (git) writeFileSync(join(input.cwd, file), input.runtime)
+      return {
+        session: input.session || "sim-" + calls.length,
+        text: "自报测试成功",
+        usage: { input: 7, output: 3, cached: 0 },
+      }
+    })
+  let app = await open()
+  t.after(async () => {
+    await app.close()
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  })
+  if (git) {
+    const run = (...args: string[]) =>
+      execFileSync(
+        "git",
+        [
+          "-c",
+          "core.hooksPath=/dev/null",
+          "-c",
+          "user.name=test",
+          "-c",
+          "user.email=test@example.invalid",
+          "-c",
+          "commit.gpgsign=false",
+          ...args,
+        ],
+        { cwd: project, windowsHide: true, stdio: "pipe" },
+      )
+    run("init", "-q")
+    writeFileSync(
+      join(project, "check.cjs"),
+      'const fs=require("node:fs");for(const n of ["opencode","codex"])if(fs.readFileSync(n+".txt","utf8")!==n)process.exit(4);console.log("两份改动均已验证")',
+    )
+    run("add", "check.cjs")
+    run("commit", "-qm", "base")
+  }
+  const spec: Blueprint = {
+    roles: [{ id: "dev", name: "研发", department: "", duty: "测试", parent: null }],
+    profiles: [
+      { id: "cx", runtime: "codex", model: "", effort: "" },
+      { id: "oc", runtime: "opencode", model: "", effort: "" },
+    ],
+    sessions: [
+      { id: "one", name: "甲", role: "dev", profile: "cx" },
+      { id: "two", name: "乙", role: "dev", profile: "oc" },
+    ],
+    steps: [
+      { id: "work", name: "执行", roles: ["dev"], kind: "work", input: "goal", instruction: "" },
+      { id: "gate", name: "验收", roles: [], kind: "gate", input: "previous", instruction: "" },
+    ],
+  }
+  const created = await app.action({ op: "createFlow", name: "控制测试", directory: project, spec })
+  if (!("detail" in created)) throw Error("创建房间失败")
+  const id = created.detail.room.id
+  const act = (op: string, p = {}) => app.action({ op, room: id, ...p })
+  const detail = () => app.snapshot(id).detail
+  const cx = detail().flow!.seats.find((x) => x.sid === "one")!.member
+  const oc = detail().flow!.seats.find((x) => x.sid === "two")!.member
+  const save = (settings: object) => act("saveControls", { settings, revision: detail().flow!.revision })
+  const gate = () => ({ run: detail().run!.id, version: detail().flow!.version })
+  const drain = async () => {
+    for (let n = 0; n < 20 && app.jobs.size; n++) await Promise.all([...app.jobs.values()].map((job) => job.done))
+    assert.equal(app.jobs.size, 0)
+  }
+  const start = async () => {
+    await act("startFlow", { goal: "提交交付", revision: detail().flow!.revision })
+    await drain()
+  }
+  const reopen = async () => {
+    await app.close()
+    app = await open()
+  }
+  return { project, act, calls, detail, save, gate, start, cx, oc, reopen, drain }
+}
+
+test("隔离执行、合并验证、重启后确认应用、恢复原目录并保留未应用的工作树", async (t) => {
+  const f = await fixture(t, true)
+  const command = "node check.cjs"
+  const settings = { isolated: true, command, seats: { [f.cx]: { access: "workspace-write" } } }
+  await f.save(settings)
+  await f.start()
+  assert.equal(f.detail().run?.state, "waiting_decision")
+  assert.equal(f.calls.length, 2)
+  const dirs = f.calls.map((x) => x.cwd)
+  assert.equal(new Set([...dirs, f.project]).size, 3)
+  assert.equal(f.calls.find((x) => x.runtime === "codex")?.access, "workspace-write")
+  for (const call of f.calls) {
+    assert.ok(existsSync(join(call.cwd, call.runtime + ".txt")))
+    assert.ok(!existsSync(join(f.project, call.runtime + ".txt")))
+  }
+  const gate = f.gate()
+  await assert.rejects(f.act("confirmFlow", { ...gate, apply: true }), /检查/)
+  await assert.rejects(f.act("cleanTrees", gate))
+  await assert.rejects(f.save({ ...settings, command: "npm test" }))
+  await f.act("checkProject", gate)
+  const state = f.detail().controls.state!
+  assert.equal(state.check?.code, 0)
+  assert.equal(state.check.command, command)
+  assert.match(state.check.log, /两份改动均已验证/)
+  assert.deepEqual(state.preview?.files.sort(), ["codex.txt", "opencode.txt"])
+  await f.reopen()
+  await assert.rejects(f.act("confirmFlow", gate), /确认/)
+  assert.ok(!existsSync(join(f.project, "codex.txt")))
+  await f.act("confirmFlow", { ...gate, apply: true })
+  assert.ok(!f.detail().run)
+  for (const { runtime } of f.calls) assert.equal(readFileSync(join(f.project, runtime + ".txt"), "utf8"), runtime)
+  await assert.rejects(f.start())
+  await f.act("restoreTrees", gate)
+  for (const { runtime } of f.calls) assert.ok(!existsSync(join(f.project, runtime + ".txt")))
+  await assert.rejects(f.act("cleanTrees", gate), /保留/)
+  for (const dir of dirs) assert.ok(existsSync(dir))
+  await f.act("keepTrees", gate)
+  assert.ok(f.detail().controls.state?.cleaned)
+})
+
+test("工具权限不可降级，调用次数、令牌和成本预算暂停，放宽后只补缺失会话", async (t) => {
+  const f = await fixture(t)
+  await assert.rejects(f.save({ seats: { [f.oc]: { access: "read-only" } } }), /无法强制/)
+  const settings = { parallel: 1, seats: { [f.cx]: { input: 1, output: 1 }, [f.oc]: { input: 1, output: 1 } } }
+  await f.save({ ...settings, calls: 1 })
+  await f.start()
+  assert.equal(f.calls.length, 1)
+  assert.equal(f.detail().run?.state, "paused")
+  assert.equal(f.detail().controls.usage?.tokens, 10)
+  await assert.rejects(f.save({ ...settings, seats: { [f.cx]: { access: "read-only" } } }))
+  for (const limit of [{ tokens: 10 }, { cost: 0.00001 }, {}]) {
+    await f.save({ ...settings, ...limit })
+    await f.act("resume")
+    await f.drain()
+    assert.equal(f.calls.length, Object.keys(limit).length ? 1 : 2)
+  }
+  assert.equal(f.detail().run?.state, "waiting_decision")
+  assert.equal(new Set(f.calls.map((x) => x.runtime)).size, 2)
+})
+
+test("执行者自报成功不能替代失败的验证命令，重新检查后才允许验收", async (t) => {
+  const f = await fixture(t)
+  const path = join(f.project, "fail.cjs")
+  writeFileSync(path, 'console.error("检查失败");process.exitCode=12')
+  await f.save({ command: "node fail.cjs" })
+  await f.start()
+  const gate = f.gate()
+  await f.act("checkProject", gate)
+  const result = f.detail().controls.state?.check
+  assert.equal(result?.code, 12)
+  assert.match(result.log, /检查失败/)
+  await assert.rejects(f.act("confirmFlow", gate), /验证/)
+  writeFileSync(path, 'console.log("检查通过")')
+  await f.act("checkProject", gate)
+  writeFileSync(join(f.project, "after.txt"), "changed")
+  await assert.rejects(f.act("confirmFlow", gate), /重新验证/)
+  await f.act("checkProject", gate)
+  await f.act("confirmFlow", gate)
+  assert.ok(!f.detail().run)
+  assert.equal(f.calls.length, 2)
+})

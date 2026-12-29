@@ -457,3 +457,61 @@ body.st-first #feed {
   margin-top: 6px;
   text-align: left;
 }
+
+#st-rework:not(:empty) {
+  margin-top: 12px;
+  padding: 14px;
+  background: #f4f8f6;
+  border-radius: 12px;
+}
+.st-people {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(138px, 1fr));
+  gap: 6px;
+}
+#st-rework .st-people label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 9px;
+  background: white;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+#st-rework label:has(:checked) {
+  border-color: var(--green);
+  color: var(--green);
+}
+#st-rework input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--green);
+}
+#st-impact {
+  margin-bottom: 0;
+  font-size: 13px;
+}
+
+.st-deps {
+  max-height: 200px;
+  overflow: auto;
+  margin: 8px 0;
+  padding: 0 0 0 24px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.st-deps li {
+  padding: 6px 0;
+}
+.st-deps li::marker {
+  color: var(--green);
+}
+.st-deps small {
+  display: block;
+  color: var(--sub);
+  margin-top: 4px;
+}

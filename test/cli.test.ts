@@ -129,3 +129,20 @@ test("用量统一为含缓存的输入与含推理的输出，Codex 续接按�
   ds.read("deepseek-harness", '{"type":"status","phase":"step_end"}')
   assert.equal(ds.usage, undefined)
 })
+
+test("显式沙箱不允许静默降级，续接仍提交原生限制，摘要最多为只读", () => {
+  for (const access of ["read-only", "workspace-write"] as const) {
+    const args = argsFor({ ...base, access, session: "thread-01" })
+    assert.equal(args[args.indexOf("--sandbox") + 1], access)
+    assert.ok(args.indexOf("--sandbox") < args.indexOf("resume"))
+    assert.equal(args[args.indexOf("--ask-for-approval") + 1], "never")
+    assert.ok(args.includes("--ignore-user-config"))
+    for (const runtime of ["opencode", "deepseek-harness"] as const) {
+      assert.throws(() => argsFor({ ...base, runtime, access }), /无法强制/)
+    }
+    const brief = argsFor({ ...base, access, briefOnly: true })
+    assert.ok(brief.includes("read-only"))
+    assert.ok(!brief.includes("workspace-write"))
+  }
+  assert.throws(() => argsFor({ ...base, access: "other" as CliInput["access"] }), /未知工具权限/)
+})

@@ -109,3 +109,15 @@ test("模板持久化只保留设计字段，覆盖与删除检查版本，并�
   assert.deepEqual(listTemplates(db), [])
   assert.throws(() => saveTemplate(db, second), /刷新/)
 })
+
+test("流程依赖必须是有序、唯一的模型步骤，独立分支的空列表保留", () => {
+  const spec = structuredClone(team)
+  for (const deps of [["work"], ["missing"], ["ok"], ["plan", "plan"]]) {
+    spec.steps[1].dependsOn = deps
+    assert.throws(() => normalize(spec, true), /依赖/)
+  }
+  spec.steps[1].dependsOn = []
+  assert.deepEqual(normalize(spec, true), spec)
+  spec.steps[2].dependsOn = ["work"]
+  assert.throws(() => normalize(spec, true), /依赖/)
+})

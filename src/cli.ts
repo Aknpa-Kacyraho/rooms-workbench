@@ -90,8 +90,18 @@ export function validateSelection(runtime: RuntimeKind, model: string, effort: s
     throw Error(names[runtime] + " 不支持这种推理强度")
 }
 
+export type Access = "native" | "read-only" | "workspace-write"
+
+export function validateAccess(runtime: RuntimeKind, access: Access) {
+  if (access === "native") return
+  if (access !== "read-only" && access !== "workspace-write") throw Error("未知工具权限")
+  if (runtime !== "codex")
+    throw Error(names[runtime] + " 无法强制此权限，已阻止调用。请改用 Codex 或明确选择工具原生权限。")
+}
+
 export interface CliInput {
   runtime: RuntimeKind
+  access?: Access
   cwd: string
   session?: string
   model?: string
@@ -103,7 +113,8 @@ export interface CliInput {
   signal: AbortSignal
   preview: (text: string) => void
 }
-export function argsFor({ runtime, session, model = "", effort = "", login, briefOnly }: CliInput) {
+export function argsFor({ runtime, session, model = "", effort = "", login, briefOnly, access = "native" }: CliInput) {
+  validateAccess(runtime, access)
   if (briefOnly && session) throw Error("独立评议不能续接已有会话")
   if (session && !/^[a-z0-9][a-z0-9_-]{1,159}$/i.test(session)) throw Error("会话 ID 格式不正确")
   validateSelection(runtime, model, effort)
@@ -111,11 +122,20 @@ export function argsFor({ runtime, session, model = "", effort = "", login, brie
   const m = model ? ["--model", model] : []
   if (runtime === "codex")
     return [
+      ...(access !== "native" ? ["--ask-for-approval", "never"] : []),
       "exec",
+      ...(access !== "native"
+        ? [
+            "--ignore-user-config",
+            ...(win ? ["-c", "windows.sandbox=unelevated"] : []),
+            "--sandbox",
+            briefOnly ? "read-only" : access,
+          ]
+        : []),
       ...(session ? ["resume"] : []),
       "--skip-git-repo-check",
       "--json",
-      ...(briefOnly ? ["--ephemeral", "--sandbox", "read-only"] : []),
+      ...(briefOnly ? ["--ephemeral", ...(access === "native" ? ["--sandbox", "read-only"] : [])] : []),
       ...m,
       ...(effort ? ["--effort", effort] : []),
       ...(session ? [session] : []),

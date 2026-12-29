@@ -184,6 +184,7 @@ async function studio(edit = false, gallery = false, proposal = null) {
     )
   }
   function sync() {
+    root.dataset.dirty = String(dirty)
     if (auto) spec.steps = autoSteps(spec)
     $("#st-info").textContent =
       spec.roles.length + " 个岗位　·　" + spec.sessions.length + " 个会话　·　" + spec.steps.length + " 个步骤"
@@ -347,6 +348,34 @@ async function studio(edit = false, gallery = false, proposal = null) {
       (edit ? "<p>同一工具内换岗位或模型保留历史。更换工具或解除工具绑定后将重新建立原生会话。</p>" : "")
     )
   }
+  function dependencyEditor(t) {
+    const previous = spec.steps.slice(0, spec.steps.indexOf(t)).filter((x) => x.kind !== "gate")
+    if (!previous.length) return ""
+    return (
+      select(
+        "waitFor",
+        "启动条件",
+        pick("auto", "等待上一模型步骤", t.dependsOn ? "" : "auto") +
+          pick("custom", "指定前置步骤", t.dependsOn ? "custom" : ""),
+      ) +
+      (t.dependsOn
+        ? '<div class="st-checks">' +
+          previous
+            .map(
+              (x) =>
+                '<label class="choice">' +
+                esc(x.name) +
+                '<input type="checkbox" data-dep="' +
+                x.id +
+                '" ' +
+                (t.dependsOn.includes(x.id) ? "checked" : "") +
+                "></label>",
+            )
+            .join("") +
+          "</div><p>全部勾选项交付后启动。留空可与其他步骤并行，仍需通过前面的人工确认。</p>"
+        : "")
+    )
+  }
   function stepEditor(t) {
     return (
       section("步骤设置", b("remove", "移除步骤", "", "small")) +
@@ -360,12 +389,13 @@ async function studio(edit = false, gallery = false, proposal = null) {
       ) +
       (t.kind === "gate"
         ? "<p>暂停并等待你确认，允许退回之前的步骤。</p>"
-        : select(
+        : dependencyEditor(t) +
+          select(
             "input",
             "传给本步的材料",
             pick("goal", "只看目标", t.input) +
-              pick("previous", "目标和上一步交付", t.input) +
-              pick("all", "目标和全部前序摘要", t.input),
+              pick("previous", "目标和直接前置交付", t.input) +
+              pick("all", "目标和全部依赖摘要", t.input),
           ) +
           `<label>参与岗位 · 同一步并行</label><div class="st-checks">${spec.roles.map((r) => `<label class="choice">${esc(r.name)} · ${assigned(r.id).length} 个会话<input type="checkbox" data-role="${r.id}" ${t.roles.includes(r.id) ? "checked" : ""}></label>`).join("") || "请先添加岗位"}</div>`) +
       areaField("instruction", t.kind === "gate" ? "确认要求" : "本步指令", t.instruction, 2000) +
@@ -404,7 +434,7 @@ async function studio(edit = false, gallery = false, proposal = null) {
     const old = area.querySelector(".st-list")?.scrollTop || 0
     area.innerHTML = `<div class="st-list">
  ${section(tabs[view], `<div>${action}</div>`)}
- <p>${steps ? "同一步的岗位并行，后一步等待交付。规划岗按本步选择，末尾始终由你验收。" : "一个岗位可以绑定多个会话。各会话保留自己的模型、强度与历史。"}</p>
+ <p>${steps ? "默认顺序执行。选择步骤可指定依赖，独立分支并行，人工确认会暂停整个流程。" : "一个岗位可以绑定多个会话。各会话保留自己的模型、强度与历史。"}</p>
  ${spec[view]
    .map((item, i) => {
      let title, sub, tag, mark
@@ -415,6 +445,10 @@ async function studio(edit = false, gallery = false, proposal = null) {
          item.kind === "gate"
            ? "由你确认或退回"
            : item.roles.map((id) => uid("roles", id)?.name).join(" · ") || "尚未选择岗位"
+       if (item.dependsOn)
+         sub += item.dependsOn.length
+           ? "　← " + item.dependsOn.map((id) => uid("steps", id)?.name).join("、")
+           : "　· 独立启动"
        tag = phaseNames[item.kind]
      } else {
        const p = prof(item)
@@ -474,7 +508,7 @@ async function studio(edit = false, gallery = false, proposal = null) {
       obj = uid(view, selected[view])
     if (!obj) return
     const k = x.dataset.f
-    if (!k && !x.dataset.role && !x.name) return
+    if (!k && !x.dataset.role && !x.dataset.dep && !x.name) return
     const seat = uid("sessions", x.closest("[data-sid]")?.dataset.sid)
     if (view === "steps") customize()
     if (k === "tool") {
@@ -492,16 +526,35 @@ async function studio(edit = false, gallery = false, proposal = null) {
       const p = prof(seat)
       if (spec.sessions.filter((a) => a.profile === p.id).length > 1) bind(seat, p.runtime, p)
       prof(seat)[x.name] = x.value
+    } else if (k === "waitFor") {
+      if (x.value === "auto") delete obj.dependsOn
+      else
+        obj.dependsOn = spec.steps
+          .slice(0, spec.steps.indexOf(obj))
+          .filter((t) => t.kind !== "gate")
+          .slice(-1)
+          .map((t) => t.id)
+    } else if (x.dataset.dep) {
+      obj.dependsOn = x.checked ? [...obj.dependsOn, x.dataset.dep] : obj.dependsOn.filter((id) => id !== x.dataset.dep)
     } else if (x.dataset.role) {
       obj.roles = x.checked ? [...obj.roles, x.dataset.role] : obj.roles.filter((r) => r !== x.dataset.role)
     } else if (k) {
       if (k === "name" && view === "roles" && assigned(obj.id).length === 1 && assigned(obj.id)[0].name === obj.name)
         assigned(obj.id)[0].name = x.value
+      const oldKind = obj.kind
       obj[k] = x.value || (["parent", "role"].includes(k) ? null : "")
-      if (k === "kind" && x.value === "gate") obj.roles = []
+      if (k === "kind" && x.value === "gate") {
+        if (spec.steps.some((t) => t.dependsOn?.includes(obj.id))) {
+          obj.kind = oldKind
+          render()
+          return toast("请先解除其他步骤对该步骤的依赖")
+        }
+        obj.roles = []
+        delete obj.dependsOn
+      }
     }
     change()
-    if (["tool", "kind", "reuse"].includes(k)) render()
+    if (["tool", "kind", "reuse", "waitFor"].includes(k)) render()
     else if (k !== "duty" && k !== "instruction") draw()
   }
   async function handle(op, id) {
@@ -623,6 +676,8 @@ async function studio(edit = false, gallery = false, proposal = null) {
         const i = spec.steps.indexOf(item),
           j = i + (op === "up" ? -1 : 1)
         if (!spec.steps[j]) return
+        if (item.dependsOn?.includes(spec.steps[j].id) || spec.steps[j].dependsOn?.includes(item.id))
+          return toast("前置步骤必须排在依赖它的步骤之前")
         customize()
         spec.steps.splice(i, 1)
         spec.steps.splice(j, 0, item)
@@ -630,6 +685,8 @@ async function studio(edit = false, gallery = false, proposal = null) {
         break
       }
       case "remove":
+        if (view === "steps" && spec.steps.some((t) => t.dependsOn?.includes(item.id)))
+          return toast("请先解除其他步骤对该步骤的依赖")
         return pop(
           "移除「" + item.name + "」？",
           (view === "roles" ? "<p>下属改向其上级汇报，原会话保留为待分配，相关步骤移除该岗位。</p>" : "") +
@@ -690,6 +747,7 @@ async function studio(edit = false, gallery = false, proposal = null) {
         templates.unshift(current)
         hide()
         if (!edit) dirty = false
+        sync()
         return toast("已保存到「团队模板」")
       }
       case "apply": {
@@ -773,7 +831,9 @@ function flowControls() {
               "muted",
             )) + (d.jobs.length ? btn("stop", "停止", "", "danger") : "")
       : btn("editStudio", icon("sliders", 15) + " 团队", "", "muted") +
-        btn("launch", icon("play", 14) + " 启动流程", "", "primary")) + btn("roomMenu", icon("more"), "", "small")
+        btn("launch", icon("play", 14) + " 启动流程", "", "primary")) +
+    btn("controls", "运行设置", "", "muted") +
+    btn("roomMenu", icon("more"), "", "small")
   )
 }
 function flowMenu() {
@@ -790,7 +850,7 @@ function flowMenu() {
 }
 function flowWelcome() {
   if (!d.flow)
-    return `<div class="welcome st-home"><div class="st-art">${icon("users", 35)}<i></i>${["codex", "deepseek-harness", "opencode"].map(av).join("")}</div><h1>搭建你的 AI 团队</h1><p>从一个岗位开始，连接执行者，安排工作流程。<br>每个会话都能独立选择工具、模型和推理强度。</p><div class="suggest">${btn("studio", icon("plus", 16) + " 空白创建", "", "primary")}${btn("gallery", icon("box", 16) + " 从模板开始", "", "st-line")}</div>${btn("classic", "使用经典房间 " + icon("arrow", 14), "", "plain")}</div>`
+    return `<div class="welcome st-home"><div class="st-art">${icon("users", 35)}<i></i>${["codex", "deepseek-harness", "opencode"].map(av).join("")}</div><h1>搭建你的 AI 团队</h1><p>从一个岗位开始，连接执行者，安排工作流程。<br>每个会话都能独立选择工具、模型和推理强度。</p><div class="suggest">${btn("quick", "快速开始", "", "primary")}${btn("studio", icon("plus", 16) + " 空白创建", "", "st-line")}${btn("gallery", icon("box", 16) + " 从模板开始", "", "st-line")}</div>${btn("classic", "使用经典房间 " + icon("arrow", 14), "", "plain")}</div>`
   const f = d.flow
   return `<div class="welcome"><div class="st-band">${active()
     .slice(0, 8)
@@ -798,6 +858,26 @@ function flowWelcome() {
     .join(
       "",
     )}</div><h1>${esc(d.room.name)}</h1><p>${f.spec.roles.length} 个岗位 · ${f.spec.sessions.length} 个会话 · ${f.spec.steps.length} 个步骤</p><div class="suggest">${btn("editStudio", icon("users", 16) + " 编辑团队", "", "st-line")}${btn("launch", icon("play", 15) + " 启动流程", "", "primary")}</div></div>`
+}
+function flowPath(steps) {
+  if (!steps.some((step) => step.dependsOn)) return "<p>" + esc(steps.map((step) => step.name).join(" → ")) + "</p>"
+  return (
+    '<ol class="st-deps">' +
+    steps
+      .map((step, i) => {
+        const previous = steps.slice(0, i).findLast((x) => x.kind !== "gate")
+        const parents = step.dependsOn ?? (previous ? [previous.id] : [])
+        const text =
+          step.kind === "gate"
+            ? "等待全部前序交付并由你确认"
+            : parents.length
+              ? "等待 " + parents.map((id) => steps.find((x) => x.id === id).name).join("、")
+              : "独立启动"
+        return "<li>" + esc(step.name) + "<small>" + esc(text) + "</small></li>"
+      })
+      .join("") +
+    "</ol>"
+  )
 }
 function flowSide() {
   const f = d.flow,
@@ -815,7 +895,7 @@ function flowSide() {
     return `<div class="row"><h3>工作流程</h3>${edit}</div>${status}${gate}${f.spec.steps
       .map(
         (step, i) =>
-          `<div class="card"><small>${i + 1} · ${phaseNames[step.kind]} ${t ? (i < f.idx ? " · 已完成" : i === f.idx ? " · 当前环节" : "") : ""}</small><strong>${esc(step.name)}</strong><p>${esc(step.instruction)}</p>${f.results
+          `<div class="card"><small>${i + 1} · ${phaseNames[step.kind]} ${t ? (f.progress[i] ? " · " + f.progress[i] : "") : ""}</small><strong>${esc(step.name)}</strong><p>${esc(step.instruction)}</p>${f.results
             .filter((x) => x.idx === i)
             .map(flowResult)
             .join("")}</div>`,
@@ -895,9 +975,9 @@ async function runFlowAction(op, id) {
       "启动工作流程",
       form(
         "startFlow",
-        `<input type="hidden" name="revision" value="${f.revision}"><p>${esc(f.spec.steps.map((t) => t.name).join(" → "))}</p>
+        `<input type="hidden" name="revision" value="${f.revision}">${flowPath(f.spec.steps)}
  <label>本轮目标<textarea name="goal" rows="5" placeholder="说明要交付什么、允许修改的范围和验收标准" required maxlength="5000"></textarea></label>
- <p>预计 ${f.calls} 次会话调用，每批最多 4 个并行。使用本机账户，可能产生费用。</p>`,
+ ${launchBanner()}<p>预计 ${f.calls} 次会话调用，最多 ${f.parallel} 个并行。使用本机账户，可能产生费用。</p>`,
         "开始执行",
       ),
     )
@@ -908,9 +988,9 @@ async function runFlowAction(op, id) {
       .slice(0, f.idx)
       .map((x, i) => (x.kind === "gate" ? "" : pick(i, x.name)))
       .join("")
-    return modal(
+    modal(
       esc(step?.name || "交付验收"),
-      `<div id="st-gate" data-run="${d.run.id}" data-v="${f.version}"><p>${esc(step?.instruction || d.run.objective)}</p>
+      `<div id="st-gate" data-run="${d.run.id}" data-v="${f.version}">${qualityBanner()}<p>${esc(step?.instruction || d.run.objective)}</p>
  ${f.spec.steps
    .slice(0, f.idx)
    .map((t, i) =>
@@ -922,16 +1002,81 @@ async function runFlowAction(op, id) {
            .join("")}`,
    )
    .join("")}
- <label>意见<textarea rows="2" maxlength="2000" placeholder="退回时请说明修改要求"></textarea></label>
- ${choices ? `<label>退回后从该步骤重新执行<select id="st-back"><option value="">选择步骤</option>${choices}</select></label>` : ""}
+ <label>意见<textarea id="st-feedback" rows="2" maxlength="2000" placeholder="退回时请说明修改要求"></textarea></label>
+ ${choices ? `<label>退回步骤<select id="st-back"><option value="">选择步骤</option>${choices}</select></label><div id="st-rework"></div>` : ""}
  <footer>${choices ? btn("flowBack", "退回", "", "muted") : ""}${btn("flowConfirm", f.idx >= f.spec.steps.length - 1 ? "确认验收" : "确认并继续", "", "primary")}</footer></div>`,
     )
+    const back = $("#st-back")
+    if (!back) return
+    const container = $("#st-rework")
+    const submit = $("#st-gate [data-do=flowBack]")
+    const confirm = $("#st-gate [data-do=flowConfirm]")
+    const update = () => {
+      const chosen = back.value !== ""
+      const idx = Number(back.value)
+      const count = container.querySelectorAll("input:checked").length
+      const all = container.querySelector("button")
+      if (all) all.textContent = count === container.querySelectorAll("input").length ? "清空" : "全选"
+      const partial = chosen && f.spec.steps[idx].kind === "work"
+      submit.disabled = !chosen || (partial && !count)
+      confirm.disabled = chosen
+      if (!chosen) return
+      const downstream = f.results.filter((x) => f.parents[x.idx].includes(idx)).length
+      const current = f.results.filter((x) => x.idx === idx).length
+      $("#st-impact").textContent =
+        (partial ? "本步重做 " + count + " 份，保留 " + (current - count) + " 份。" : "本步全部重做。") +
+        (downstream ? "后续已完成的 " + downstream + " 份交付将重新生成。" : "") +
+        "回到当前验收点预计调用 " +
+        ((partial ? count : current) + downstream) +
+        " 次。"
+    }
+    back.onchange = () => {
+      const idx = Number(back.value)
+      const work = f.spec.steps[idx].kind === "work"
+      const results = f.results.filter((x) => x.idx === idx)
+      container.innerHTML =
+        back.value === ""
+          ? ""
+          : (work
+              ? '<div class="st-row"><strong>指定返工会话</strong><button type="button" class="plain">全选</button></div><div class="st-people">' +
+                results
+                  .map(
+                    (x) =>
+                      '<label><input type="checkbox" value="' +
+                      esc(x.member) +
+                      '" ' +
+                      (results.length === 1 ? "checked" : "") +
+                      ">" +
+                      name(x.member) +
+                      "</label>",
+                  )
+                  .join("") +
+                "</div>"
+              : "") + '<p id="st-impact"></p>'
+      const all = container.querySelector("button")
+      if (all)
+        all.onclick = () => {
+          const boxes = [...container.querySelectorAll("input")]
+          const select = !boxes.every((x) => x.checked)
+          for (const box of boxes) box.checked = select
+          update()
+        }
+      update()
+    }
+    container.onchange = update
+    update()
+    return
   }
   const el = $("#st-gate")
   return act("confirmFlow", {
     run: el.dataset.run,
     version: Number(el.dataset.v),
-    note: el.querySelector("textarea").value,
+    apply: op === "flowConfirm" && !!$("#st-apply")?.checked,
+    note: el.querySelector("#st-feedback").value,
+    members:
+      op === "flowBack" && $("#st-rework input")
+        ? [...el.querySelectorAll("#st-rework input:checked")].map((x) => x.value)
+        : undefined,
     back: op === "flowBack" ? $("#st-back").value : undefined,
   })
 }

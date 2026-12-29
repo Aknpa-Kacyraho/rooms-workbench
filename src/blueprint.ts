@@ -11,6 +11,7 @@ export type Blueprint = {
     id: string
     name: string
     roles: string[]
+    dependsOn?: string[]
     instruction: string
     input: "previous" | "all" | "goal"
     kind: "plan" | "work" | "summary" | "gate"
@@ -54,6 +55,18 @@ function reference(value: unknown, ids: Set<string>, label: string): string | nu
   return id
 }
 
+export function dependencies(spec: Blueprint, idx: number): number[] {
+  const ids = spec.steps[idx].dependsOn
+  if (ids) return ids.map((id) => spec.steps.findIndex((t) => t.id === id))
+  for (let i = idx - 1; i >= 0; i--) if (spec.steps[i].kind !== "gate") return [i]
+  return []
+}
+export function ancestors(spec: Blueprint, idx: number) {
+  const parents = new Set(dependencies(spec, idx))
+  for (const i of parents) for (const parent of dependencies(spec, i)) parents.add(parent)
+  return parents
+}
+
 export function normalize(raw: unknown, runnable = false): Blueprint {
   const source = record(raw)
   const roleRows = items(source.roles, "岗位")
@@ -92,6 +105,7 @@ export function normalize(raw: unknown, runnable = false): Blueprint {
   }))
   if (new Set(sessions.map((s) => s.name)).size !== sessions.length) throw Error("请给同一团队的会话设置不同的名称")
   let calls = 0
+  const previous = new Set<string>()
   const steps = items(source.steps, "步骤").map(({ id, fields: s }) => {
     const name = text(s.name, "步骤名", 60, true)
     const kind = s.kind
@@ -100,6 +114,15 @@ export function normalize(raw: unknown, runnable = false): Blueprint {
       throw Error("步骤「" + name + "」类型无效")
     if (input !== "previous" && input !== "all" && input !== "goal") throw Error("步骤「" + name + "」输入来源无效")
     if (!Array.isArray(s.roles) || s.roles.length > 64) throw Error("步骤「" + name + "」岗位列表无效")
+    let dependsOn: string[] | undefined
+    if (s.dependsOn !== undefined) {
+      if (kind === "gate" || !Array.isArray(s.dependsOn) || s.dependsOn.length > 64)
+        throw Error("步骤「" + name + "」依赖无效")
+      dependsOn = Array.from(s.dependsOn, identifier)
+      if (new Set(dependsOn).size !== dependsOn.length || dependsOn.some((dep) => !previous.has(dep)))
+        throw Error("步骤「" + name + "」只能依赖排在前面的模型步骤，且不得重复")
+    }
+    if (kind !== "gate") previous.add(id)
     const assigned = Array.from(s.roles, identifier)
     if (kind === "gate" && assigned.length) throw Error("人工节点不分配岗位")
     if (new Set(assigned).size !== assigned.length) throw Error("步骤「" + name + "」岗位重复")
@@ -119,6 +142,7 @@ export function normalize(raw: unknown, runnable = false): Blueprint {
       id,
       name,
       roles: assigned,
+      ...(dependsOn ? { dependsOn } : {}),
       instruction: text(s.instruction, "步骤指令", 2000),
       input,
       kind,

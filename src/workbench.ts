@@ -1,3 +1,5 @@
+import { Controls, limits } from "./controls.ts"
+import { cleanupIsolation } from "./isolation.ts"
 import { initBlueprints, normalize, listTemplates, saveTemplate, deleteTemplate } from "./blueprint.ts"
 import {
   initFlow,
@@ -44,8 +46,11 @@ export class Workbench implements AgentAdapter {
   readonly execute: typeof runCli
   readonly tools: Record<string, string | undefined>
   readonly workspace: string
+  readonly controls: Controls
+  private operations = new Map<string, { signal: AbortController; done: Promise<unknown> }>()
   private closing = false
   private constructor(db: RoomStore, data: string, workspace: string, execute: typeof runCli) {
+    this.controls = new Controls(db, data)
     this.data = data
     this.workspace = workspace
     this.store = db
@@ -144,11 +149,7 @@ export class Workbench implements AgentAdapter {
     if (p.lean) {
       this.store.run("INSERT INTO lean_rooms(room,share_diff) VALUES(?,?)", room.id, p.shareDiff === true ? 1 : 0)
       for (const [i, m] of roster.entries())
-        this.store.run(
-          "UPDATE positions SET supervisor=? WHERE member=?",
-          members[m.parent]?.id ?? null,
-          members[i].id,
-        )
+        this.store.run("UPDATE positions SET supervisor=? WHERE member=?", members[m.parent]?.id ?? null, members[i].id)
     }
     if (leader !== -1) await this.service.setManager(room.id, members[leader].id)
     return room.id
@@ -217,7 +218,7 @@ export class Workbench implements AgentAdapter {
       })
       .finally(async () => {
         this.jobs.delete(e.deliveryId)
-        if (!this.closing && !job.controller.signal.aborted && !this.roomBusy(e.roomId)) {
+        if (!this.closing && !job.controller.signal.aborted && (e.metadata.flow || !this.roomBusy(e.roomId))) {
           try {
             if (design(this.store, e.roomId)) await pump(this.service, e.roomId)
             else await advance(this.service, e.roomId)
@@ -254,13 +255,28 @@ export class Workbench implements AgentAdapter {
     const lean = s.lean(roomId)
     const purpose = String(e.metadata.purpose ?? (lean && taskFor(s, e) ? "execute" : "chat"))
     const briefOnly = purpose === "brief" || purpose === "digest"
-    const cwd = briefOnly ? join(this.data, "briefs", member.id) : member.agent.directory!
+    const flowId = e.metadata.flow ? String(e.metadata.flow) : ""
+    const rules = limits(this.store, roomId)
+    const access = rules.seats[member.id]?.access ?? "native"
+    const state = flowId ? this.controls.record(roomId) : undefined
+    const isolated = state?.run === flowId ? state.isolation?.dirs[member.id] : undefined
+    const separate = !!isolated && !briefOnly
+    const session = separate
+      ? this.store.get<{ session: string }>(
+          "SELECT session FROM control_sessions WHERE run=? AND member=?",
+          flowId,
+          member.id,
+        )?.session
+      : link.session
+    const cwd = briefOnly ? join(this.data, "briefs", member.id) : isolated || member.agent.directory!
     const valid = () => this.valid(e) && !controller.signal.aborted
     let base: Baseline | null = null
     try {
+      if (flowId && rules.isolated && !isolated) throw Error("隔离目录缺失，已阻止在原目录执行")
       if (briefOnly) mkdirSync(cwd, { recursive: true })
       if (purpose === "execute") base = await captureBaseline(cwd)
       if (!valid()) return
+      if (flowId) this.controls.reserve(roomId, flowId, member.id, deliveryId, Number(e.metadata.index))
       this.store.run(
         "INSERT INTO turn_stats(delivery,member,stage,purpose) VALUES(?,?,?,?)",
         deliveryId,
@@ -269,18 +285,22 @@ export class Workbench implements AgentAdapter {
         purpose,
       )
       const result = await this.execute({
+        access,
         runtime,
         cwd,
         briefOnly,
-        previousUsage: briefOnly
-          ? undefined
-          : this.store.get<Usage>("SELECT input,output,cached FROM usage_base WHERE member=?", member.id),
+        previousUsage:
+          briefOnly || separate
+            ? undefined
+            : this.store.get<Usage>("SELECT input,output,cached FROM usage_base WHERE member=?", member.id),
         effort: position(s, member.id).effort,
-        session: briefOnly ? undefined : link.session || undefined,
+        session: briefOnly ? undefined : session || undefined,
         login: !!link.login,
         model: link.model,
         prompt: e.metadata.flow
-          ? flowPrompt(s, e)
+          ? (isolated
+              ? "本轮在独立工作树中，只操作当前工作目录。禁止提交、切换分支或操作其他工作树。前置交付以材料为准，文件尚未合并。\n"
+              : "") + flowPrompt(s, e)
           : design(this.store, roomId)
             ? "请仅回答当前消息，不触发其他会话。\n" + e.text
             : buildPrompt(s, e),
@@ -300,7 +320,9 @@ export class Workbench implements AgentAdapter {
           u.cached,
           deliveryId,
         )
-      if (!briefOnly) {
+      if (separate && result.session)
+        this.store.run("INSERT OR REPLACE INTO control_sessions VALUES(?,?,?)", flowId, member.id, result.session)
+      if (!briefOnly && !separate) {
         if (!link.session) this.store.run("UPDATE links SET session=? WHERE member=?", result.session, member.id)
         if (total)
           this.store.run(
@@ -341,6 +363,26 @@ export class Workbench implements AgentAdapter {
       })
       if (e.metadata.flow) {
         const run = s.getActiveRun(roomId)
+        if (!received && purpose === "execute" && rules.retries && run?.state === "running") {
+          const attempts = this.store.get<{ n: number }>(
+            "SELECT count(*) n FROM control_calls WHERE run=? AND member=? AND idx=?",
+            flowId,
+            member.id,
+            Number(e.metadata.index),
+          )!.n
+          if (
+            attempts > 0 &&
+            attempts <= rules.retries &&
+            this.store.get("SELECT 1 FROM control_calls WHERE delivery=?", deliveryId)
+          ) {
+            await s.sendMessage({
+              roomId,
+              senderKind: "system",
+              text: member.name + " 将重试 · " + attempts + " / " + rules.retries,
+            })
+            return
+          }
+        }
         if (run?.state === "running") s.pauseRun(run.id)
         await s.sendMessage({
           roomId,
@@ -390,6 +432,8 @@ export class Workbench implements AgentAdapter {
   }
   async close() {
     this.closing = true
+    for (const op of this.operations.values()) op.signal.abort()
+    await Promise.allSettled([...this.operations.values()].map((x) => x.done))
     this.stop()
     await Promise.allSettled([...this.jobs.values()].map((j) => j.done))
     this.service.dispose()
@@ -434,13 +478,16 @@ export class Workbench implements AgentAdapter {
     return {
       tools,
       rooms,
+      activeJobs: this.jobs.size + this.operations.size,
       workspace: this.workspace,
       detail: {
         ...s.getRoomState(id),
+        run: s.getActiveRun(id) ?? null,
         room: s.getRoom(id),
         directory: this.project(id),
         closed: !s.getActiveRun(id) && !!this.store.get("SELECT 1 FROM runs WHERE room_id=? LIMIT 1", id),
         flow: flowState(s, id),
+        controls: this.controls.snapshot(id),
         lean: s.lean(id),
         shareDiff: !!this.store.get("SELECT 1 FROM lean_rooms WHERE room=? AND share_diff=1", id),
         reviewed,
@@ -458,6 +505,26 @@ export class Workbench implements AgentAdapter {
     }
   }
   async action(p: Record<string, any>) {
+    if (this.closing) throw Error("工作台正在关闭")
+    const key = p.room
+    if (p.op === "stopCheck") {
+      this.operations.get(key)?.signal.abort()
+      return this.snapshot(key)
+    }
+    if (p.op !== "state" && this.operations.has(key)) throw Error("该房间正在处理请求")
+    if (!["startFlow", "confirmFlow", "checkProject", "cleanTrees", "restoreTrees", "keepTrees"].includes(p.op))
+      return this.perform(p)
+    const signal = new AbortController()
+    const done = Promise.resolve().then(() => this.perform(p, signal.signal))
+    this.operations.set(key, { done, signal })
+    try {
+      await done
+    } finally {
+      this.operations.delete(key)
+    }
+    return this.snapshot(key)
+  }
+  private async perform(p: Record<string, any>, signal?: AbortSignal) {
     const s = this.service
     if (p.op === "templates") return { templates: listTemplates(this.store) }
     if (p.op === "saveTemplate")
@@ -491,6 +558,24 @@ export class Workbench implements AgentAdapter {
     const lean = s.lean(id)
     const flow = design(this.store, id)
     if (flow) {
+      const seats = members.map((m) => ({ id: m.id, runtime: m.agent.runtime }))
+      if (p.op === "saveControls") {
+        if (busy() || p.revision !== flow.revision) throw Error("请等待任务结束并刷新团队设置")
+        this.controls.save(id, p.settings, seats, !!run)
+        return this.snapshot(id)
+      }
+      if (p.op === "checkProject") {
+        const f = flowState(s, id)!
+        if (busy() || !f.waiting || !run || p.run !== run.id || p.version !== f.version)
+          throw Error("请在当前验收点执行检查")
+        await this.controls.review(id, this.project(id), run.id, f.version!, signal!)
+        return this.snapshot(id)
+      }
+      if (["cleanTrees", "restoreTrees", "keepTrees"].includes(p.op)) {
+        if (run || busy()) throw Error("请先结束当前流程")
+        await this.controls.finish(id, field(p.run), p.op === "restoreTrees", p.op === "keepTrees")
+        return this.snapshot(id)
+      }
       if (
         ![
           "dismissProposal",
@@ -528,14 +613,34 @@ export class Workbench implements AgentAdapter {
         break
       case "saveFlow":
         applyDesign(s, id, p.spec, p.revision, p.logins)
-        if (typeof p.proposal === "string")
-          this.store.run("DELETE FROM staffing WHERE id=? AND room=?", p.proposal, id)
+        if (typeof p.proposal === "string") this.store.run("DELETE FROM staffing WHERE id=? AND room=?", p.proposal, id)
         break
-      case "startFlow":
-        await launchFlow(s, id, field(p.goal, 5000), p.revision)
+      case "startFlow": {
+        if (run || flow!.revision !== p.revision) throw Error("已有流程或团队已更新")
+        const goal = field(p.goal, 5000)
+        normalize(flow!.spec, true)
+        const isolation = await this.controls.prepare(
+          id,
+          this.project(id),
+          members.map((m) => ({ id: m.id, runtime: m.agent.runtime })),
+        )
+        try {
+          await launchFlow(s, id, goal, p.revision)
+        } finally {
+          const started = s.getActiveRun(id)
+          if (started) this.controls.write(id, { run: started.id, isolation })
+          else if (isolation) await cleanupIsolation(isolation)
+        }
         break
+      }
       case "confirmFlow":
-        await confirmFlow(s, id, p)
+        {
+          const f = flowState(s, id)!
+          if (!run || !f.waiting || p.run !== run.id || p.version !== f.version) throw Error("验收信息已更新")
+          if (p.back === undefined && f.idx >= f.spec.steps.length - 1)
+            await this.controls.accept(id, run.id, f.version!, p.apply === true)
+          await confirmFlow(s, id, p)
+        }
         break
       case "enableLean": {
         if (
@@ -605,12 +710,7 @@ export class Workbench implements AgentAdapter {
         }
         this.store.transaction(() => {
           if (label !== member.name) this.store.run("UPDATE members SET name=? WHERE id=?", label, member.id)
-          this.store.run(
-            "UPDATE links SET model=?,login=? WHERE member=?",
-            model,
-            p.login === true ? 1 : 0,
-            member.id,
-          )
+          this.store.run("UPDATE links SET model=?,login=? WHERE member=?", model, p.login === true ? 1 : 0, member.id)
           this.store.run(
             "INSERT OR REPLACE INTO positions(member,job,duty,effort,supervisor) VALUES(?,?,?,?,?)",
             member.id,

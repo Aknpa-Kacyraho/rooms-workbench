@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
-import { normalize, type Blueprint } from "./blueprint.ts"
+import { limits } from "./controls.ts"
+import { ancestors, dependencies, normalize, type Blueprint } from "./blueprint.ts"
 import type { RoomService } from "./service.ts"
 import type { RoomStore } from "./store.ts"
 import type { DeliveryEnvelope } from "./adapter.ts"
@@ -17,6 +18,7 @@ export function initFlow(db: RoomStore) {
       "CREATE TABLE IF NOT EXISTS designs(room TEXT PRIMARY KEY REFERENCES rooms(id),revision INTEGER NOT NULL,spec TEXT NOT NULL);" +
       "CREATE TABLE IF NOT EXISTS seats(room TEXT REFERENCES rooms(id),sid TEXT,member TEXT UNIQUE REFERENCES members(id),PRIMARY KEY(room,sid));" +
       "CREATE TABLE IF NOT EXISTS flow_runs(run TEXT PRIMARY KEY REFERENCES runs(id),idx INTEGER NOT NULL DEFAULT 0,note TEXT NOT NULL DEFAULT '',version INTEGER NOT NULL DEFAULT 1);" +
+      "CREATE TABLE IF NOT EXISTS flow_revisions(run TEXT REFERENCES runs(id),idx INTEGER,member TEXT REFERENCES members(id),note TEXT,previous TEXT,PRIMARY KEY(run,idx,member));" +
       "CREATE TABLE IF NOT EXISTS flow_corrections(run TEXT REFERENCES runs(id),idx INTEGER,member TEXT REFERENCES members(id),issue TEXT,PRIMARY KEY(run,idx,member));" +
       "CREATE TABLE IF NOT EXISTS flow_results(run TEXT REFERENCES runs(id),idx INTEGER,member TEXT REFERENCES members(id),body TEXT,artifact TEXT,PRIMARY KEY(run,idx,member));",
   )
@@ -100,10 +102,38 @@ export function flowState(s: RoomService, id: string) {
   const designRow = design(db, id)
   if (!designRow) return null
   const run = s.getActiveRun(id)
-  const progress = run ? cursor(db, run.id) : null
+  const position = run ? cursor(db, run.id) : null
   const results = run ? outputs(db, run.id) : []
-  const idx = progress?.idx ?? -1
+  const idx = position?.idx ?? -1
   const step = designRow.spec.steps[idx]
+  const spec = designRow.spec
+  const seats = bindings(db, id)
+  const finished = spec.steps.map((t, i) =>
+    t.kind === "gate" ? i < idx : results.filter((r) => r.idx === i).length === targets(spec, t).length,
+  )
+  const running = new Set(
+    run
+      ? db
+          .all<{ idx: number }>(
+            "SELECT c.idx FROM control_calls c JOIN deliveries d ON d.id=c.delivery WHERE c.run=? AND d.state IN ('queued','admitted','unknown')",
+            run.id,
+          )
+          .map((row) => row.idx)
+      : [],
+  )
+  const progress = spec.steps.map((t, i) => {
+    if (!run) return ""
+    if (finished[i]) return "已完成"
+    if (running.has(i)) return "运行中"
+    if (i === idx && t.kind === "gate") return "待确认"
+    if (
+      spec.steps.slice(idx, i).some((step) => step.kind === "gate") ||
+      t.kind === "gate" ||
+      dependencies(spec, i).some((j) => !finished[j])
+    )
+      return "等待前置"
+    return run.state === "paused" ? "已暂停" : "已就绪"
+  })
   const proposals = db.all<{ id: string; manager: string; name: string; duty: string; reason: string }>(
     "SELECT id,manager,name,duty,reason FROM staffing WHERE room=? ORDER BY rowid DESC",
     id,
@@ -111,9 +141,12 @@ export function flowState(s: RoomService, id: string) {
   return {
     ...designRow,
     proposals,
-    seats: bindings(db, id),
+    seats,
+    parents: spec.steps.map((t, i) => [...ancestors(spec, i)]),
+    parallel: limits(db, id).parallel,
+    progress,
     idx,
-    version: progress?.version,
+    version: position?.version,
     waiting: run?.state === "waiting_decision" && (!step || step.kind === "gate"),
     results,
     calls: designRow.spec.steps.reduce((n, step) => n + targets(designRow.spec, step).length, 0),
@@ -142,13 +175,19 @@ function selectiveBrief(text: string, name: string) {
   const { shared, tasks } = splitBrief(text)
   return [...shared, ...(tasks.get(name) ?? [])].join("\n")
 }
+function nextWorkers(spec: Blueprint, idx: number) {
+  const steps = spec.steps.filter(
+    (t, i) => i > idx && t.kind === "work" && t.input !== "goal" && dependencies(spec, i).includes(idx),
+  )
+  return spec.sessions.filter((m) => m.role && steps.some((t) => t.roles.includes(m.role!)))
+}
 function assignmentIssue(spec: Blueprint, idx: number, body: string) {
-  const next = spec.steps.slice(idx + 1).find((x) => x.kind !== "gate")
-  if (next?.kind !== "work" || next.input === "goal") return
+  const workers = nextWorkers(spec, idx)
+  if (!workers.length) return
   const { tasks, malformed } = splitBrief(body)
   if (malformed) return "TASK 格式不完整或内容为空"
   if (!tasks.size) return
-  const names = targets(spec, next).map((x) => x.name)
+  const names = workers.map((x) => x.name)
   const unknown = [...tasks.keys()].filter((name) => !names.includes(name))
   const missing = names.filter((name) => !tasks.has(name))
   return [unknown.length && "未知会话 " + unknown.join("、"), missing.length && "缺少分工 " + missing.join("、")]
@@ -157,8 +196,10 @@ function assignmentIssue(spec: Blueprint, idx: number, body: string) {
 }
 function context(s: RoomService, run: string, spec: Blueprint, idx: number, step: Step, seatName: string) {
   if (step.input === "goal") return []
-  const rows = outputs(s.store, run).filter((x) => x.idx < idx)
-  let selected = step.input === "all" ? rows : rows.filter((x) => x.idx === rows.at(-1)?.idx)
+  const parents = ancestors(spec, idx)
+  const direct = dependencies(spec, idx)
+  const rows = outputs(s.store, run).filter((x) => parents.has(x.idx))
+  let selected = step.input === "all" ? rows : rows.filter((x) => direct.includes(x.idx))
   if (step.kind === "summary" && /^auto-summary-\d+$/.test(step.id)) {
     const leader = spec.sessions.find((x) => x.name === seatName)?.role
     const members = bindings(s.store, s.getRun(run).roomId)
@@ -186,13 +227,20 @@ export function flowPrompt(s: RoomService, e: DeliveryEnvelope) {
   const run = s.getActiveRun(e.roomId)
   const spec = design(s.store, e.roomId)?.spec
   if (!run || !spec || run.id !== e.metadata.flow) throw Error("流程已结束")
-  const { idx, note } = cursor(s.store, run.id)
+  const { idx: first, note } = cursor(s.store, run.id)
+  const idx = Number(e.metadata.index)
   const step = spec.steps[idx]
-  if (idx !== e.metadata.index || !step) throw Error("流程已更新")
+  if (idx < first || !step) throw Error("流程已更新")
   const binding = bindings(s.store, e.roomId).find((b) => b.member === e.member.id)
   const seat = spec.sessions.find((m) => m.id === binding?.sid)!
   const role = spec.roles.find((r) => r.id === seat.role)!
-  const next = spec.steps.slice(idx + 1).find((x) => x.kind !== "gate")
+  const workers = nextWorkers(spec, idx)
+  const revision = s.store.get<{ note: string; previous: string }>(
+    "SELECT note,previous FROM flow_revisions WHERE run=? AND idx=? AND member=?",
+    run.id,
+    idx,
+    e.member.id,
+  )
   const peers = targets(spec, step)
   const mode =
     step.kind === "plan"
@@ -220,12 +268,12 @@ export function flowPrompt(s: RoomService, e: DeliveryEnvelope) {
               spec.sessions.filter((t) => t.role === r.id && t.profile).map((t) => t.name),
             ])
           : undefined,
-      下一步类型: next?.kind,
+      下一步类型: workers.length ? "work" : undefined,
       会话: seat.name,
       同批: peers.map((p) => p.name),
       后续分工:
-        next && step.kind === "plan"
-          ? targets(spec, next).map((p) => [p.name, spec.roles.find((r) => r.id === p.role)?.name])
+        workers.length && step.kind === "plan"
+          ? workers.map((p) => [p.name, spec.roles.find((r) => r.id === p.role)?.name])
           : undefined,
       分工纠正:
         step.kind === "plan"
@@ -236,7 +284,8 @@ export function flowPrompt(s: RoomService, e: DeliveryEnvelope) {
               e.member.id,
             )?.issue
           : undefined,
-      人工意见: note || undefined,
+      人工意见: revision?.note || note || undefined,
+      本人上次交付: revision?.previous,
       材料: context(s, run.id, spec, idx, step, seat.name),
     }),
   ].join("\n")
@@ -251,8 +300,8 @@ export async function flowReply(
   const db = s.store
   const run = s.getActiveRun(e.roomId)
   if (!run || run.id !== e.metadata.flow || !valid()) return
-  const { idx } = cursor(db, run.id)
-  if (idx !== e.metadata.index) return
+  const idx = Number(e.metadata.index)
+  if (!Number.isInteger(idx) || idx < cursor(db, run.id).idx) return
   let proposal: { name: string; duty: string; reason: string } | undefined
   if (e.metadata.purpose === "plan") {
     const line = text.match(/(?:^|\n)STAFF\s+(\{[^\n]*\})\s*$/)
@@ -339,6 +388,7 @@ export async function flowReply(
     db.transaction(() => {
       if (e.metadata.purpose === "plan")
         db.run("DELETE FROM flow_corrections WHERE run=? AND idx=? AND member=?", run.id, idx, e.member.id)
+      db.run("DELETE FROM flow_revisions WHERE run=? AND idx=? AND member=?", run.id, idx, e.member.id)
       db.run("INSERT INTO flow_results VALUES(?,?,?,?,?)", run.id, idx, e.member.id, body, artifact)
       if (proposal)
         db.run(
@@ -354,39 +404,84 @@ export async function flowReply(
 }
 const status = (s: RoomService, id: string, text: string) => s.sendMessage({ roomId: id, senderKind: "system", text })
 
+const pumps = new WeakMap<RoomService, Map<string, Promise<void>>>()
 export async function pump(s: RoomService, id: string) {
+  let pending = pumps.get(s)
+  if (!pending) pumps.set(s, (pending = new Map()))
+  const next = (pending.get(id) ?? Promise.resolve()).catch(() => {}).then(() => dispatch(s, id))
+  pending.set(id, next)
+  try {
+    await next
+  } finally {
+    if (pending.get(id) === next) pending.delete(id)
+  }
+}
+async function dispatch(s: RoomService, id: string) {
   const db = s.store
   const run = s.getActiveRun(id)
   if (!run || run.state !== "running") return
   const spec = design(db, id)!.spec
-  const b = bindings(db, id)
+  const seats = bindings(db, id)
   const results = outputs(db, run.id)
-  let { idx } = cursor(db, run.id)
-  while (true) {
-    const step = spec.steps[idx]
-    if (!step || step.kind === "gate") {
-      db.run("UPDATE runs SET state='waiting_decision',updated_at=? WHERE id=?", Date.now(), run.id)
-      await status(
-        s,
+  const pending = spec.steps.map((step, idx) =>
+    targets(spec, step)
+      .map((m) => seats.find((x) => x.sid === m.id)!.member)
+      .filter((mid) => !results.some((r) => r.idx === idx && r.member === mid)),
+  )
+  const { idx: first } = cursor(db, run.id)
+  let idx = first
+  while (spec.steps[idx] && spec.steps[idx].kind !== "gate" && !pending[idx].length) idx++
+  if (idx !== first) db.run("UPDATE flow_runs SET idx=?,version=version+1 WHERE run=?", idx, run.id)
+  const occupied = new Set(
+    db
+      .all<{ member_id: string }>(
+        "SELECT member_id FROM deliveries WHERE room_id=? AND state IN ('queued','admitted','unknown')",
         id,
-        step ? "等待人工确认 · " + step.name + "\n" + step.instruction : "全部步骤已交付，请核对并验收。",
       )
-      return
+      .map((x) => x.member_id),
+  )
+  if (occupied.size && !spec.steps.some((t) => t.dependsOn)) return
+  const step = spec.steps[idx]
+  if (!step || step.kind === "gate") {
+    if (occupied.size) return
+    db.run("UPDATE runs SET state='waiting_decision',updated_at=? WHERE id=?", Date.now(), run.id)
+    await status(
+      s,
+      id,
+      step ? "等待人工确认 · " + step.name + "\n" + step.instruction : "全部步骤已交付，请核对并验收。",
+    )
+    return
+  }
+  if (run.usedWakes >= run.maxAutoWakes) {
+    if (occupied.size) return
+    s.pauseRun(run.id)
+    await status(s, id, "已达到本轮调用上限，手动追加预算后再继续。")
+    return
+  }
+  let slots = Math.min(
+    Math.min(limits(db, id).parallel, run.maxConcurrentWakes) - occupied.size,
+    run.maxAutoWakes - run.usedWakes,
+  )
+  const ready: number[] = []
+  for (let i = idx; i < spec.steps.length && spec.steps[i].kind !== "gate"; i++) {
+    if (pending[i].length && dependencies(spec, i).every((j) => !pending[j].length)) ready.push(i)
+  }
+  const batches = new Map<number, string[]>()
+  while (slots > 0) {
+    const before = slots
+    for (const i of ready) {
+      const mid = pending[i].find((m) => !occupied.has(m))
+      if (!mid) continue
+      occupied.add(mid)
+      batches.set(i, [...(batches.get(i) ?? []), mid])
+      if (--slots === 0) break
     }
-    const todo = targets(spec, step)
-      .map((m) => b.find((x) => x.sid === m.id)!.member)
-      .filter((mid) => !results.some((r) => r.idx === idx && r.member === mid))
-    if (!todo.length) {
-      db.run("UPDATE flow_runs SET idx=idx+1,version=version+1 WHERE run=?", run.id)
-      idx++
-      continue
-    }
-    if (run.usedWakes >= run.maxAutoWakes) {
-      s.pauseRun(run.id)
-      await status(s, id, "已达到本轮调用上限，手动追加预算后再继续。")
-      return
-    }
-    const batch = todo.slice(0, Math.min(4, run.maxAutoWakes - run.usedWakes))
+    if (before === slots) break
+  }
+  for (const [idx, batch] of batches) {
+    const current = s.getActiveRun(id)
+    if (current?.id !== run.id || current.state !== "running") return
+    const step = spec.steps[idx]
     const receipt = await s.sendMessage({
       roomId: id,
       senderKind: "system",
@@ -402,8 +497,8 @@ export async function pump(s: RoomService, id: string) {
     if (receipt.deliveries.queued !== batch.length && s.getActiveRun(id)?.state === "running") {
       s.pauseRun(run.id)
       await status(s, id, "有会话未能启动，请检查后恢复。")
+      return
     }
-    return
   }
 }
 export async function launchFlow(s: RoomService, id: string, goal: string, revision: number) {
@@ -412,7 +507,10 @@ export async function launchFlow(s: RoomService, id: string, goal: string, revis
   if (row.revision !== revision) throw Error("团队已更新，请重新确认")
   const spec = normalize(row.spec, true)
   const total = spec.steps.reduce((n, step) => n + targets(spec, step).length, 0)
-  const run = s.startRun(id, goal, { maxAutoWakes: Math.max(total, 30) })
+  const run = s.startRun(id, goal, {
+    maxAutoWakes: Math.max(total, 30),
+    maxConcurrentWakes: limits(s.store, id).parallel,
+  })
   s.store.run("INSERT INTO flow_runs(run) VALUES(?)", run.id)
   await s.sendMessage({ roomId: id, senderKind: "human", passive: true, text: "启动流程 · " + goal })
   await pump(s, id)
@@ -423,7 +521,8 @@ export async function confirmFlow(s: RoomService, id: string, p: Record<string, 
   if (!run || run.id !== p.run || run.state !== "waiting_decision") throw Error("当前没有待确认的流程")
   const c = cursor(db, run.id)
   if (c.version !== p.version) throw Error("该环节已处理")
-  const steps = design(db, id)!.spec.steps
+  const spec = design(db, id)!.spec
+  const steps = spec.steps
   const back = p.back !== undefined
   const next = back ? Number(p.back) : c.idx + 1
   const feedback = typeof p.note === "string" ? p.note.trim().slice(0, 2000) : ""
@@ -437,17 +536,49 @@ export async function confirmFlow(s: RoomService, id: string, p: Record<string, 
       steps[next].kind === "gate")
   )
     throw Error("请选择要退回的环节并说明原因")
+  let selected: Output[] | undefined
+  if (p.members !== undefined) {
+    if (!back || steps[next].kind !== "work" || !Array.isArray(p.members) || !p.members.length)
+      throw Error("请选择需要返工的执行会话")
+    selected = outputs(db, run.id).filter((x) => x.idx === next && p.members.includes(x.member))
+    if (selected.length !== p.members.length) throw Error("返工会话与本步交付不匹配")
+  }
   const done = next >= steps.length
   db.transaction(() => {
-    if (back) db.run("DELETE FROM flow_results WHERE run=? AND idx>=?", run.id, next)
-    db.run("UPDATE flow_runs SET idx=?,note=?,version=version+1 WHERE run=?", next, feedback || c.note, run.id)
+    if (back) {
+      if (!selected) db.run("DELETE FROM flow_results WHERE run=? AND idx=?", run.id, next)
+      for (let i = next + 1; i < steps.length; i++) {
+        if (steps[i].kind !== "gate" && ancestors(spec, i).has(next))
+          db.run("DELETE FROM flow_results WHERE run=? AND idx=?", run.id, i)
+      }
+      for (const row of selected ?? []) {
+        db.run("INSERT INTO flow_revisions VALUES(?,?,?,?,?)", run.id, next, row.member, feedback, clip(row.body, 1200))
+        db.run("DELETE FROM flow_results WHERE run=? AND idx=? AND member=?", run.id, next, row.member)
+      }
+    }
+    db.run(
+      "UPDATE flow_runs SET idx=?,note=?,version=version+1 WHERE run=?",
+      next,
+      selected ? c.note : feedback || c.note,
+      run.id,
+    )
     db.run("UPDATE runs SET state=?,updated_at=? WHERE id=?", done ? "completed" : "running", Date.now(), run.id)
   })
   await s.sendMessage({
     roomId: id,
     senderKind: "human",
     passive: true,
-    text: (back ? "退回至 " + steps[next].name : done ? "已验收" : "已确认继续") + (feedback ? " · " + feedback : ""),
+    text:
+      (selected
+        ? "指定返工 · " +
+          steps[next].name +
+          " · " +
+          selected.map((x) => s.listMembers(id, true).find((m) => m.id === x.member)?.name).join("、")
+        : back
+          ? "退回至 " + steps[next].name
+          : done
+            ? "已验收"
+            : "已确认继续") + (feedback ? " · " + feedback : ""),
   })
   if (!done) await pump(s, id)
 }
