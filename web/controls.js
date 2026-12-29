@@ -59,7 +59,7 @@ function quickStart() {
 }
 function launchBanner() {
   const c = d.controls.settings
-  return `<div class="rc-box">${c.isolated ? "独立 Git 工作树" : "共享项目目录 · 并行写入可能冲突"}<br>${c.command ? "验收需通过 " + esc(c.command) : "未配置独立验证"} · ${c.calls ? c.calls + " 次上限" : "按流程预算"}${c.tokens ? " · " + c.tokens + " Token" : ""}</div>`
+  return `<div class="rc-box">${c.localOnly ? "精简工具 · " : ""}${c.isolated ? "独立 Git 工作树" : "共享项目目录 · 并行写入可能冲突"}<br>${c.command ? "验收需通过 " + esc(c.command) : "未配置独立验证"} · ${c.calls ? c.calls + " 次上限" : "按流程预算"}${c.tokens ? " · " + c.tokens + " Token" : ""}</div>`
 }
 function verificationView(state) {
   const p = state?.preview,
@@ -140,7 +140,9 @@ function showControls() {
  <p>需要干净的 Git 仓库根目录。下游自动同步依赖步骤已交付的代码，冲突时暂停。工作树不能限制系统访问。</p>
  <label>验收命令（选填）<input name="command" placeholder="例如 node --test" maxlength="1024" value="${esc(c.command)}" ${locked}></label>
  <p>只填写你信任的命令。验收时由你点击运行，使用本机账户，失败将阻止最终验收。</p>
- <h3>调度与预算</h3><div class="rc-cols">
+ <h3>调度与预算</h3>
+ <label class="choice">精简工具 · 本地代码任务<input type="checkbox" name="localOnly" ${c.localOnly ? "checked" : ""} ${locked}></label>
+ <p>每轮使用新会话。减少外部工具说明，保留项目指令和本地读写。需要网页、插件、外部服务或跨轮记忆时请关闭。此选项不限制联网。</p><div class="rc-cols">
  ${num("parallel", "并行会话", c.parallel, 8, 1, 1)}${num("retries", "执行失败自动重试", c.retries, 3)}
  ${num("calls", "本轮调用上限", c.calls, 10000)}${num("tokens", "本轮 Token 预算", c.tokens)}
  ${num("cost", "本轮估算费用上限", c.cost, 1e9, "any")}</div>

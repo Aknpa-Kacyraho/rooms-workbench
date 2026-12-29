@@ -102,6 +102,7 @@ export function validateAccess(runtime: RuntimeKind, access: Access) {
 }
 
 export interface CliInput {
+  localOnly?: boolean
   runtime: RuntimeKind
   access?: Access
   scratch?: string
@@ -117,7 +118,16 @@ export interface CliInput {
   signal: AbortSignal
   preview: (text: string) => void
 }
-export function argsFor({ runtime, session, model = "", effort = "", login, briefOnly, access = "native" }: CliInput) {
+export function argsFor({
+  runtime,
+  session,
+  model = "",
+  effort = "",
+  login,
+  briefOnly,
+  localOnly,
+  access = "native",
+}: CliInput) {
   validateAccess(runtime, access)
   if (briefOnly && session) throw Error("独立评议不能续接已有会话")
   if (session && !/^[a-z0-9][a-z0-9_-]{1,159}$/i.test(session)) throw Error("会话 ID 格式不正确")
@@ -128,6 +138,7 @@ export function argsFor({ runtime, session, model = "", effort = "", login, brie
     return [
       ...(access !== "native" ? ["--ask-for-approval", "never"] : []),
       "exec",
+      ...(localOnly ? ["--disable", "apps", "--disable", "plugins", "--no-subagents", "--web-search", "disabled"] : []),
       ...(access !== "native"
         ? [
             "--ignore-user-config",
@@ -150,6 +161,7 @@ export function argsFor({ runtime, session, model = "", effort = "", login, brie
   return [
     "--profile",
     "headless",
+    ...(localOnly ? ["--patch", fileURLToPath(new URL("./dsh-local.yml", import.meta.url))] : []),
     ...(login ? ["--patch", fileURLToPath(new URL("./dsh-login.yml", import.meta.url))] : []),
     ...(login || model || effort ? ["--patch", fileURLToPath(new URL("./dsh-model.yml", import.meta.url))] : []),
     "--json",
@@ -337,6 +349,18 @@ export async function runCli(
     }
     args = [mode, scratch, file, ...args]
     file = helper
+  }
+  if (input.localOnly && input.runtime === "opencode") {
+    const original = env.OPENCODE_CONFIG_CONTENT
+    let current
+    try {
+      current = JSON.parse(original || "{}")
+    } catch {
+      throw Error("无法合并 OpenCode 环境配置，请切换完整工具模式")
+    }
+    const mcp = { ...current.mcp }
+    for (const key of ["github", "playwright", "comsol", "blender", "browse", "godot-ai"]) mcp[key] = { enabled: false }
+    env.OPENCODE_CONFIG_CONTENT = JSON.stringify({ ...current, mcp })
   }
   const child = spawn(file, args, {
     cwd: input.cwd,

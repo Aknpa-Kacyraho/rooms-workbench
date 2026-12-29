@@ -1,0 +1,10 @@
+- id: mcp-playwright
+  disabled: true
+- id: mcp-github
+  disabled: true
+- id: mcp-blender
+  disabled: true
+- id: mcp-browse
+  disabled: true
+- id: mcp-comsol
+  disabled: true

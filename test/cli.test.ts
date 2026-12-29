@@ -155,3 +155,13 @@ test("显式沙箱不允许静默降级，续接仍提交原生限制，摘要�
   }
   assert.throws(() => argsFor({ ...base, access: "other" as CliInput["access"] }), /未知工具权限/)
 })
+
+test("精简工具仅作用于指定进程，保留沙箱、登录和模型参数", () => {
+  const lean = argsFor({ ...base, localOnly: true, access: "read-only" })
+  assert.ok(lean.includes("--no-subagents") && lean.includes("read-only") && lean.includes("plugins"))
+  assert.ok(!argsFor(base).includes("--no-subagents"))
+  const dsh = { ...base, runtime: "deepseek-harness" as const, login: true, model: "deepseek-flash", effort: "low" }
+  const args = argsFor({ ...dsh, localOnly: true })
+  for (const id of ["local", "login", "model"]) assert.ok(args.some((v) => v.endsWith("dsh-" + id + ".yml")))
+  assert.ok(!argsFor(dsh).some((v) => v.endsWith("dsh-local.yml")))
+})

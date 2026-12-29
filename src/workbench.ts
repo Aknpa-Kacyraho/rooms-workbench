@@ -261,7 +261,8 @@ export class Workbench implements AgentAdapter {
     const state = flowId ? this.controls.record(roomId) : undefined
     const isolated = state?.run === flowId ? state.isolation?.dirs[member.id] : undefined
     const restricted = runtime !== "codex" && access !== "native"
-    const separate = (!!isolated || restricted) && !briefOnly
+    const localOnly = !!flowId && !!rules.localOnly
+    const separate = (!!isolated || restricted || localOnly) && !briefOnly
     const storageKey = flowId || "direct-" + roomId
     const idx = Number(e.metadata.index)
     const tree = isolated && state?.syncCode && !briefOnly ? state.isolation : undefined
@@ -304,6 +305,7 @@ export class Workbench implements AgentAdapter {
         purpose,
       )
       const result = await this.execute({
+        localOnly,
         access,
         scratch: restricted
           ? join(this.data, "restricted", storageKey, member.id, briefOnly ? "summary" : runtime)

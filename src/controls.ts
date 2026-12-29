@@ -39,6 +39,7 @@ async function projectStamp(project: string, data: string) {
 }
 type Seat = { id: string; runtime: RuntimeKind }
 type Settings = {
+  localOnly: boolean
   isolated: boolean
   command: string
   parallel: number
@@ -62,6 +63,7 @@ type RecordState = {
   cleaned?: boolean
 }
 const defaults: Settings = {
+  localOnly: false,
   isolated: false,
   command: "",
   parallel: 4,
@@ -96,6 +98,7 @@ export class Controls {
     const command = String(input.command ?? "").trim()
     if (command) validateCommand(command)
     const settings: Settings = {
+      localOnly: input.localOnly === true,
       isolated: input.isolated === true,
       command,
       parallel: amount(input.parallel ?? 4, 8),
@@ -106,6 +109,7 @@ export class Controls {
       seats: {},
     }
     if (!settings.parallel) throw Error("并发数应为 1 至 8")
+    if (active && settings.localOnly !== !!current.localOnly) throw Error("请在下一轮开始前切换工具范围")
     if (active && (command !== current.command || settings.isolated !== current.isolated))
       throw Error("运行期间不能切换隔离方式或验证命令")
     for (const seat of seats) {
