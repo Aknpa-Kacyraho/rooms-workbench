@@ -70,7 +70,7 @@ function exampleTeam(mixed) {
     spec.profiles.push({
       id,
       runtime,
-      model: runtime === "deepseek-harness" ? "deepseek-flash" : "",
+      model: "",
       effort: runtime === "opencode" ? "" : i ? "low" : "high",
     })
     spec.sessions.push({ id, name, role: id, profile: id })
@@ -120,6 +120,7 @@ async function studio(edit = false, gallery = false, proposal = null) {
   const section = (title, extra = "") => `<div class="st-row"><strong>${title}</strong>${extra}</div>`
   const tabs = { roles: "组织架构", sessions: "会话与模型", steps: "工作流程" }
   let clean,
+    clipboard = null,
     submitting = false
   modal(
     "团队设计器",
@@ -255,7 +256,7 @@ async function studio(edit = false, gallery = false, proposal = null) {
       const p = {
         id: newId(),
         runtime,
-        model: copy?.model ?? (runtime === "deepseek-harness" ? "deepseek-flash" : ""),
+        model: copy?.model ?? "",
         effort: copy?.effort ?? "",
       }
       spec.profiles.push(p)
@@ -313,7 +314,7 @@ async function studio(edit = false, gallery = false, proposal = null) {
   }
   function inspector(r) {
     if (!r)
-      return `<h2>快速开始</h2><p>01　添加负责人，选择工具和模型。</p><p>02　点击岗位下方的 ＋ 连接下属。</p><p>03　在工作流程里调整步骤和参与者。</p><br>${edit ? "" : b("gallery", icon("box", 15) + " 从模板开始", "", "st-line")}`
+      return `<h2>快速开始</h2><p>01　添加负责人，选择工具、模型和该模型支持的推理强度。</p><p>02　右键岗位或点击下方的 ＋ 连接下属；右键空白处可新建、粘贴，右键岗位可编辑、移动、复制、剪切或删除。</p><p>03　在工作流程里调整步骤和参与者。</p><br>${edit ? "" : b("gallery", icon("box", 15) + " 从模板开始", "", "st-line")}`
     const team = assigned(r.id)
     const stages = spec.steps.filter((t) => t.roles.includes(r.id)).map((t) => t.name)
     return (
@@ -342,7 +343,7 @@ async function studio(edit = false, gallery = false, proposal = null) {
         pick("", "选择来源会话", "") +
           spec.sessions
             .filter((a) => a !== s && prof(a))
-            .map((a) => pick(a.id, a.name + " · " + (prof(a).model || tool(prof(a).runtime).name)))
+            .map((a) => pick(a.id, a.name + " · " + (prof(a).model ? modelLabel(prof(a).runtime, prof(a).model, logins.has(a.id)) : tool(prof(a).runtime).name)))
             .join(""),
       ) +
       (edit ? "<p>同一工具内换岗位或模型保留历史。更换工具或解除工具绑定后将重新建立原生会话。</p>" : "")
@@ -404,6 +405,77 @@ async function studio(edit = false, gallery = false, proposal = null) {
     )
   }
 
+  function snapshotRole(id) {
+    const role = uid("roles", id)
+    if (!role) return null
+    return {
+      role: { ...role },
+      sessions: assigned(id).map((s) => ({
+        id: s.id,
+        name: s.name,
+        login: logins.has(s.id),
+        profile: prof(s) ? { ...prof(s) } : null,
+      })),
+    }
+  }
+  function copyRole(id) {
+    const snap = snapshotRole(id)
+    if (!snap) return
+    clipboard = { ...snap, cut: false }
+    toast("已复制岗位「" + snap.role.name + "」，可右键粘贴")
+  }
+  function cutRole(id) {
+    const snap = snapshotRole(id)
+    if (!snap) return
+    clipboard = { ...snap, cut: true }
+    const role = uid("roles", id)
+    for (const s of assigned(id)) {
+      detach(s)
+      logins.delete(s.id)
+    }
+    spec.sessions = spec.sessions.filter((s) => s.role !== id)
+    for (const other of spec.roles) if (other.parent === id) other.parent = role.parent
+    for (const step of spec.steps) step.roles = step.roles.filter((r) => r !== id)
+    spec.roles = spec.roles.filter((r) => r !== role)
+    if (selected.roles === id) selected.roles = spec.roles[0]?.id || null
+    change()
+    render()
+    toast("已剪切岗位「" + snap.role.name + "」，右键空白处或岗位可粘贴")
+  }
+  function pasteRole(parent = null) {
+    if (!clipboard) return toast("还没有复制或剪切的岗位")
+    const reuse = !!clipboard.cut
+    const seats = clipboard.sessions
+    const addedProfiles = seats.filter(
+      (seat) => seat.profile && !(reuse && spec.profiles.some((p) => p.id === seat.profile.id)),
+    ).length
+    if (spec.roles.length >= 64 || spec.sessions.length + seats.length > 64 || spec.profiles.length + addedProfiles > 64)
+      return toast("岗位、会话和模型配置各最多 64 项")
+    const roleId = reuse && !spec.roles.some((r) => r.id === clipboard.role.id) ? clipboard.role.id : newId()
+    const role = { ...clipboard.role, id: roleId, name: unique("roles", clipboard.role.name), parent: parent || null }
+    spec.roles.push(role)
+    for (const seat of seats) {
+      const sid = reuse && seat.id && !spec.sessions.some((s) => s.id === seat.id) ? seat.id : newId()
+      const s = { id: sid, role: role.id, name: unique("sessions", seat.name), profile: null }
+      if (seat.profile) {
+        const existing = reuse ? spec.profiles.find((p) => p.id === seat.profile.id) : null
+        if (existing) s.profile = existing.id
+        else {
+          const p = { ...seat.profile, id: reuse ? seat.profile.id : newId() }
+          spec.profiles.push(p)
+          s.profile = p.id
+        }
+      }
+      if (seat.login) logins.add(s.id)
+      spec.sessions.push(s)
+    }
+    if (reuse) clipboard.cut = false
+    selected.roles = role.id
+    change()
+    render()
+    panel.querySelector("input")?.select()
+  }
+
   function draw() {
     clean?.()
     clean = null
@@ -421,6 +493,25 @@ async function studio(edit = false, gallery = false, proposal = null) {
           addRole(parent)
           render()
           panel.querySelector("input")?.select()
+        },
+        {
+          onEdit: (id) => {
+            selected.roles = id
+            render()
+            const input = panel.querySelector("input")
+            input?.focus()
+            input?.select()
+          },
+          onDelete: (id) => {
+            selected.roles = id
+            render()
+            Promise.resolve(handle("remove", id)).catch((err) => toast(err.message))
+          },
+          onCopy: (id) => copyRole(id),
+          onCut: (id) => cutRole(id),
+          onPaste: (parent) => pasteRole(parent),
+          canPaste: () => !!clipboard,
+          isLogin: (sid) => logins.has(sid),
         },
       )
       if (spec.roles.length)
@@ -454,7 +545,11 @@ async function studio(edit = false, gallery = false, proposal = null) {
        const p = prof(item)
        mark = p ? av(p.runtime) : icon("users")
        title = item.name
-       sub = p ? [tool(p.runtime).name, p.model || "工具默认", p.effort].filter(Boolean).join(" · ") : "等待绑定模型"
+       sub = p
+         ? [tool(p.runtime).name, p.model ? modelLabel(p.runtime, p.model, logins.has(item.id)) : "工具默认", p.effort]
+             .filter(Boolean)
+             .join(" · ")
+         : "等待绑定模型"
        tag = uid("roles", item.role)?.name || "待分配"
      }
      return b(
@@ -497,7 +592,7 @@ async function studio(edit = false, gallery = false, proposal = null) {
     const profile = {
       id: newId(),
       runtime: rt,
-      model: copy?.model ?? (rt === "deepseek-harness" ? "deepseek-flash" : ""),
+      model: copy?.model ?? "",
       effort: copy?.effort || "",
     }
     spec.profiles.push(profile)
@@ -807,7 +902,7 @@ async function studio(edit = false, gallery = false, proposal = null) {
   overlay.onchange = (e) => {
     if (e.target.id === "st-rt")
       $("#st-pre").innerHTML = e.target.value
-        ? selectionHTML(e.target.value, e.target.value === "deepseek-harness" ? "deepseek-flash" : "")
+        ? selectionHTML(e.target.value)
         : ""
   }
   if (proposal) {

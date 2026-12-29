@@ -6,6 +6,7 @@ import {
   restrictedAvailable,
   argsFor,
   opencodeMcpConfig,
+  parseOpencodeModels,
   runCli,
   selectionOptions,
   Stream,
@@ -72,7 +73,7 @@ process.stdin.resume().once('end',()=>console.log(JSON.stringify({type:'final',r
     assert.throws(() => argsFor({ ...input, model: "provider/deepseek-flash" }))
     const [a, b, c] = await Promise.all([
       runCli({ ...input, login: true, session: "session-1", model: "deepseek-v4-pro", effort: "max" }),
-      runCli({ ...input, effort: "off" }),
+      runCli({ ...input, model: "deepseek-v4-pro", effort: "off" }),
       runCli(input),
     ])
     assert.equal(a.session, "session-1")
@@ -84,7 +85,7 @@ process.stdin.resume().once('end',()=>console.log(JSON.stringify({type:'final',r
       patches: [...off, "dsh-login.yml", "dsh-model.yml"],
     })
     assert.deepEqual(JSON.parse(b.text), {
-      model: "deepseek-flash",
+      model: "deepseek-v4-pro",
       effort: "off",
       provider: "deepseek-official",
       patches: [...off, "dsh-model.yml"],
@@ -165,6 +166,39 @@ test("精简工具仅作用于指定进程，保留沙箱、登录和模型参�
   const dsh = { ...base, runtime: "deepseek-harness" as const, login: true, model: "deepseek-flash", effort: "low" }
   const args = argsFor({ ...dsh, localOnly: true })
   for (const id of ["login", "model"]) assert.ok(args.some((v) => v.endsWith("dsh-" + id + ".yml")))
+})
+
+test("模型目录标明来源并按模型给出推理强度分档", () => {
+  const oc = selectionOptions("opencode")
+  assert.ok(oc.catalog.every((item) => item.id && item.name && item.source && Array.isArray(item.efforts)))
+  const go = oc.catalog.find((item) => item.id.startsWith("opencode-go/"))
+  if (go) assert.equal(go.source, "OpenCode Go 计划")
+  const api = oc.catalog.find((item) => item.id.startsWith("opencode/"))
+  if (api) assert.equal(api.source, "OpenCode API")
+  const dsh = selectionOptions("deepseek-harness")
+  assert.ok(dsh.catalog.every((item) => item.id && item.name && item.source === "DeepSeek API"))
+  assert.ok(dsh.catalog.every((item) => item.efforts.join(",") === dsh.efforts.join(",")))
+  if (dsh.catalog.length) assert.ok(dsh.catalog.some((item) => item.id === "deepseek-flash"))
+  const cx = selectionOptions("codex")
+  if (cx.catalog.length) assert.ok(cx.catalog.every((item) => item.source === "Codex 账户" && item.efforts.length > 0))
+})
+
+test("OpenCode 目录解析支持多级斜杠与 @ 模型 ID", () => {
+  const rows = parseOpencodeModels(
+    "opencode-go/gpt-5.6-luna\nopenrouter/moonshotai/kimi-k3\nllmgateway-providers/foo/bar@v1\n坏行 without slash\n",
+    {},
+    {},
+  )
+  assert.deepEqual(
+    rows.map((row) => [row.id, row.provider, row.name]),
+    [
+      ["opencode-go/gpt-5.6-luna", "opencode-go", "gpt-5.6-luna"],
+      ["openrouter/moonshotai/kimi-k3", "openrouter", "moonshotai/kimi-k3"],
+      ["llmgateway-providers/foo/bar@v1", "llmgateway-providers", "foo/bar@v1"],
+    ],
+  )
+  assert.equal(rows[0].source, "OpenCode Go 计划")
+  assert.doesNotThrow(() => validateSelection("opencode", rows[1].id, "high"))
 })
 
 test("MCP 按需启用：DSH 只禁用未勾选服务，Codex 按配置覆盖 enabled，OpenCode 未勾选默认关闭", () => {

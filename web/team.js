@@ -1,24 +1,68 @@
+function modelChoices(runtime, login = false) {
+  const t = tool(runtime)
+  const catalog =
+    Array.isArray(t?.catalog) && t.catalog.length
+      ? t.catalog
+      : (t?.models || []).map((id) => ({ id, name: id, source: t?.name || runtime, provider: runtime, efforts: t?.efforts || [] }))
+  return catalog.map((item) => ({
+    ...item,
+    source: runtime === "deepseek-harness" && login ? "DeepSeek 账号登录" : item.source || t?.name || runtime,
+  }))
+}
+function modelLabel(runtime, model, login = false) {
+  if (!model) return ""
+  const entry = modelChoices(runtime, login).find((item) => item.id === model)
+  return entry ? entry.source + " · " + (entry.name || entry.id) : model
+}
+function effortsFor(runtime, model, login = false, keep = "") {
+  const t = tool(runtime)
+  const entry = model ? modelChoices(runtime, login).find((item) => item.id === model) : null
+  let list = model ? entry?.efforts || [] : t?.efforts || []
+  list = [...new Set(list)]
+  if (keep && !list.includes(keep)) return [...list, keep]
+  return list
+}
+function effortOptionsHTML(efforts, value = "") {
+  return (
+    '<option value="">默认</option>' +
+    efforts.map((v) => `<option value="${esc(v)}" ${v === value ? "selected" : ""}>${esc(v)}</option>`).join("")
+  )
+}
+function modelOptionsHTML(runtime, model, login = false) {
+  const seen = new Set()
+  const groups = new Map()
+  for (const item of modelChoices(runtime, login)) {
+    if (!item.id || seen.has(item.id)) continue
+    seen.add(item.id)
+    if (!groups.has(item.source)) groups.set(item.source, [])
+    groups.get(item.source).push(item)
+  }
+  if (model && !seen.has(model)) {
+    if (!groups.has("当前配置")) groups.set("当前配置", [])
+    groups.get("当前配置").push({ id: model, name: model, source: "当前配置" })
+  }
+  return (
+    '<option value="">工具默认</option>' +
+    [...groups.entries()]
+      .map(
+        ([source, list]) =>
+          `<optgroup label="${esc(source)}">` +
+          list
+            .map(
+              (item) =>
+                `<option value="${esc(item.id)}" ${item.id === model ? "selected" : ""} title="${esc(item.id)}">${esc(source + " · " + (item.name || item.id))}</option>`,
+            )
+            .join("") +
+          "</optgroup>",
+      )
+      .join("")
+  )
+}
 function selectionHTML(runtime, model = "", effort = "", login = false, compact = false) {
   const t = tool(runtime)
-  const models = [
-    ...new Set(
-      [
-        ...(t?.models || []),
-        ...active()
-          .filter((m) => m.agent.runtime === runtime)
-          .map((m) => m.model),
-        model,
-      ].filter(Boolean),
-    ),
-  ]
-  const efforts = new Set(t?.efforts || [])
-  if (effort) efforts.add(effort)
-  return `<div class="model-options">
- <label><span>模型</span><select data-model-picker aria-label="${esc(t.name)} 模型">
- <option value="">工具默认</option>${models.map((v) => `<option value="${esc(v)}" ${v === model ? "selected" : ""}>${esc(v)}</option>`).join("")}
- <option value="__custom">自定义模型…</option></select>
- <input hidden name="model" value="${esc(model)}" maxlength="160" autocomplete="off" placeholder="${runtime === "opencode" ? "provider/model" : "输入模型 ID"}"></label>
- <label><span>推理强度</span><select name="effort"><option value="">默认</option>${[...efforts].map((v) => `<option ${v === effort ? "selected" : ""} value="${esc(v)}">${esc(v)}</option>`).join("")}</select></label>
+  return `<div class="model-options" data-runtime="${esc(runtime)}" data-compact="${compact ? "1" : "0"}">
+ <label><span>模型</span><select name="model" data-model-select aria-label="${esc(t?.name || runtime)} 模型">${modelOptionsHTML(runtime, model, login)}</select></label>
+ <label><span>推理强度</span><select name="effort" data-effort-select>${effortOptionsHTML(effortsFor(runtime, model, login, effort), effort)}</select></label>
  ${!compact && t?.hint ? `<small>${esc(t.hint)}</small>` : ""}
  ${!compact && runtime === "deepseek-harness" ? `<label class="choice">使用 Harness 已保存的登录<input name="login" type="checkbox" ${login ? "checked" : ""}></label>` : ""}
  </div>`
@@ -26,17 +70,25 @@ function selectionHTML(runtime, model = "", effort = "", login = false, compact 
 document.addEventListener(
   "change",
   (e) => {
-    const pick = e.target
-    if (!pick.matches("[data-model-picker]")) return
-    const box = pick.nextElementSibling
-    box.hidden = pick.value !== "__custom"
-    box.required = !box.hidden
-    if (box.hidden) box.value = pick.value
-    else {
-      box.focus()
-      box.select()
+    const target = e.target
+    const box = target.closest?.(".model-options")
+    if (!box) return
+    const runtime = box.dataset.runtime
+    const login = !!box.querySelector("[name=login]")?.checked
+    if (target.matches("[data-model-select]")) {
+      const select = box.querySelector("[data-effort-select]")
+      if (!select) return
+      const previous = select.value
+      const choices = effortsFor(runtime, target.value, login, "")
+      const next = choices.includes(previous) ? previous : ""
+      select.innerHTML = effortOptionsHTML(choices, next)
+      select.value = next
+      if (next !== previous) select.dispatchEvent(new Event("input", { bubbles: true }))
+    } else if (target.matches("[name=login]")) {
+      const model = box.querySelector("[data-model-select]")?.value || ""
+      const effort = box.querySelector("[data-effort-select]")?.value || ""
+      box.outerHTML = selectionHTML(runtime, model, effort, target.checked, box.dataset.compact === "1")
     }
-    box.dispatchEvent(new Event("input", { bubbles: true }))
   },
   true,
 )
@@ -141,7 +193,7 @@ function teamDialog() {
     if (id === "deepseek")
       roster
         .slice(1)
-        .forEach((seat, i) => Object.assign(seat, { model: "deepseek-flash", effort: i === 0 ? "high" : "low" }))
+        .forEach((seat, i) => Object.assign(seat, { effort: i === 0 ? "high" : "low" }))
     mode.value = id === "flat" ? "flat" : "lean"
     previousMode = mode.value
     chiefIndex = roster.length ? 0 : -1

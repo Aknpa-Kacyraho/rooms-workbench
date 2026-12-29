@@ -1,11 +1,111 @@
 const orgViews = new WeakMap()
 
-function mountOrg(host, spec, selected, onSelect, onMove, onAdd) {
+function orgContextMenu(board, opt) {
+  let menu = null
+  let point = { x: 0, y: 0 }
+  const close = () => {
+    menu?.remove()
+    menu = null
+  }
+  function place(el) {
+    const x = Math.max(6, Math.min(point.x, board.clientWidth - el.offsetWidth - 6))
+    const y = Math.max(6, Math.min(point.y, board.clientHeight - el.offsetHeight - 6))
+    el.style.left = x + "px"
+    el.style.top = y + "px"
+  }
+  function render(items, parentItems) {
+    const el = document.createElement("div")
+    el.className = "org-menu"
+    el.setAttribute("role", "menu")
+    if (parentItems) {
+      const back = document.createElement("button")
+      back.type = "button"
+      back.className = "org-menu-item org-menu-back"
+      back.innerHTML = "<span>← 返回</span>"
+      back.addEventListener("click", (ev) => {
+        ev.preventDefault()
+        render(parentItems)
+      })
+      el.append(back)
+    }
+    for (const item of items) {
+      if (!item) continue
+      const btn = document.createElement("button")
+      btn.type = "button"
+      btn.className = "org-menu-item" + (item.danger ? " danger" : "")
+      btn.disabled = !!item.disabled
+      btn.innerHTML =
+        (item.icon ? icon(item.icon, 14) : "") +
+        `<span>${esc(item.label)}</span>` +
+        (item.children ? '<i aria-hidden="true">›</i>' : "")
+      btn.addEventListener("click", (ev) => {
+        ev.preventDefault()
+        ev.stopPropagation()
+        if (item.children) {
+          render(item.children, items)
+          return
+        }
+        close()
+        item.run?.()
+      })
+      el.append(btn)
+    }
+    if (!el.children.length) return
+    if (menu) menu.replaceWith(el)
+    else board.append(el)
+    menu = el
+    place(el)
+  }
+  function open(e, items) {
+    e.preventDefault()
+    e.stopPropagation()
+    const rect = board.getBoundingClientRect()
+    point = { x: e.clientX - rect.left, y: e.clientY - rect.top }
+    if (menu) {
+      menu.remove()
+      menu = null
+    }
+    render(items)
+  }
+  window.addEventListener(
+    "pointerdown",
+    (e) => {
+      if (menu && !menu.contains(e.target)) close()
+    },
+    { capture: true, signal: opt.signal },
+  )
+  board.addEventListener(
+    "wheel",
+    (e) => {
+      if (menu && !menu.contains(e.target)) close()
+    },
+    { capture: true, passive: true, signal: opt.signal },
+  )
+  window.addEventListener(
+    "keydown",
+    (e) => {
+      if (e.key === "Escape" && menu) {
+        e.preventDefault()
+        e.stopPropagation()
+        close()
+      }
+    },
+    opt,
+  )
+  board.addEventListener("contextmenu", (e) => {
+    if (e.target.closest?.(".org-menu")) e.stopPropagation()
+  }, opt)
+  return { open, close }
+}
+
+function mountOrg(host, spec, selected, onSelect, onMove, onAdd, actions = {}) {
   const { roles, sessions, profiles } = spec
   const cleanup = new AbortController()
   const opt = { signal: cleanup.signal }
   host.innerHTML = '<div class="org-board"></div>'
   const board = host.firstElementChild
+  const ctx = orgContextMenu(board, opt)
+  const canPaste = () => !!(actions.canPaste?.() && actions.onPaste)
   if (!roles.length) {
     orgViews.delete(spec)
     board.innerHTML = `<div class="org-empty">
@@ -17,10 +117,24 @@ function mountOrg(host, spec, selected, onSelect, onMove, onAdd) {
         ${[6, 60, 114].map((x) => `<rect x="${x}" y="66" width="44" height="28" rx="8" fill="#fff" stroke="#93bfae" stroke-width="1.6" stroke-dasharray="4 3"/><path d="M${x + 22} 75v10m-5-5h10" stroke="#66a68e" stroke-width="2" stroke-linecap="round"/>`).join("")}
       </svg>
       <strong>从一个岗位开始</strong>
-      <p>先设计团队的分工与层级，随时可以再绑定会话。</p>
+      <p>先设计团队的分工与层级，随时可以再绑定会话。在空白处右键也可以创建岗位。</p>
       <button type="button">${icon("plus", 17)} 添加首个岗位</button>
     </div>`
     board.querySelector("button").addEventListener("click", () => onAdd(null), opt)
+    board.addEventListener(
+      "contextmenu",
+      (e) => {
+        if (e.target.closest?.(".org-menu")) {
+          e.preventDefault()
+          return
+        }
+        ctx.open(e, [
+          { label: "创建首个岗位", icon: "plus", run: () => onAdd(null) },
+          ...(canPaste() ? [{ label: "粘贴岗位", icon: "copy", run: () => actions.onPaste(null) }] : []),
+        ])
+      },
+      opt,
+    )
     return () => cleanup.abort()
   }
 
@@ -104,7 +218,7 @@ function mountOrg(host, spec, selected, onSelect, onMove, onAdd) {
   <div class="org-info"><span>${levels} 层</span><i></i><span>${roles.length} 个岗位</span>${vacant ? `<i></i><span class="org-vacancies">${vacant} 个空岗</span>` : ""}</div>
   <div class="org-drop" hidden>${icon("up", 16)} 放在这里设为顶层岗位</div>
   <div class="org-ghost" hidden></div>
-  <div class="org-tip">拖动岗位更换上级 · 拖动空白处平移</div>
+  <div class="org-tip">拖动岗位更换上级 · 拖动空白处平移 · 右键打开菜单</div>
   <div class="org-controls">
     <button type="button" title="缩小" aria-label="缩小">−</button>
     <button type="button" title="恢复原始大小" aria-label="恢复原始大小"></button>
@@ -119,12 +233,21 @@ function mountOrg(host, spec, selected, onSelect, onMove, onAdd) {
   const cards = new Map()
   for (const n of chart) {
     const { role, seats } = n
-    const profile = seats.map((seat) => models.get(seat.profile)).find((p) => p?.runtime)
+    const seated = seats.map((seat) => ({ seat, profile: models.get(seat.profile) })).find((x) => x.profile?.runtime)
+    const profile = seated?.profile
     const runtime = profile?.runtime
     const app = runtime ? tool(runtime)?.name || runtime : ""
     const primary = profile ? profile.model || "默认模型" : seats.length ? "待配置模型" : "可绑定会话"
     const title = role.name.trim() || "未命名岗位"
-    const detail = profile ? [app, primary, profile.effort].filter(Boolean).join(" · ") : primary
+    const detail = profile
+      ? [
+          app,
+          profile.model ? modelLabel(profile.runtime, profile.model, actions.isLogin?.(seated.seat.id)) : primary,
+          profile.effort,
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : primary
     const shortName = profile?.model?.split("/").at(-1)
     const caption = shortName
       ? [shortName.replace(/^deepseek-v/, "DS v").replace(/-free$/, ""), profile.effort].filter(Boolean).join(" · ")
@@ -149,6 +272,44 @@ function mountOrg(host, spec, selected, onSelect, onMove, onAdd) {
     wrap.querySelector(".org-add").addEventListener("click", () => onAdd(role.id), opt)
     plane.append(wrap)
   }
+
+  function nodeMenu(node) {
+    const id = node.role.id
+    const items = []
+    if (actions.onEdit) items.push({ label: "编辑岗位", icon: "pen", run: () => actions.onEdit(id) })
+    items.push({ label: "添加下属岗位", icon: "plus", run: () => onAdd(id) })
+    if (canPaste()) items.push({ label: "粘贴为下属岗位", icon: "copy", run: () => actions.onPaste(id) })
+    const parents = []
+    if (node.role.parent) parents.push({ label: "设为顶层岗位", run: () => onMove(id, null) })
+    for (const other of nodes.values()) {
+      if (other === node || other.role.id === node.role.parent || inBranch(other, node)) continue
+      parents.push({ label: "上级：" + (other.role.name.trim() || "未命名岗位"), run: () => onMove(id, other.role.id) })
+    }
+    if (parents.length) items.push({ label: "移动到…", icon: "up", children: parents })
+    if (actions.onCopy) items.push({ label: "复制岗位", icon: "copy", run: () => actions.onCopy(id) })
+    if (actions.onCut) items.push({ label: "剪切岗位", icon: "cut", run: () => actions.onCut(id) })
+    if (actions.onDelete) items.push({ label: "删除岗位", icon: "trash", danger: true, run: () => actions.onDelete(id) })
+    return items
+  }
+  function blankMenu() {
+    const items = [{ label: "新建顶层岗位", icon: "plus", run: () => onAdd(null) }]
+    if (canPaste()) items.push({ label: "粘贴岗位", icon: "copy", run: () => actions.onPaste(null) })
+    items.push({ label: "适配画布", icon: "box", run: () => fit() })
+    return items
+  }
+  board.addEventListener(
+    "contextmenu",
+    (e) => {
+      if (e.target.closest?.(".org-menu")) {
+        e.preventDefault()
+        return
+      }
+      const button = e.target.closest?.(".org-card")
+      const node = button ? cards.get(button) : null
+      ctx.open(e, node ? nodeMenu(node) : blankMenu())
+    },
+    opt,
+  )
 
   const signature = JSON.stringify(roles.map(({ id, parent }) => [id, parent]))
   const prev = orgViews.get(spec)
@@ -184,6 +345,7 @@ function mountOrg(host, spec, selected, onSelect, onMove, onAdd) {
   board.addEventListener(
     "wheel",
     (e) => {
+      if (e.target.closest?.(".org-menu")) return
       e.preventDefault()
       const rect = board.getBoundingClientRect()
       zoom(view.scale * Math.exp(-clamp(e.deltaY, -160, 160) * 0.0018), e.clientX - rect.left, e.clientY - rect.top)

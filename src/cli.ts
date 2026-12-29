@@ -24,42 +24,250 @@ export function detect(runtime: RuntimeKind) {
 }
 
 const variant = /^[a-z0-9][a-z0-9_.-]{0,39}$/i
-const modelName = /^[a-z0-9][a-z0-9_.:-]*(?:\/[a-z0-9][a-z0-9_.:-]*)*$/i
+const modelName = /^[a-z0-9][a-z0-9_.:@-]*(?:\/[a-z0-9][a-z0-9_.:@-]*)*$/i
 const deepSeekEfforts = ["off", "low", "high", "max"]
 const codexEfforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
 
-function codexOptions() {
-  const models = new Set<string>()
-  const levels = new Set<string>()
+export type ModelChoice = {
+  id: string
+  name: string
+  source: string
+  provider: string
+  efforts: string[]
+}
+export type SelectionOptions = { models: string[]; efforts: string[]; hint: string; catalog: ModelChoice[] }
+
+function codexRows(): any[] {
+  const exe = detect("codex")
+  if (exe) {
+    try {
+      const [file, ...args] = command(exe, ["debug", "models"], "codex")
+      const result = spawnSync(file, args, {
+        windowsHide: true,
+        timeout: 15000,
+        encoding: "utf8",
+        maxBuffer: 16 * 1024 * 1024,
+      })
+      if (result.status === 0 && typeof result.stdout === "string") {
+        const data = JSON.parse(result.stdout)
+        if (Array.isArray(data?.models) && data.models.length) return data.models
+      }
+    } catch {}
+  }
   try {
-    const file = join(process.env.CODEX_HOME || join(homedir(), ".codex"), "models_cache.json")
-    for (const row of JSON.parse(readFileSync(file, "utf8")).models) {
-      if (row?.visibility !== "list" || typeof row.slug !== "string" || !modelName.test(row.slug)) continue
-      models.add(row.slug)
-      for (const level of row.supported_reasoning_levels ?? []) levels.add(level.effort)
-    }
+    const data = JSON.parse(readFileSync(join(process.env.CODEX_HOME || join(homedir(), ".codex"), "models_cache.json"), "utf8"))
+    if (Array.isArray(data?.models)) return data.models
   } catch {}
-  const efforts = codexEfforts.filter((level) => levels.has(level))
+  return []
+}
+function codexOptions(): SelectionOptions {
+  const rows = codexRows()
+  const seen = new Set<string>()
+  const catalog: ModelChoice[] = []
+  const levels = new Set<string>()
+  for (const row of rows) {
+    if (row?.visibility !== "list" || typeof row.slug !== "string" || !modelName.test(row.slug) || seen.has(row.slug))
+      continue
+    seen.add(row.slug)
+    const efforts = (Array.isArray(row.supported_reasoning_levels) ? row.supported_reasoning_levels : [])
+      .map((level: any) => level?.effort)
+      .filter((value: unknown): value is string => typeof value === "string" && !!value && variant.test(value))
+    for (const level of efforts) levels.add(level)
+    catalog.push({
+      id: row.slug,
+      name: typeof row.display_name === "string" && row.display_name.trim() ? row.display_name.trim() : row.slug,
+      source: "Codex 账户",
+      provider: "openai",
+      efforts,
+    })
+  }
   return {
-    models: [...models],
-    efforts: efforts.length ? efforts : ["low", "medium", "high", "xhigh"],
-    hint: "可填写 Codex 模型 ID。不同型号支持的推理强度可能不同。",
+    models: catalog.map((item) => item.id),
+    efforts: codexEfforts.filter((level) => levels.has(level)),
+    hint: detect("codex")
+      ? "模型来自本机 Codex 当前模型目录；推理强度为所选模型支持的分档。"
+      : "未检测到 Codex 程序，模型来自账户缓存；推理强度为所选模型支持的分档。",
+    catalog,
   }
 }
-const codex = codexOptions()
+let codexMemo: { key: string; options: SelectionOptions } | undefined
+function codexSelection(): SelectionOptions {
+  const key = (detect("codex") || "") + "|" + (process.env.CODEX_HOME || "")
+  if (!codexMemo || codexMemo.key !== key) codexMemo = { key, options: codexOptions() }
+  return codexMemo.options
+}
 
-export function selectionOptions(runtime: RuntimeKind): { models: string[]; efforts: string[]; hint: string } {
-  if (runtime === "codex") return codex
-  if (runtime === "opencode")
-    return {
-      models: ["deepseek/deepseek-flash", "deepseek/deepseek-v4-pro", "opencode/deepseek-v4.1-flash-free"],
-      efforts: ["none", "low", "medium", "high", "xhigh", "max"],
-      hint: "填写 provider/model 或 provider/model#variant。DeepSeek 推荐 low、high、max，其他变体依模型而定。",
+const opencodeSources: Record<string, string> = {
+  "opencode-go": "OpenCode Go 计划",
+  opencode: "OpenCode API",
+  opendesign: "OpenDesign API",
+  deepseek: "DeepSeek API",
+  anthropic: "Anthropic API",
+  openai: "OpenAI API",
+  google: "Google API",
+  openrouter: "OpenRouter API",
+}
+function opencodeMeta(): any {
+  try {
+    const cache = process.env.XDG_CACHE_HOME || join(homedir(), ".cache")
+    return JSON.parse(readFileSync(join(cache, "opencode", "models.json"), "utf8"))
+  } catch {
+    return {}
+  }
+}
+function modelEfforts(meta: any): string[] {
+  const options = Array.isArray(meta?.reasoning_options) ? meta.reasoning_options : []
+  const effort = options.find((item: any) => item?.type === "effort" && Array.isArray(item.values))
+  return effort
+    ? [...new Set(effort.values.filter((v: unknown): v is string => typeof v === "string" && !!v))]
+    : []
+}
+function opencodeSource(provider: string, config: any): string {
+  if (opencodeSources[provider]) return opencodeSources[provider]
+  const named = config?.provider?.[provider]?.name || config?.providers?.[provider]?.name
+  return typeof named === "string" && named.trim() ? named.trim() : provider
+}
+let opencodeMemo: { key: string; catalog: ModelChoice[] } | undefined
+export function parseOpencodeModels(output: string, meta: any, config: any = {}): ModelChoice[] {
+  const catalog: ModelChoice[] = []
+  const seen = new Set<string>()
+  for (const raw of output.split(/\r?\n/)) {
+    const id = raw.trim()
+    if (!id.includes("/") || id.includes("#") || !modelName.test(id) || seen.has(id)) continue
+    seen.add(id)
+    const slash = id.indexOf("/")
+    const provider = id.slice(0, slash)
+    const model = id.slice(slash + 1)
+    const info = meta?.[provider]?.models?.[model]
+    catalog.push({
+      id,
+      name: typeof info?.name === "string" && info.name.trim() ? info.name.trim() : model,
+      source: opencodeSource(provider, config),
+      provider,
+      efforts: modelEfforts(info),
+    })
+  }
+  return catalog
+}
+function opencodeCatalog(): ModelChoice[] {
+  const exe = detect("opencode") || ""
+  const key = exe + "|" + (process.env.XDG_CACHE_HOME || "") + "|" + (process.env.OPENCODE_CONFIG || "")
+  if (opencodeMemo && opencodeMemo.key === key) return opencodeMemo.catalog
+  let catalog: ModelChoice[] = []
+  if (exe) {
+    try {
+      const [file, ...args] = command(exe, ["models"], "opencode")
+      const result = spawnSync(file, args, { windowsHide: true, timeout: 15000, encoding: "utf8" })
+      if (result.status === 0 && typeof result.stdout === "string")
+        catalog = parseOpencodeModels(result.stdout, opencodeMeta(), opencodeGlobalConfig())
+    } catch {}
+  }
+  opencodeMemo = { key, catalog }
+  return catalog
+}
+
+function dshPackageCatalog(): { catalog: ModelChoice[]; efforts: string[] } {
+  const roots = new Set<string>()
+  const exe = detect("deepseek-harness")
+  if (exe) roots.add(dirname(exe))
+  if (process.env.DSH_HOME) roots.add(dirname(process.env.DSH_HOME))
+  for (const root of roots) {
+    for (const rel of [
+      "node_modules/@deepseek-ai/dsh-llm-deepseek/lib/index.js",
+      "node_modules/@deepseek-ai/dsh-llm-deepseek/src/models.ts",
+    ]) {
+      try {
+        const text = readFileSync(join(root, ...rel.split("/")), "utf8")
+        const efforts: string[] = []
+        const effortConsts = new Map<string, string>()
+        for (const match of text.matchAll(/const\s+(\w+_REASONING_EFFORT)\s*=\s*brandString\("([^"]+)"\)/g))
+          effortConsts.set(match[1], match[2])
+        const effortBlock = text.match(/const\s+REASONING_EFFORTS\s*=\s*\[([\s\S]*?)\];/)
+        if (effortBlock)
+          for (const match of effortBlock[1].matchAll(/id:\s*(\w+_REASONING_EFFORT)/g)) {
+            const value = effortConsts.get(match[1])
+            if (value && !efforts.includes(value)) efforts.push(value)
+          }
+        const modelBlock = text.match(/DEFAULT_MODELS[^=]*=\s*\[([\s\S]*?)\];/)
+        if (!modelBlock) continue
+        const catalog: ModelChoice[] = []
+        const seen = new Set<string>()
+        for (const item of modelBlock[1].matchAll(/\{([\s\S]*?)\}/g)) {
+          const id = item[1].match(/\bid:\s*['"]([^'"]+)['"]/)?.[1]
+          if (!id || seen.has(id) || !modelName.test(id)) continue
+          seen.add(id)
+          catalog.push({
+            id,
+            name: item[1].match(/\bname:\s*['"]([^'"]+)['"]/)?.[1] || id,
+            source: "DeepSeek API",
+            provider: "deepseek",
+            efforts: efforts.length ? [...efforts] : [...deepSeekEfforts],
+          })
+        }
+        if (catalog.length) return { catalog, efforts: efforts.length ? efforts : [...deepSeekEfforts] }
+      } catch {}
     }
+  }
+  return { catalog: [], efforts: [...deepSeekEfforts] }
+}
+function dshDefaultModel(): ModelChoice | undefined {
+  const exe = detect("deepseek-harness")
+  if (!exe) return undefined
+  try {
+    const [file, ...args] = command(exe, ["--profile", "headless", "--dump-config"], "deepseek-harness")
+    const result = spawnSync(file, args, { windowsHide: true, timeout: 15000, encoding: "utf8" })
+    if (result.status !== 0 || typeof result.stdout !== "string") return undefined
+    const block =
+      result.stdout.match(/- id: agent-default-model[\s\S]*?(?=\n- id: |\n# ==|$)/)?.[0] ||
+      result.stdout.match(/- id: agent-default-model[\s\S]*?(?=\n- id: |$)/)?.[0] ||
+      ""
+    const provider = block.match(/provider:\s*(\S+)/)?.[1] || ""
+    const model = block.match(/\bmodel:\s*(\S+)/)?.[1]
+    if (!model || !modelName.test(model)) return undefined
+    return {
+      id: model,
+      name: model,
+      source: "DeepSeek API",
+      provider: provider || "deepseek",
+      efforts: [...deepSeekEfforts],
+    }
+  } catch {
+    return undefined
+  }
+}
+let dshMemo: { key: string; catalog: ModelChoice[]; efforts: string[] } | undefined
+function dshSelection(): { catalog: ModelChoice[]; efforts: string[] } {
+  const key = (detect("deepseek-harness") || "") + "|" + (process.env.DSH_HOME || "")
+  if (dshMemo && dshMemo.key === key) return dshMemo
+  const found = dshPackageCatalog()
+  const catalog = found.catalog
+  if (!catalog.length) {
+    const fallback = dshDefaultModel()
+    if (fallback) catalog.push(fallback)
+  }
+  dshMemo = { key, catalog, efforts: found.efforts }
+  return dshMemo
+}
+
+export function selectionOptions(runtime: RuntimeKind): SelectionOptions {
+  if (runtime === "codex") return codexSelection()
+  if (runtime === "opencode") {
+    const catalog = opencodeCatalog()
+    const efforts: string[] = []
+    for (const item of catalog) for (const effort of item.efforts) if (!efforts.includes(effort)) efforts.push(effort)
+    return {
+      models: catalog.map((item) => item.id),
+      efforts,
+      hint: "模型和推理强度来自本机 OpenCode 的可用列表与模型元数据；只列出当前可选择的模型。",
+      catalog,
+    }
+  }
+  const dsh = dshSelection()
   return {
-    models: ["deepseek-flash", "deepseek-v4-pro"],
-    efforts: [...deepSeekEfforts],
-    hint: "使用已保存登录或单独指定强度时，未选型号默认使用 deepseek-flash。续接留空可能沿用原强度。",
+    models: dsh.catalog.map((item) => item.id),
+    efforts: dsh.efforts,
+    hint: "模型来自本机 DeepSeek Harness 的模型目录；推理强度按 Harness 分档，登录来源在下方标明。",
+    catalog: dsh.catalog,
   }
 }
 
@@ -86,7 +294,12 @@ export function validateSelection(runtime: RuntimeKind, model: string, effort: s
   }
   if (model && !modelName.test(model)) throw Error("模型名称格式不正确")
   if (runtime === "deepseek-harness" && model.includes("/")) throw Error("请填写 DeepSeek 模型 ID，无需服务商前缀")
-  if (effort && !(runtime === "codex" ? codexEfforts : deepSeekEfforts).includes(effort))
+  if (
+    effort &&
+    !(runtime === "codex" ? codexEfforts : runtime === "deepseek-harness" ? dshSelection().efforts : deepSeekEfforts).includes(
+      effort,
+    )
+  )
     throw Error(names[runtime] + " 不支持这种推理强度")
 }
 
@@ -463,8 +676,11 @@ export async function runCli(
   for (const key of Object.keys(env))
     if (/^ROOMS_|^CODEX_THREAD_ID$|^CODEX_INTERNAL_|^OPENCODE_ROOMS_ADMIN_TOKEN$/.test(key)) delete env[key]
   if (input.runtime === "deepseek-harness" && (input.login || input.model || input.effort)) {
+    const fallbackModel = selectionOptions("deepseek-harness").catalog[0]?.id
+    if (!input.model && !fallbackModel)
+      throw Error("未读取到 DeepSeek Harness 的可用模型，请检查 Harness 安装或模型配置")
     env.ROOMS_DSH_PROVIDER = input.login ? "deepseek-account" : "deepseek-official"
-    env.ROOMS_DSH_MODEL = input.model || "deepseek-flash"
+    env.ROOMS_DSH_MODEL = input.model || fallbackModel!
     if (input.effort) env.ROOMS_DSH_EFFORT = input.effort
   }
   const restricted = input.runtime !== "codex" && input.access && input.access !== "native"
