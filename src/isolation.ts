@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
-import { readdir, mkdir, mkdtemp, realpath, readFile, writeFile, rename, unlink, lstat, rmdir } from "node:fs/promises"
+import { readdir, mkdir, mkdtemp, realpath, readFile, writeFile, rename, unlink, lstat, rmdir, rm } from "node:fs/promises"
 import { basename, join, relative, resolve, isAbsolute } from "node:path"
 import { promisify } from "node:util"
 
@@ -175,7 +175,12 @@ async function patch(state: Isolation, from: string, to: string, target: string,
   await git(target, ["apply", ...args])
 }
 
-export async function createIsolation(project: string, baseDir: string, members: string[]): Promise<Isolation> {
+export async function createIsolation(
+  project: string,
+  baseDir: string,
+  members: string[],
+  key = "",
+): Promise<Isolation> {
   const cwd = await realpath(project)
   let identityRow
   try {
@@ -184,7 +189,10 @@ export async function createIsolation(project: string, baseDir: string, members:
     throw Error("隔离需要 Git 和已有提交的仓库根目录")
   }
   await clean(cwd)
-  if (new Set(members).size !== members.length || members.some((x) => !x || x === "__proto__"))
+  if (
+    new Set(members).size !== members.length ||
+    members.some((x) => !/^[A-Za-z0-9_-]{1,80}$/.test(x) || x === "__proto__")
+  )
     throw Error("会话标识无效")
   const outside = (path: string) => {
     const diff = relative(cwd, path)
@@ -194,8 +202,22 @@ export async function createIsolation(project: string, baseDir: string, members:
   await mkdir(baseDir, { recursive: true })
   const parent = await realpath(baseDir)
   if (!outside(parent)) throw Error("隔离目录不能位于目标项目内")
-  const root = await mkdtemp(join(parent, "run-"))
-  const dirs = Object.fromEntries(members.map((id, i) => [id, join(root, "worker-" + (i + 1))]))
+  const fixed = key && /^[A-Za-z0-9_-]{1,80}$/.test(key) ? join(parent, "room-" + key) : ""
+  let root = ""
+  if (fixed) {
+    const info = await lstat(fixed).catch(() => undefined)
+    if (!info) root = fixed
+    else if (info.isDirectory()) {
+      const entries = await readdir(fixed, { withFileTypes: true })
+      if (entries.every((entry) => !entry.isDirectory())) root = fixed
+    }
+    if (root) {
+      await rm(root, { recursive: true, force: true })
+      await mkdir(root, { recursive: true })
+    }
+  }
+  if (!root) root = await mkdtemp(join(parent, "run-"))
+  const dirs = Object.fromEntries(members.map((id) => [id, join(root, id)]))
   const state = { project: cwd, ...identityRow, root, dirs, integration: join(root, "integration") }
   try {
     for (const dir of workers(state)) await git(cwd, ["worktree", "add", "-b", branchName(root, dir), dir, state.base])

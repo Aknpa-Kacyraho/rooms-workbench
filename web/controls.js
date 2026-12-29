@@ -59,7 +59,8 @@ function quickStart() {
 }
 function launchBanner() {
   const c = d.controls.settings
-  return `<div class="rc-box">${c.localOnly ? "精简工具 · " : ""}${c.isolated ? "独立 Git 工作树" : "共享项目目录 · 并行写入可能冲突"}<br>${c.command ? "验收需通过 " + esc(c.command) : "未配置独立验证"} · ${c.calls ? c.calls + " 次上限" : "按流程预算"}${c.tokens ? " · " + c.tokens + " Token" : ""}</div>`
+  const mcp = [...new Set(Object.values(c.seats || {}).flatMap((s) => s.mcp || []))]
+  return `<div class="rc-box">${c.localOnly ? "精简工具 · " : ""}${mcp.length ? "按需 MCP：" + esc(mcp.join("、")) + " · " : "不加载外部 MCP · "}${c.isolated ? "独立 Git 工作树" : "共享项目目录 · 并行写入可能冲突"}<br>${c.command ? "验收需通过 " + esc(c.command) : "未配置独立验证"} · ${c.calls ? c.calls + " 次上限" : "按流程预算"}${c.tokens ? " · " + c.tokens + " Token" : ""}</div>`
 }
 function verificationView(state) {
   const p = state?.preview,
@@ -113,10 +114,19 @@ function showControls() {
         r = c.seats[id] || {},
         used = u?.rows.find((x) => x.member === id)
       if (!m) return ""
+      const options = [...new Set([...(tool(m.agent.runtime)?.mcp || []), ...(r.mcp || [])])]
+      const mcp = options.length
+        ? `<p>外部 MCP · 只加载勾选的，未勾选不加载</p><div class="rc-cols">${options
+            .map(
+              (n) =>
+                `<label class="choice"><input type="checkbox" name="mcp" value="${esc(n)}" ${(r.mcp || []).includes(n) ? "checked" : ""} ${locked}>${esc(n)}</label>`,
+            )
+            .join("")}</div>`
+        : `<p>外部 MCP · 此工具没有发现可配置的 MCP</p>`
       return `<details data-seat="${esc(id)}"><summary>${name(id)} · ${esc(m.model || tool(m.agent.runtime).name)} · ${used?.calls || 0} 次</summary>
  <div class="rc-cols"><label>工具权限<select name="access" ${locked}>${pick("native", "工具原有权限", r.access)}${tool(m.agent.runtime).restricted ? pick("read-only", "只读", r.access) + pick("workspace-write", "工作区可写", r.access) : ""}</select></label>
  ${num("calls", "本轮调用上限", r.calls, 10000)}
- ${num("input", "每百万输入单价", r.input, 1e7, "any")}${num("output", "每百万输出单价", r.output, 1e7, "any")}</div></details>`
+ ${num("input", "每百万输入单价", r.input, 1e7, "any")}${num("output", "每百万输出单价", r.output, 1e7, "any")}</div>${mcp}</details>`
     })
     .join("")
   const iso = s?.isolation && !s.cleaned
@@ -142,7 +152,8 @@ function showControls() {
  <p>只填写你信任的命令。验收时由你点击运行，使用本机账户，失败将阻止最终验收。</p>
  <h3>调度与预算</h3>
  <label class="choice">精简工具 · 本地代码任务<input type="checkbox" name="localOnly" ${c.localOnly ? "checked" : ""} ${locked}></label>
- <p>每轮使用新会话。减少外部工具说明，保留项目指令和本地读写。需要网页、插件、外部服务或跨轮记忆时请关闭。此选项不限制联网。</p><div class="rc-cols">
+ <p>减少内置工具说明，保留项目指令和本地读写。未开启 Git 隔离或受限权限时，同一岗位会自动续接上一次对话，不再每轮新建。此选项不限制联网。</p>
+ <p>外部 MCP 默认全部不加载。需要某个功能时，在下方对应会话里只勾选它要用的 MCP；调用该会话时才加载所选，其它保持关闭。</p><div class="rc-cols">
  ${num("parallel", "并行会话", c.parallel, 8, 1, 1)}${num("retries", "执行失败自动重试", c.retries, 3)}
  ${num("calls", "本轮调用上限", c.calls, 10000)}${num("tokens", "本轮 Token 预算", c.tokens)}
  ${num("cost", "本轮估算费用上限", c.cost, 1e9, "any")}</div>
@@ -162,7 +173,12 @@ function showControls() {
     const settings = fields(form)
     settings.calls = form.querySelector("[name=calls]").value
     settings.seats = Object.fromEntries(
-      [...form.querySelectorAll("[data-seat]")].map((box) => [box.dataset.seat, fields(box)]),
+      [...form.querySelectorAll("[data-seat]")].map((box) => {
+        const seat = fields(box)
+        delete seat.mcp
+        seat.mcp = [...box.querySelectorAll("input[name=mcp]:checked")].map((x) => x.value)
+        return [box.dataset.seat, seat]
+      }),
     )
     if (await act("saveControls", { settings, revision })) toast("运行设置已保存")
   }

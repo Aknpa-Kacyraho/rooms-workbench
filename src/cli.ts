@@ -101,8 +101,153 @@ export function validateAccess(runtime: RuntimeKind, access: Access) {
     throw Error(names[runtime] + " 无法强制此权限，已阻止调用。请改用 Codex 或明确选择工具原生权限。")
 }
 
+export const mcpOptions: Record<RuntimeKind, string[]> = {
+  opencode: ["github", "playwright", "browse", "blender", "comsol", "godot-ai"],
+  "deepseek-harness": ["github", "playwright", "browse", "blender", "comsol"],
+  codex: [],
+}
+const dshMcp: Record<string, string> = {
+  github: "mcp-github",
+  playwright: "mcp-playwright",
+  browse: "mcp-browse",
+  blender: "mcp-blender",
+  comsol: "mcp-comsol",
+}
+function jsonWithComments(text: string): any {
+  let out = "",
+    quote = "",
+    escaped = false,
+    line = false,
+    block = false
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i],
+      n = text[i + 1]
+    if (line) {
+      if (c === "\n") {
+        line = false
+        out += c
+      }
+      continue
+    }
+    if (block) {
+      if (c === "*" && n === "/") {
+        block = false
+        i++
+      }
+      continue
+    }
+    if (quote) {
+      out += c
+      if (escaped) escaped = false
+      else if (c === "\\") escaped = true
+      else if (c === quote) quote = ""
+      continue
+    }
+    if (c === '"') {
+      quote = c
+      out += c
+      continue
+    }
+    if (c === "/" && n === "/") {
+      line = true
+      i++
+      continue
+    }
+    if (c === "/" && n === "*") {
+      block = true
+      i++
+      continue
+    }
+    out += c
+  }
+  try {
+    return JSON.parse(out)
+  } catch {
+    return JSON.parse(out.replace(/,\s*([}\]])/g, "$1"))
+  }
+}
+function opencodeGlobalConfig(): any {
+  const files: string[] = []
+  if (process.env.OPENCODE_CONFIG) files.push(process.env.OPENCODE_CONFIG)
+  const base = process.env.XDG_CONFIG_HOME || join(homedir(), ".config")
+  files.push(join(base, "opencode", "opencode.jsonc"), join(base, "opencode", "opencode.json"))
+  for (const path of files) {
+    try {
+      return jsonWithComments(readFileSync(path, "utf8"))
+    } catch {}
+  }
+  return {}
+}
+function opencodeGlobalNames(): string[] {
+  const mcp = opencodeGlobalConfig()?.mcp
+  if (!mcp || typeof mcp !== "object") return []
+  return [
+    ...Object.keys(mcp).filter((key) => key !== "servers"),
+    ...(mcp.servers && typeof mcp.servers === "object" ? Object.keys(mcp.servers) : []),
+  ]
+}
+function codexMcpNames(): string[] {
+  try {
+    const home = process.env.CODEX_HOME || join(homedir(), ".codex")
+    const names: string[] = []
+    for (const line of readFileSync(join(home, "config.toml"), "utf8").split(/\r?\n/)) {
+      const hit = line.match(/^\s*\[mcp_servers\.(?:([A-Za-z0-9_-]+)|"([^"]+)"|'([^']+)')\]\s*(?:#.*)?$/)
+      const name = hit?.[1] ?? hit?.[2] ?? hit?.[3]
+      if (name && !names.includes(name)) names.push(name)
+    }
+    return names
+  } catch {
+    return []
+  }
+}
+export function availableMcp(runtime: RuntimeKind): string[] {
+  if (runtime === "opencode") return [...new Set([...mcpOptions.opencode, ...opencodeGlobalNames()])]
+  if (runtime === "codex") return codexMcpNames()
+  return [...mcpOptions["deepseek-harness"]]
+}
+export function opencodeMcpConfig(current: Record<string, any>, global: Record<string, any>, enabled: string[]) {
+  const chosen = new Set(enabled)
+  const currentMcp = current?.mcp && typeof current.mcp === "object" ? current.mcp : {}
+  const globalMcp = global?.mcp && typeof global.mcp === "object" ? global.mcp : {}
+  const top: Record<string, any> = {}
+  for (const source of [globalMcp, currentMcp])
+    for (const [name, config] of Object.entries(source))
+      if (name !== "servers" && !name.startsWith("$")) top[name] = config
+  const nested: Record<string, any> = {}
+  for (const source of [globalMcp.servers, currentMcp.servers])
+    if (source && typeof source === "object") for (const [name, config] of Object.entries(source)) nested[name] = config
+  const adjust = (config: any, on: boolean) => {
+    if (!config || typeof config !== "object") return on ? undefined : { enabled: false }
+    if (on) {
+      const next = { ...config, enabled: true }
+      delete next.disabled
+      return next
+    }
+    return { ...config, enabled: false, disabled: true }
+  }
+  const mcp: Record<string, any> = {}
+  for (const name of new Set([...Object.keys(top), ...mcpOptions.opencode])) {
+    const value = adjust(top[name], chosen.has(name))
+    if (value !== undefined) mcp[name] = value
+  }
+  if (Object.keys(nested).length) {
+    const servers: Record<string, any> = {}
+    for (const [name, config] of Object.entries(nested)) {
+      const value = adjust(config, chosen.has(name))
+      if (value !== undefined) servers[name] = value
+    }
+    if (Object.keys(servers).length) mcp.servers = servers
+  }
+  for (const name of chosen) {
+    if (!(name in top) && nested[name] && !(name in mcp)) mcp[name] = adjust(nested[name], true)!
+  }
+  return { ...current, mcp }
+}
+
 export interface CliInput {
   localOnly?: boolean
+  mcp?: string[]
+  mcpServers?: string[]
   runtime: RuntimeKind
   access?: Access
   scratch?: string
@@ -126,6 +271,8 @@ export function argsFor({
   login,
   briefOnly,
   localOnly,
+  mcp = [],
+  mcpServers,
   access = "native",
 }: CliInput) {
   validateAccess(runtime, access)
@@ -134,11 +281,18 @@ export function argsFor({
   validateSelection(runtime, model, effort)
   if (runtime === "opencode" && effort && !model.includes("#")) model += "#" + effort
   const m = model ? ["--model", model] : []
-  if (runtime === "codex")
+  if (runtime === "codex") {
+    const selected = new Set(mcp)
+    const servers = (mcpServers ?? []).filter((name) => /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(name))
+    const mcpArgs = servers.flatMap((name) => [
+      "-c",
+      "mcp_servers." + name + ".enabled=" + (selected.has(name) ? "true" : "false"),
+    ])
     return [
       ...(access !== "native" ? ["--ask-for-approval", "never"] : []),
       "exec",
       ...(localOnly ? ["--disable", "apps", "--disable", "plugins", "--no-subagents", "--web-search", "disabled"] : []),
+      ...mcpArgs,
       ...(access !== "native"
         ? [
             "--ignore-user-config",
@@ -156,12 +310,16 @@ export function argsFor({
       ...(session ? [session] : []),
       "-",
     ]
+  }
   if (runtime === "opencode")
     return ["run", "--standalone", "--format", "json", ...m, ...(session ? ["--session", session] : [])]
+  const selected = new Set(mcp)
+  const all = mcpServers ?? mcpOptions["deepseek-harness"]
+  const off = all.filter((name) => !selected.has(name) && dshMcp[name])
   return [
     "--profile",
     "headless",
-    ...(localOnly ? ["--patch", fileURLToPath(new URL("./dsh-local.yml", import.meta.url))] : []),
+    ...off.flatMap((name) => ["--patch", fileURLToPath(new URL("./dsh-off-" + name + ".yml", import.meta.url))]),
     ...(login ? ["--patch", fileURLToPath(new URL("./dsh-login.yml", import.meta.url))] : []),
     ...(login || model || effort ? ["--patch", fileURLToPath(new URL("./dsh-model.yml", import.meta.url))] : []),
     "--json",
@@ -299,6 +457,7 @@ export async function runCli(
   input.signal.throwIfAborted()
   const exe = detect(input.runtime)
   if (!exe) throw Error("未找到 " + names[input.runtime] + "，请检查安装路径")
+  if (!input.mcpServers) input = { ...input, mcpServers: availableMcp(input.runtime) }
   let [file, ...args] = command(exe, argsFor(input), input.runtime)
   const env = { ...process.env }
   for (const key of Object.keys(env))
@@ -350,17 +509,14 @@ export async function runCli(
     args = [mode, scratch, file, ...args]
     file = helper
   }
-  if (input.localOnly && input.runtime === "opencode") {
-    const original = env.OPENCODE_CONFIG_CONTENT
+  if (input.runtime === "opencode") {
     let current
     try {
-      current = JSON.parse(original || "{}")
+      current = JSON.parse(env.OPENCODE_CONFIG_CONTENT || "{}")
     } catch {
       throw Error("无法合并 OpenCode 环境配置，请切换完整工具模式")
     }
-    const mcp = { ...current.mcp }
-    for (const key of ["github", "playwright", "comsol", "blender", "browse", "godot-ai"]) mcp[key] = { enabled: false }
-    env.OPENCODE_CONFIG_CONTENT = JSON.stringify({ ...current, mcp })
+    env.OPENCODE_CONFIG_CONTENT = JSON.stringify(opencodeMcpConfig(current, opencodeGlobalConfig(), input.mcp ?? []))
   }
   const child = spawn(file, args, {
     cwd: input.cwd,

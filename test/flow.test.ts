@@ -389,3 +389,31 @@ test("独立分支并行，后继不等待旁支，材料和退回沿依赖传�
   )
   assert.equal(f.flow().results.length, 4)
 })
+
+test("精简工具不再每轮新建会话，同一岗位跨轮续接并传递按需 MCP", async (t) => {
+  const spec = team(1)
+  spec.steps = [spec.steps[1]]
+  const f = await setup(t, spec, async () => "已交付")
+  const seat = f.flow().seats.find((x) => x.sid === "dev0")!.member
+  await f.act("saveControls", {
+    settings: { localOnly: true, seats: { [seat]: { mcp: ["github"] } } },
+    revision: f.flow().revision,
+  })
+  const saved = (await f.act("state")) as any
+  assert.deepEqual(saved.detail.controls.settings.seats[seat].mcp, ["github"])
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "waiting_decision")
+  assert.equal(f.calls.length, 1)
+  assert.equal(f.calls[0].input.session, undefined)
+  assert.equal(f.calls[0].input.localOnly, true)
+  assert.deepEqual(f.calls[0].input.mcp, ["github"])
+  await f.act("confirmFlow", f.review())
+  assert.equal(f.run(), undefined)
+  await f.start()
+  await f.idle()
+  assert.equal(f.calls.length, 2)
+  assert.equal(f.calls[1].input.session, "native-0")
+  assert.equal(f.calls[1].input.localOnly, true)
+  assert.deepEqual(f.calls[1].input.mcp, ["github"])
+})

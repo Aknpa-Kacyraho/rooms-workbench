@@ -46,7 +46,7 @@ type Settings = {
   tokens: number
   calls: number
   retries: number
-  seats: Record<string, { access: Access; calls: number; input: number; output: number }>
+  seats: Record<string, { access: Access; calls: number; input: number; output: number; mcp: string[] }>
   cost: number
 }
 type Evidence = Awaited<ReturnType<typeof verifyProject>>
@@ -90,7 +90,7 @@ export class Controls {
     this.db = db
     this.data = data
     db.exec(
-      "CREATE TABLE IF NOT EXISTS control_settings(room TEXT PRIMARY KEY,settings TEXT NOT NULL); CREATE TABLE IF NOT EXISTS control_runs(room TEXT PRIMARY KEY,state TEXT NOT NULL); CREATE TABLE IF NOT EXISTS control_calls(delivery TEXT PRIMARY KEY,run TEXT,member TEXT,idx INTEGER); CREATE INDEX IF NOT EXISTS control_by_run ON control_calls(run); CREATE TABLE IF NOT EXISTS control_sessions(run TEXT,member TEXT,session TEXT,PRIMARY KEY(run,member)); CREATE TABLE IF NOT EXISTS control_history(run TEXT,version INTEGER,created INTEGER,result TEXT);",
+      "CREATE TABLE IF NOT EXISTS control_settings(room TEXT PRIMARY KEY,settings TEXT NOT NULL); CREATE TABLE IF NOT EXISTS control_runs(room TEXT PRIMARY KEY,state TEXT NOT NULL); CREATE TABLE IF NOT EXISTS control_calls(delivery TEXT PRIMARY KEY,run TEXT,member TEXT,idx INTEGER); CREATE INDEX IF NOT EXISTS control_by_run ON control_calls(run); CREATE TABLE IF NOT EXISTS control_sessions(run TEXT,member TEXT,session TEXT,PRIMARY KEY(run,member)); CREATE TABLE IF NOT EXISTS control_seats(member TEXT PRIMARY KEY,session TEXT NOT NULL,cwd TEXT NOT NULL); CREATE TABLE IF NOT EXISTS control_history(run TEXT,version INTEGER,created INTEGER,result TEXT);",
     )
   }
   save(id: string, input: any, seats: Seat[], active: boolean) {
@@ -120,11 +120,22 @@ export class Controls {
         throw Error("工作区写入需要先开启 Git 隔离")
       validateAccess(seat.runtime, access)
       if (active && access !== (current.seats[seat.id]?.access ?? "native")) throw Error("运行期间不能切换权限")
+      const rawMcp = raw.mcp ?? []
+      if (
+        !Array.isArray(rawMcp) ||
+        rawMcp.length > 32 ||
+        rawMcp.some((name: unknown) => typeof name !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(name))
+      )
+        throw Error("MCP 名称格式不正确")
+      const mcp = [...new Set(rawMcp as string[])]
+      if (active && JSON.stringify(mcp) !== JSON.stringify(current.seats[seat.id]?.mcp ?? []))
+        throw Error("运行期间不能切换 MCP")
       settings.seats[seat.id] = {
         access,
         calls: amount(raw.calls, 10000),
         input: amount(raw.input, 1e7, false),
         output: amount(raw.output, 1e7, false),
+        mcp,
       }
     }
     this.db.run("INSERT OR REPLACE INTO control_settings VALUES(?,?)", id, JSON.stringify(settings))
@@ -146,6 +157,7 @@ export class Controls {
         project,
         join(this.data, "worktrees"),
         seats.map((s) => s.id),
+        id,
       )
   }
   usage(run: string, rules: Settings) {

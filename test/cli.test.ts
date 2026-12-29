@@ -5,6 +5,7 @@ import { test } from "node:test"
 import {
   restrictedAvailable,
   argsFor,
+  opencodeMcpConfig,
   runCli,
   selectionOptions,
   Stream,
@@ -75,19 +76,20 @@ process.stdin.resume().once('end',()=>console.log(JSON.stringify({type:'final',r
       runCli(input),
     ])
     assert.equal(a.session, "session-1")
+    const off = ["dsh-off-github.yml", "dsh-off-playwright.yml", "dsh-off-browse.yml", "dsh-off-blender.yml", "dsh-off-comsol.yml"]
     assert.deepEqual(JSON.parse(a.text), {
       model: "deepseek-v4-pro",
       effort: "max",
       provider: "deepseek-account",
-      patches: ["dsh-login.yml", "dsh-model.yml"],
+      patches: [...off, "dsh-login.yml", "dsh-model.yml"],
     })
     assert.deepEqual(JSON.parse(b.text), {
       model: "deepseek-flash",
       effort: "off",
       provider: "deepseek-official",
-      patches: ["dsh-model.yml"],
+      patches: [...off, "dsh-model.yml"],
     })
-    assert.deepEqual(JSON.parse(c.text), { patches: [] })
+    assert.deepEqual(JSON.parse(c.text), { patches: off })
   } finally {
     if (original === undefined) delete process.env.ROOMS_DSH
     else process.env.ROOMS_DSH = original
@@ -162,6 +164,43 @@ test("精简工具仅作用于指定进程，保留沙箱、登录和模型参�
   assert.ok(!argsFor(base).includes("--no-subagents"))
   const dsh = { ...base, runtime: "deepseek-harness" as const, login: true, model: "deepseek-flash", effort: "low" }
   const args = argsFor({ ...dsh, localOnly: true })
-  for (const id of ["local", "login", "model"]) assert.ok(args.some((v) => v.endsWith("dsh-" + id + ".yml")))
-  assert.ok(!argsFor(dsh).some((v) => v.endsWith("dsh-local.yml")))
+  for (const id of ["login", "model"]) assert.ok(args.some((v) => v.endsWith("dsh-" + id + ".yml")))
+})
+
+test("MCP 按需启用：DSH 只禁用未勾选服务，Codex 按配置覆盖 enabled，OpenCode 未勾选默认关闭", () => {
+  const dsh = { ...base, runtime: "deepseek-harness" as const, mcp: ["github", "browse"] }
+  const args = argsFor(dsh)
+  const patches = args.filter((x) => x.endsWith(".yml")).map((x) => x.split(/[\\/]/).at(-1))
+  assert.deepEqual(patches, ["dsh-off-playwright.yml", "dsh-off-blender.yml", "dsh-off-comsol.yml"])
+  const none = argsFor({ ...base, runtime: "deepseek-harness" })
+  assert.equal(none.filter((x) => x.endsWith(".yml")).length, 5)
+
+  const codex = argsFor({
+    ...base,
+    mcp: ["godot-mcp"],
+    mcpServers: ["godot-mcp", "node_repl"],
+  })
+  assert.ok(codex.includes("mcp_servers.godot-mcp.enabled=true"))
+  assert.ok(codex.includes("mcp_servers.node_repl.enabled=false"))
+  const refused = argsFor({ ...base, mcpServers: ["bad name"] })
+  assert.equal(refused.filter((x) => /^mcp_servers\./.test(x)).length, 0)
+
+  const global = {
+    mcp: {
+      github: { type: "local", command: ["a"], enabled: true },
+      comsol: { type: "local", command: ["b"], enabled: true },
+      servers: { browse: { type: "local", command: ["c"], enabled: true } },
+    },
+  }
+  const config = opencodeMcpConfig({}, global, ["github", "browse"])
+  assert.equal(config.mcp.github.enabled, true)
+  assert.equal("disabled" in config.mcp.github, false)
+  assert.equal(config.mcp.comsol.enabled, false)
+  assert.equal(config.mcp.comsol.disabled, true)
+  assert.equal(config.mcp.servers.browse.enabled, true)
+  assert.equal(config.mcp.servers.browse.disabled, undefined)
+  assert.equal(config.mcp["godot-ai"].enabled, false)
+  const plain = opencodeMcpConfig({}, global, [])
+  assert.equal(plain.mcp.github.enabled, false)
+  assert.equal(plain.mcp.servers.browse.enabled, false)
 })

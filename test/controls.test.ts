@@ -212,3 +212,54 @@ test("文件未落盘时不记完成，恢复只补缺失会话并携带反馈",
   assert.equal(f.detail().run?.state, "waiting_decision")
   assert.equal(f.detail().controls.usage?.output, 9)
 })
+
+test("精简工具与 Git 隔离下，同一岗位下一轮复用工作树并续接原生会话", async (t) => {
+  const f = await fixture(t, true)
+  await f.save({
+    isolated: true,
+    localOnly: true,
+    seats: { [f.cx]: { mcp: ["github"] }, [f.oc]: { mcp: [] } },
+  })
+  await f.start()
+  assert.equal(f.detail().run?.state, "waiting_decision")
+  assert.equal(f.calls.length, 2)
+  const first = f.calls.map(({ runtime, cwd }) => ({ runtime, cwd }))
+  for (const call of f.calls) {
+    assert.equal(call.localOnly, true)
+    assert.equal(call.session, undefined)
+  }
+  assert.deepEqual(f.calls.find((c) => c.runtime === "codex")?.mcp, ["github"])
+  assert.deepEqual(f.calls.find((c) => c.runtime === "opencode")?.mcp, [])
+  const gate = f.gate()
+  await f.act("checkProject", gate)
+  await f.act("confirmFlow", { ...gate, apply: true })
+  await f.act("cleanTrees", gate)
+  const git = (...args: string[]) =>
+    execFileSync(
+      "git",
+      [
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        ...args,
+      ],
+      { cwd: f.project, windowsHide: true, stdio: "pipe" },
+    )
+  git("add", ".")
+  git("commit", "-qm", "round1")
+  await f.start()
+  assert.equal(f.detail().run?.state, "waiting_decision")
+  assert.equal(f.calls.length, 4)
+  for (const call of f.calls.slice(2)) {
+    const index = first.findIndex((x) => x.runtime === call.runtime)
+    assert.ok(index >= 0)
+    assert.equal(call.cwd, first[index].cwd)
+    assert.equal(call.session, "sim-" + (index + 1))
+    assert.equal(call.localOnly, true)
+  }
+})

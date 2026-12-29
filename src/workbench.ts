@@ -16,7 +16,16 @@ import { randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { isAbsolute, join } from "node:path"
 import type { AgentAdapter, DeliveryEnvelope, DeliveryReceipt } from "./adapter.ts"
-import { restrictedAvailable, detect, names, runCli, selectionOptions, validateSelection, type Usage } from "./cli.ts"
+import {
+  availableMcp,
+  restrictedAvailable,
+  detect,
+  names,
+  runCli,
+  selectionOptions,
+  validateSelection,
+  type Usage,
+} from "./cli.ts"
 import { position, validateTree, advance, stats, taskFor } from "./handoff.ts"
 import { captureBaseline, releaseBaseline, type Baseline } from "./diff.ts"
 import { buildPrompt, acceptReply } from "./protocol.ts"
@@ -262,18 +271,30 @@ export class Workbench implements AgentAdapter {
     const isolated = state?.run === flowId ? state.isolation?.dirs[member.id] : undefined
     const restricted = runtime !== "codex" && access !== "native"
     const localOnly = !!flowId && !!rules.localOnly
-    const separate = (!!isolated || restricted || localOnly) && !briefOnly
+    const mcp = rules.seats[member.id]?.mcp ?? []
+    const separate = (!!isolated || restricted) && !briefOnly
+    const persistent = !!isolated && !restricted && !briefOnly
     const storageKey = flowId || "direct-" + roomId
     const idx = Number(e.metadata.index)
     const tree = isolated && state?.syncCode && !briefOnly ? state.isolation : undefined
-    const session = separate
-      ? this.store.get<{ session: string }>(
-          "SELECT session FROM control_sessions WHERE run=? AND member=?",
-          storageKey,
-          member.id,
-        )?.session
-      : link.session
     const cwd = briefOnly ? join(this.data, "briefs", member.id) : isolated || member.agent.directory!
+    const stored = persistent
+      ? this.store.get<{ session: string; cwd: string }>(
+          "SELECT session,cwd FROM control_seats WHERE member=?",
+          member.id,
+        )
+      : undefined
+    const session = persistent
+      ? stored?.cwd === cwd
+        ? stored.session
+        : undefined
+      : separate
+        ? this.store.get<{ session: string }>(
+            "SELECT session FROM control_sessions WHERE run=? AND member=?",
+            storageKey,
+            member.id,
+          )?.session
+        : link.session
     const valid = () => this.valid(e) && !controller.signal.aborted
     let base: Baseline | null = null
     try {
@@ -306,6 +327,7 @@ export class Workbench implements AgentAdapter {
       )
       const result = await this.execute({
         localOnly,
+        mcp,
         access,
         scratch: restricted
           ? join(this.data, "restricted", storageKey, member.id, briefOnly ? "summary" : runtime)
@@ -345,8 +367,16 @@ export class Workbench implements AgentAdapter {
           u.cached,
           deliveryId,
         )
-      if (separate && result.session)
-        this.store.run("INSERT OR REPLACE INTO control_sessions VALUES(?,?,?)", storageKey, member.id, result.session)
+      if (separate && result.session) {
+        if (persistent)
+          this.store.run(
+            "INSERT OR REPLACE INTO control_seats(member,session,cwd) VALUES(?,?,?)",
+            member.id,
+            result.session,
+            cwd,
+          )
+        else this.store.run("INSERT OR REPLACE INTO control_sessions VALUES(?,?,?)", storageKey, member.id, result.session)
+      }
       if (!briefOnly && !separate) {
         if (!link.session) this.store.run("UPDATE links SET session=? WHERE member=?", result.session, member.id)
         if (total)
@@ -497,6 +527,7 @@ export class Workbench implements AgentAdapter {
       name: names[runtime],
       path: this.tools[runtime] || null,
       restricted: runtime === "codex" || restrictedAvailable(),
+      mcp: availableMcp(runtime),
       ...selectionOptions(runtime),
     }))
     const jobs = [...this.jobs.values()]
