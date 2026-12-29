@@ -2,7 +2,15 @@ import assert from "node:assert/strict"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { test } from "node:test"
-import { argsFor, runCli, selectionOptions, Stream, validateSelection, type CliInput } from "../src/cli.ts"
+import {
+  restrictedAvailable,
+  argsFor,
+  runCli,
+  selectionOptions,
+  Stream,
+  validateSelection,
+  type CliInput,
+} from "../src/cli.ts"
 import { tmpdir } from "./temp.ts"
 
 const base: CliInput = {
@@ -138,7 +146,8 @@ test("显式沙箱不允许静默降级，续接仍提交原生限制，摘要�
     assert.equal(args[args.indexOf("--ask-for-approval") + 1], "never")
     assert.ok(args.includes("--ignore-user-config"))
     for (const runtime of ["opencode", "deepseek-harness"] as const) {
-      assert.throws(() => argsFor({ ...base, runtime, access }), /无法强制/)
+      if (restrictedAvailable()) assert.doesNotThrow(() => argsFor({ ...base, runtime, access }))
+      else assert.throws(() => argsFor({ ...base, runtime, access }), /无法强制/)
     }
     const brief = argsFor({ ...base, access, briefOnly: true })
     assert.ok(brief.includes("read-only"))

@@ -53,6 +53,8 @@ function New-RoomsIcon([string]$path) {
 New-RoomsIcon "$tmp\Rooms.ico"
 & $compiler /nologo /target:winexe /optimize+ /reference:System.Windows.Forms.dll "/win32icon:$tmp\Rooms.ico" "/out:$out\Rooms.exe" "$PSScriptRoot\Rooms.cs"
 if ($LASTEXITCODE -ne 0) { throw '编译启动器失败，请确认 Rooms 未运行。' }
+& $compiler /nologo /target:exe /optimize+ "/out:$out\runtime\Restricted.exe" "$PSScriptRoot\Restricted.cs"
+if ($LASTEXITCODE -ne 0) { throw '编译权限助手失败。' }
 $files = @('package.json','LICENSE','使用说明.txt')
 $files += 'controls.ts verification.ts isolation.ts adapter.ts blueprint.ts cli.ts desktop.ts diff.ts dsh-login.yml dsh-model.yml flow.ts handoff.ts policy.ts protocol.ts server.ts service.ts store.ts types.ts workbench.ts'.Split(' ') | ForEach-Object { "src/$_" }
 $files += 'controls.js app.js index.html mark.svg org.css org.js studio.css studio.js style.css team.css team.js'.Split(' ') | ForEach-Object { "web/$_" }
@@ -64,7 +66,7 @@ $zip = "$root\dist\Rooms-windows-x64.zip"
 $build = "$tmp\Rooms-$([guid]::NewGuid()).zip"
 $archive = [IO.Compression.ZipFile]::Open($build,'Create')
 try {
-    foreach ($name in ($files + @('Rooms.exe','runtime/node.exe','runtime/LICENSE'))) {
+    foreach ($name in ($files + @('Rooms.exe','runtime/node.exe','runtime/Restricted.exe','runtime/LICENSE'))) {
         [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, "$out\$name", "Rooms/$name") | Out-Null
     }
 } finally {

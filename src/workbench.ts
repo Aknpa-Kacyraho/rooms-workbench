@@ -1,6 +1,6 @@
 import { Controls, limits } from "./controls.ts"
-import { cleanupIsolation } from "./isolation.ts"
-import { initBlueprints, normalize, listTemplates, saveTemplate, deleteTemplate } from "./blueprint.ts"
+import { cleanupIsolation, syncIsolation, captureIsolation } from "./isolation.ts"
+import { ancestors, initBlueprints, normalize, listTemplates, saveTemplate, deleteTemplate } from "./blueprint.ts"
 import {
   initFlow,
   design,
@@ -16,7 +16,7 @@ import { randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { isAbsolute, join } from "node:path"
 import type { AgentAdapter, DeliveryEnvelope, DeliveryReceipt } from "./adapter.ts"
-import { detect, names, runCli, selectionOptions, validateSelection, type Usage } from "./cli.ts"
+import { restrictedAvailable, detect, names, runCli, selectionOptions, validateSelection, type Usage } from "./cli.ts"
 import { position, validateTree, advance, stats, taskFor } from "./handoff.ts"
 import { captureBaseline, releaseBaseline, type Baseline } from "./diff.ts"
 import { buildPrompt, acceptReply } from "./protocol.ts"
@@ -260,11 +260,15 @@ export class Workbench implements AgentAdapter {
     const access = rules.seats[member.id]?.access ?? "native"
     const state = flowId ? this.controls.record(roomId) : undefined
     const isolated = state?.run === flowId ? state.isolation?.dirs[member.id] : undefined
-    const separate = !!isolated && !briefOnly
+    const restricted = runtime !== "codex" && access !== "native"
+    const separate = (!!isolated || restricted) && !briefOnly
+    const storageKey = flowId || "direct-" + roomId
+    const idx = Number(e.metadata.index)
+    const tree = isolated && state?.syncCode && !briefOnly ? state.isolation : undefined
     const session = separate
       ? this.store.get<{ session: string }>(
           "SELECT session FROM control_sessions WHERE run=? AND member=?",
-          flowId,
+          storageKey,
           member.id,
         )?.session
       : link.session
@@ -273,6 +277,21 @@ export class Workbench implements AgentAdapter {
     let base: Baseline | null = null
     try {
       if (flowId && rules.isolated && !isolated) throw Error("隔离目录缺失，已阻止在原目录执行")
+      if (restricted && access === "workspace-write" && !isolated && !briefOnly)
+        throw Error("可写权限仅限隔离工作树中的流程任务")
+      if (tree) {
+        const spec = design(this.store, roomId)!.spec
+        const upstream = ancestors(spec, idx)
+        const versions: { member: string; idx: number }[] = []
+        for (const result of this.store.all<{ idx: number; member: string }>(
+          "SELECT idx,member FROM flow_results WHERE run=? ORDER BY idx",
+          flowId,
+        )) {
+          if (upstream.has(result.idx) && spec.steps[result.idx].kind !== "summary") versions.push(result)
+        }
+        if (versions.length) await syncIsolation(tree, member.id, versions)
+        if (!valid()) return
+      }
       if (briefOnly) mkdirSync(cwd, { recursive: true })
       if (purpose === "execute") base = await captureBaseline(cwd)
       if (!valid()) return
@@ -286,6 +305,10 @@ export class Workbench implements AgentAdapter {
       )
       const result = await this.execute({
         access,
+        scratch: restricted
+          ? join(this.data, "restricted", storageKey, member.id, briefOnly ? "summary" : runtime)
+          : undefined,
+        isolated: !!isolated,
         runtime,
         cwd,
         briefOnly,
@@ -299,7 +322,7 @@ export class Workbench implements AgentAdapter {
         model: link.model,
         prompt: e.metadata.flow
           ? (isolated
-              ? "本轮在独立工作树中，只操作当前工作目录。禁止提交、切换分支或操作其他工作树。前置交付以材料为准，文件尚未合并。\n"
+              ? "本轮在独立工作树中，只操作当前工作目录。禁止提交、切换分支或操作其他工作树。请以当前工作树和所附交付材料为准。\n"
               : "") + flowPrompt(s, e)
           : design(this.store, roomId)
             ? "请仅回答当前消息，不触发其他会话。\n" + e.text
@@ -321,7 +344,7 @@ export class Workbench implements AgentAdapter {
           deliveryId,
         )
       if (separate && result.session)
-        this.store.run("INSERT OR REPLACE INTO control_sessions VALUES(?,?,?)", flowId, member.id, result.session)
+        this.store.run("INSERT OR REPLACE INTO control_sessions VALUES(?,?,?)", storageKey, member.id, result.session)
       if (!briefOnly && !separate) {
         if (!link.session) this.store.run("UPDATE links SET session=? WHERE member=?", result.session, member.id)
         if (total)
@@ -335,6 +358,8 @@ export class Workbench implements AgentAdapter {
         else this.store.run("DELETE FROM usage_base WHERE member=?", member.id)
       }
       received = true
+      if (tree && !/^BLOCKED\b/i.test(result.text.trim())) await captureIsolation(tree, member.id, idx)
+      if (!valid()) return
       if (e.metadata.flow) await flowReply(s, e, result.text, base, valid)
       else if (design(this.store, roomId))
         await s.sendMessage({
@@ -469,6 +494,7 @@ export class Workbench implements AgentAdapter {
       runtime,
       name: names[runtime],
       path: this.tools[runtime] || null,
+      restricted: runtime === "codex" || restrictedAvailable(),
       ...selectionOptions(runtime),
     }))
     const jobs = [...this.jobs.values()]
@@ -628,7 +654,7 @@ export class Workbench implements AgentAdapter {
           await launchFlow(s, id, goal, p.revision)
         } finally {
           const started = s.getActiveRun(id)
-          if (started) this.controls.write(id, { run: started.id, isolation })
+          if (started) this.controls.write(id, { run: started.id, isolation, syncCode: !!isolation })
           else if (isolation) await cleanupIsolation(isolation)
         }
         break

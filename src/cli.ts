@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process"
-import { existsSync, readFileSync, statSync } from "node:fs"
+import { mkdirSync, existsSync, readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { delimiter, dirname, isAbsolute, join } from "node:path"
 import { createInterface } from "node:readline"
@@ -92,16 +92,20 @@ export function validateSelection(runtime: RuntimeKind, model: string, effort: s
 
 export type Access = "native" | "read-only" | "workspace-write"
 
+const helper = fileURLToPath(new URL("../runtime/Restricted.exe", import.meta.url))
+export const restrictedAvailable = () => win && existsSync(helper)
 export function validateAccess(runtime: RuntimeKind, access: Access) {
   if (access === "native") return
   if (access !== "read-only" && access !== "workspace-write") throw Error("未知工具权限")
-  if (runtime !== "codex")
+  if (runtime !== "codex" && !restrictedAvailable())
     throw Error(names[runtime] + " 无法强制此权限，已阻止调用。请改用 Codex 或明确选择工具原生权限。")
 }
 
 export interface CliInput {
   runtime: RuntimeKind
   access?: Access
+  scratch?: string
+  isolated?: boolean
   cwd: string
   session?: string
   model?: string
@@ -283,7 +287,7 @@ export async function runCli(
   input.signal.throwIfAborted()
   const exe = detect(input.runtime)
   if (!exe) throw Error("未找到 " + names[input.runtime] + "，请检查安装路径")
-  const [file, ...args] = command(exe, argsFor(input), input.runtime)
+  let [file, ...args] = command(exe, argsFor(input), input.runtime)
   const env = { ...process.env }
   for (const key of Object.keys(env))
     if (/^ROOMS_|^CODEX_THREAD_ID$|^CODEX_INTERNAL_|^OPENCODE_ROOMS_ADMIN_TOKEN$/.test(key)) delete env[key]
@@ -291,6 +295,48 @@ export async function runCli(
     env.ROOMS_DSH_PROVIDER = input.login ? "deepseek-account" : "deepseek-official"
     env.ROOMS_DSH_MODEL = input.model || "deepseek-flash"
     if (input.effort) env.ROOMS_DSH_EFFORT = input.effort
+  }
+  const restricted = input.runtime !== "codex" && input.access && input.access !== "native"
+  if (restricted) {
+    const mode = input.briefOnly ? "read-only" : input.access!
+    const scratch = input.scratch
+    if (!scratch || !isAbsolute(scratch) || !restrictedAvailable() || (mode === "workspace-write" && !input.isolated))
+      throw Error("无法强制执行所选文件权限")
+    if (input.login) throw Error("受限模式无法加载桌面登录。请改用独立环境认证")
+    if (/cmd\.exe$/i.test(file)) throw Error("受限模式请指定原生 CLI，无法使用批处理启动器")
+    mkdirSync(scratch, { recursive: true })
+    for (const k of Object.keys(env)) {
+      if (
+        !/^(PATH|PATHEXT|SystemRoot|windir|COMSPEC|SYSTEMDRIVE|PROGRAMFILES.*|LANG|LC_ALL|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE|ROOMS_DSH_.*)$/i.test(
+          k,
+        ) &&
+        !(
+          input.runtime === "deepseek-harness"
+            ? /^DEEPSEEK_API_KEY$/i
+            : /^(OPENCODE_API_KEY|OPENAI_API_KEY|DEEPSEEK_API_KEY|ANTHROPIC_API_KEY|GOOGLE_API_KEY)$/i
+        ).test(k)
+      )
+        delete env[k]
+    }
+    for (const k of [
+      "HOME",
+      "USERPROFILE",
+      "TEMP",
+      "TMP",
+      "APPDATA",
+      "LOCALAPPDATA",
+      "XDG_CACHE_HOME",
+      "XDG_DATA_HOME",
+      "XDG_CONFIG_HOME",
+      "XDG_STATE_HOME",
+      "DSH_HOME",
+    ]) {
+      const dir = join(scratch, k)
+      mkdirSync(dir, { recursive: true })
+      env[k] = dir
+    }
+    args = [mode, scratch, file, ...args]
+    file = helper
   }
   const child = spawn(file, args, {
     cwd: input.cwd,
@@ -350,6 +396,7 @@ export async function runCli(
       child.stdin.end(input.prompt + "\n")
     })
     if (reason) throw Error(reason)
+    if (restricted && code === 125) throw Error("Windows 权限隔离启动失败，已拒绝执行")
     if (code !== 0 || !stream.done || !stream.text?.trim() || !stream.session)
       throw Error(failure(stream.error + " " + detail, code))
     if (input.session && stream.session !== input.session) throw Error("工具返回了不同的会话，已阻止混入上下文")

@@ -9,13 +9,15 @@ import type { Blueprint } from "../src/blueprint.ts"
 import { Workbench } from "../src/workbench.ts"
 import { tmpdir } from "./temp.ts"
 
-async function fixture(t: TestContext, git = false) {
+async function fixture(t: TestContext, git = false, chained = false) {
   const root = mkdtempSync(join(tmpdir(), "controls-"))
   const project = join(root, "project")
   const calls: CliInput[] = []
   const open = () =>
     Workbench.open(root, project, async (input) => {
       calls.push(input)
+      if (chained && input.runtime === "opencode")
+        assert.equal(readFileSync(join(input.cwd, "codex.txt"), "utf8"), "codex")
       const file = input.runtime + ".txt"
       if (git) writeFileSync(join(input.cwd, file), input.runtime)
       return {
@@ -68,6 +70,11 @@ async function fixture(t: TestContext, git = false) {
       { id: "work", name: "执行", roles: ["dev"], kind: "work", input: "goal", instruction: "" },
       { id: "gate", name: "验收", roles: [], kind: "gate", input: "previous", instruction: "" },
     ],
+  }
+  if (chained) {
+    spec.roles.push({ ...spec.roles[0], id: "next", name: "联调" })
+    spec.sessions[1].role = "next"
+    spec.steps.splice(1, 0, { ...spec.steps[0], id: "integration", name: "联调", roles: ["next"], dependsOn: ["work"] })
   }
   const created = await app.action({ op: "createFlow", name: "控制测试", directory: project, spec })
   if (!("detail" in created)) throw Error("创建房间失败")
@@ -135,7 +142,7 @@ test("隔离执行、合并验证、重启后确认应用、恢复原目录并�
 
 test("工具权限不可降级，调用次数、令牌和成本预算暂停，放宽后只补缺失会话", async (t) => {
   const f = await fixture(t)
-  await assert.rejects(f.save({ seats: { [f.oc]: { access: "read-only" } } }), /无法强制/)
+  await assert.rejects(f.save({ seats: { [f.oc]: { access: "workspace-write" } } }), /Git 隔离/)
   const settings = { parallel: 1, seats: { [f.cx]: { input: 1, output: 1 }, [f.oc]: { input: 1, output: 1 } } }
   await f.save({ ...settings, calls: 1 })
   await f.start()
@@ -173,4 +180,20 @@ test("执行者自报成功不能替代失败的验证命令，重新检查后�
   await f.act("confirmFlow", gate)
   assert.ok(!f.detail().run)
   assert.equal(f.calls.length, 2)
+})
+
+test("真实工作树按 DAG 传递文件，验收前原目录不变", async (t) => {
+  const f = await fixture(t, true, true)
+  await f.save({ isolated: true, command: "node check.cjs" })
+  await f.start()
+  assert.equal(f.detail().run?.state, "waiting_decision")
+  assert.equal(f.calls.length, 2)
+  assert.ok(!existsSync(join(f.project, "codex.txt")))
+  assert.ok(!existsSync(join(f.calls[0].cwd, "opencode.txt")))
+  const gate = f.gate()
+  await f.act("checkProject", gate)
+  assert.equal(f.detail().controls.state?.check?.ok, true)
+  await f.act("confirmFlow", { ...gate, apply: true })
+  await f.act("cleanTrees", gate)
+  assert.equal(readFileSync(join(f.project, "opencode.txt"), "utf8"), "opencode")
 })

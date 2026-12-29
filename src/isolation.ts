@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
-import { mkdir, mkdtemp, realpath, readFile, writeFile, rename, unlink, lstat, rmdir } from "node:fs/promises"
+import { readdir, mkdir, mkdtemp, realpath, readFile, writeFile, rename, unlink, lstat, rmdir } from "node:fs/promises"
 import { basename, join, relative, resolve, isAbsolute } from "node:path"
 import { promisify } from "node:util"
 
@@ -207,6 +207,70 @@ export async function createIsolation(project: string, baseDir: string, members:
   }
 }
 
+type Delivery = { member: string; idx: number }
+type Layer = { base: string; tree: string; idx: number }
+function slot(state: Isolation, member: string) {
+  const dir = state.dirs[member]
+  if (!dir) throw Error("会话的工作树不可用")
+  return basename(dir)
+}
+async function layer(state: Isolation, key: string): Promise<Layer | undefined> {
+  try {
+    const x = JSON.parse(await readFile(file(state, key + ".json"), "utf8"))
+    if (!treeId.test(x.base) || !treeId.test(x.tree) || !Number.isInteger(x.idx)) throw Error()
+    return x
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return
+    throw Error("交付快照损坏，已暂停同步")
+  }
+}
+async function combine(state: Isolation, base: string, left: string, right: string) {
+  if (left === base || left === right) return { next: right, bad: [] }
+  if (right === base) return { next: left, bad: [] }
+  const data = await git(
+    state.project,
+    ["merge-tree", "--write-tree", "--name-only", "-z", "--no-messages", "--merge-base=" + base, left, right],
+    undefined,
+    true,
+  )
+  const [next, ...bad] = list(data.toString())
+  if (!treeId.test(next)) throw Error("无法合并交付，请检查 Git 版本")
+  return { next, bad }
+}
+export async function captureIsolation(state: Isolation, member: string, idx: number) {
+  const name = slot(state, member)
+  const sync = await layer(state, name + "-inputs")
+  const base = sync?.tree ?? (await read(state.project, "rev-parse", state.base + "^{tree}"))
+  const tree = await snapshot(state, state.dirs[member])
+  const x = { base, tree, idx }
+  await record(state, name + "-step-" + idx + ".json", x)
+  await record(state, name + "-latest.json", x)
+}
+export async function syncIsolation(state: Isolation, member: string, upstream: Delivery[]) {
+  const name = slot(state, member)
+  const dir = state.dirs[member]
+  const base = await read(state.project, "rev-parse", state.base + "^{tree}")
+  let merged = base
+  let own: Layer | undefined
+  for (const dep of [...upstream].sort((a, b) => a.idx - b.idx)) {
+    const x = await layer(state, slot(state, dep.member) + "-step-" + dep.idx)
+    if (dep.member === member) own = x
+    if (!x) throw Error("缺少依赖交付快照，请检查上游步骤")
+    const { next, bad } = await combine(state, x.base, merged, x.tree)
+    if (bad.length) throw Error("上游代码冲突 · " + bad.slice(0, 6).join("、"))
+    merged = next
+  }
+  const inputs = await layer(state, name + "-inputs")
+  const previous = own && (!inputs || own.idx >= inputs.idx) ? own.tree : (inputs?.tree ?? base)
+  if (previous === merged && inputs?.tree === merged) return
+  const current = await snapshot(state, dir)
+  const { next, bad } = await combine(state, previous, current, merged)
+  if (bad.length) throw Error("依赖同步冲突，保留当前文件 · " + bad.slice(0, 6).join("、"))
+  await patch(state, current, next, dir, file(state, name + "-sync.patch"))
+  if ((await snapshot(state, dir)) !== next) throw Error("依赖同步结果不一致，请核对工作树")
+  await record(state, name + "-inputs.json", { base, tree: merged, idx: Math.max(...upstream.map((x) => x.idx)) + 1 })
+}
+
 export async function previewIsolation(state: Isolation): Promise<Preview> {
   return lock(state, async () => {
     await verify(state, state.project)
@@ -220,36 +284,30 @@ export async function previewIsolation(state: Isolation): Promise<Preview> {
     const files = new Set<string>(),
       conflicts = new Set<string>()
     let merged = baseTree
-    for (const tree of trees) {
-      if (tree === baseTree) continue
-      for (const f of list(
-        (await git(state.project, ["diff", "--no-renames", "--name-only", "-z", baseTree, tree])).toString(),
-      ))
-        files.add(f)
-      if (merged === baseTree) {
-        merged = tree
-        continue
+    const layers = await Promise.all(
+      workers(state).map(async (dir, i) => {
+        const x = await layer(state, basename(dir) + "-latest")
+        return { idx: x?.idx ?? -1, base: x?.base ?? baseTree, tree: trees[i] }
+      }),
+    )
+    const entries = await readdir(state.root)
+    for (const [i, dir] of workers(state).entries()) {
+      const prefix = basename(dir) + "-step-"
+      for (const fileName of entries) {
+        if (!fileName.startsWith(prefix) || !fileName.endsWith(".json")) continue
+        const prev = await layer(state, fileName.slice(0, -5))
+        if (prev && prev.idx < layers[i].idx) layers.push(prev)
       }
-      const data = await git(
-        state.project,
-        [
-          "merge-tree",
-          "--write-tree",
-          "--name-only",
-          "-z",
-          "--no-messages",
-          "--merge-base=" + state.base,
-          merged,
-          tree,
-        ],
-        undefined,
-        true,
-      )
-      const [next, ...bad] = list(data.toString())
-      if (!treeId.test(next)) throw Error("无法合并工作树，请更新 Git")
+    }
+    for (const x of layers.sort((a, b) => a.idx - b.idx)) {
+      const { next, bad } = await combine(state, x.base, merged, x.tree)
       if (bad.length) for (const f of bad) conflicts.add(f)
       else merged = next
     }
+    for (const f of list(
+      (await git(state.project, ["diff", "--no-renames", "--name-only", "-z", baseTree, merged])).toString(),
+    ))
+      files.add(f)
     if (conflicts.size) return { files: [...files], conflicts: [...conflicts], digest: "" }
     const digest = digestOf(state, trees, merged)
     await patch(state, current, merged, state.integration, file(state, "preview.patch"))

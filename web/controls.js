@@ -114,7 +114,7 @@ function showControls() {
         used = u?.rows.find((x) => x.member === id)
       if (!m) return ""
       return `<details data-seat="${esc(id)}"><summary>${name(id)} · ${esc(m.model || tool(m.agent.runtime).name)} · ${used?.calls || 0} 次</summary>
- <div class="rc-cols"><label>工具权限<select name="access" ${locked}>${pick("native", "工具原有权限", r.access)}${m.agent.runtime === "codex" ? pick("read-only", "只读", r.access) + pick("workspace-write", "工作区可写", r.access) : ""}</select></label>
+ <div class="rc-cols"><label>工具权限<select name="access" ${locked}>${pick("native", "工具原有权限", r.access)}${tool(m.agent.runtime).restricted ? pick("read-only", "只读", r.access) + pick("workspace-write", "工作区可写", r.access) : ""}</select></label>
  ${num("calls", "本轮调用上限", r.calls, 10000)}
  ${num("input", "每百万输入单价", r.input, 1e7, "any")}${num("output", "每百万输出单价", r.output, 1e7, "any")}</div></details>`
     })
@@ -137,7 +137,7 @@ function showControls() {
  ${!d.run && s?.check ? verificationView(s) : ""}
  <h3>文件与验收</h3>
  <label class="choice">为各会话建立独立 Git 工作树<input type="checkbox" name="isolated" ${c.isolated ? "checked" : ""} ${locked}></label>
- <p>需要干净的 Git 仓库根目录。会话之间只传交付材料，文件在验收时合并。工作树不能限制系统访问。</p>
+ <p>需要干净的 Git 仓库根目录。下游自动同步依赖步骤已交付的代码，冲突时暂停。工作树不能限制系统访问。</p>
  <label>验收命令（选填）<input name="command" placeholder="例如 node --test" maxlength="1024" value="${esc(c.command)}" ${locked}></label>
  <p>只填写你信任的命令。验收时由你点击运行，使用本机账户，失败将阻止最终验收。</p>
  <h3>调度与预算</h3><div class="rc-cols">
@@ -145,7 +145,7 @@ function showControls() {
  ${num("calls", "本轮调用上限", c.calls, 10000)}${num("tokens", "本轮 Token 预算", c.tokens)}
  ${num("cost", "本轮估算费用上限", c.cost, 1e9, "any")}</div>
  <p>预算填 0 表示不另设限制。按已回报用量拦截后续调用，在途调用可能超出预算。单价请使用同一币种，不折算缓存优惠。自动重试可能重复写文件。</p>
- <h3>会话权限与计价</h3><p>Codex 可选原生沙箱权限。其他工具沿用本机配置，未提供系统级隔离。</p>${list}
+ <h3>会话权限与计价</h3><p>Codex 可选原生沙箱权限。OpenCode、Harness 可在 Windows 便携版限制文件写入，可写模式需 Git 隔离。受限会话使用独立配置目录和环境认证，不加载桌面登录。仍可读取文件及联网。</p>${list}
  <footer>${btn("dismiss", "关闭", "", "muted")}<button class="primary" type="submit">保存设置</button></footer></form>`,
   )
   const revision = d.flow.revision

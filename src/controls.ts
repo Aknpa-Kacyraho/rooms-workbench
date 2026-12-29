@@ -51,6 +51,7 @@ type Settings = {
 type Evidence = Awaited<ReturnType<typeof verifyProject>>
 type RecordState = {
   run: string
+  syncCode?: boolean
   isolation?: Isolation
   preview?: Preview
   version?: number
@@ -111,6 +112,8 @@ export class Controls {
       const raw = input.seats?.[seat.id] ?? {}
       const access = raw.access ?? "native"
       if (!["native", "read-only", "workspace-write"].includes(access)) throw Error("权限无效")
+      if (seat.runtime !== "codex" && access === "workspace-write" && !settings.isolated)
+        throw Error("工作区写入需要先开启 Git 隔离")
       validateAccess(seat.runtime, access)
       if (active && access !== (current.seats[seat.id]?.access ?? "native")) throw Error("运行期间不能切换权限")
       settings.seats[seat.id] = {

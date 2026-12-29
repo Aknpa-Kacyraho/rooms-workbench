@@ -5,6 +5,8 @@ import { join } from "node:path"
 import { mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync } from "node:fs"
 import { tmpdir } from "./temp.ts"
 import {
+  captureIsolation,
+  syncIsolation,
   createIsolation,
   previewIsolation,
   applyIsolation,
@@ -103,4 +105,33 @@ test("拒绝脏工作区，应用前再次拒绝外部修改", async (t) => {
   write(project, "unrelated\n")
   await assert.rejects(createIsolation(project, baseDir, ["b"]))
   await assert.rejects(applyIsolation(state, preview.digest))
+})
+
+test("上游返工同步保留下游独有改动，同一会话接回下游改动，冲突阻止覆盖", async (t) => {
+  const { project, baseDir, read, write } = fixture(t)
+  const state = await createIsolation(project, baseDir, ["one", "two"])
+  const { one, two } = state.dirs
+  const a = { member: "one", idx: 0 },
+    b = { member: "two", idx: 1 }
+  write(one, "first\n", "new.txt")
+  await captureIsolation(state, "one", 0)
+  await syncIsolation(state, "two", [a])
+  assert.equal(read(two, "new.txt"), "first\n")
+  write(two, "local", "other.txt")
+  write(one, "updated\n", "new.txt")
+  await captureIsolation(state, "one", 0)
+  await syncIsolation(state, "two", [a])
+  assert.equal(read(two, "other.txt"), "local")
+  assert.equal(read(two, "new.txt"), "updated\n")
+  write(two, "revised\n", "new.txt")
+  await captureIsolation(state, "two", 1)
+  await syncIsolation(state, "one", [a, b])
+  assert.equal(read(one, "new.txt"), "revised\n")
+  await captureIsolation(state, "one", 2)
+  assert.deepEqual((await previewIsolation(state)).conflicts, [])
+  assert.equal(read(state.integration, "new.txt"), "revised\n")
+  write(one, "upstream\n", "new.txt")
+  await captureIsolation(state, "one", 0)
+  await assert.rejects(syncIsolation(state, "two", [a]), /冲突/)
+  assert.equal(read(two, "new.txt"), "revised\n")
 })
