@@ -5,6 +5,7 @@ import { test } from "node:test"
 import {
   restrictedAvailable,
   argsFor,
+  mergeOpencodeMeta,
   opencodeMcpConfig,
   parseOpencodeModels,
   runCli,
@@ -199,6 +200,29 @@ test("OpenCode 目录解析支持多级斜杠与 @ 模型 ID", () => {
   )
   assert.equal(rows[0].source, "OpenCode Go 计划")
   assert.doesNotThrow(() => validateSelection("opencode", rows[1].id, "high"))
+  const local = {
+    "opencode-go": {
+      models: {
+        "deepseek-v4.1-flash": {
+          name: "DeepSeek V4.1 Flash 1017",
+          reasoning_options: [{ type: "effort", values: ["low", "high"] }],
+        },
+      },
+    },
+  }
+  const live = {
+    "opencode-go": {
+      models: {
+        "deepseek-v4.1-flash": {
+          name: "DeepSeek V4.1 Flash 1214",
+          reasoning_options: [{ type: "effort", values: ["low", "high", "max"] }],
+        },
+      },
+    },
+  }
+  const fresh = parseOpencodeModels("opencode-go/deepseek-v4.1-flash", mergeOpencodeMeta(local, live), {})
+  assert.equal(fresh[0].name, "DeepSeek V4.1 Flash 1214")
+  assert.deepEqual(fresh[0].efforts, ["low", "high", "max"])
 })
 
 test("MCP 按需启用：DSH 只禁用未勾选服务，Codex 按配置覆盖 enabled，OpenCode 未勾选默认关闭", () => {

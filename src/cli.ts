@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process"
+import { execFile, spawn, spawnSync } from "node:child_process"
 import { mkdirSync, existsSync, readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { delimiter, dirname, isAbsolute, join } from "node:path"
@@ -107,13 +107,110 @@ const opencodeSources: Record<string, string> = {
   google: "Google API",
   openrouter: "OpenRouter API",
 }
+let localMeta: any
 function opencodeMeta(): any {
+  if (localMeta !== undefined) return localMeta
   try {
     const cache = process.env.XDG_CACHE_HOME || join(homedir(), ".cache")
-    return JSON.parse(readFileSync(join(cache, "opencode", "models.json"), "utf8"))
+    localMeta = JSON.parse(readFileSync(join(cache, "opencode", "models.json"), "utf8"))
+    for (const provider of Object.values<any>(localMeta))
+      for (const model of Object.values<any>(provider?.models || {}))
+        if (typeof model?.name === "string")
+          model.name = model.name.replace(/\s+(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$/, "")
   } catch {
-    return {}
+    localMeta = {}
   }
+  return localMeta
+}
+export function mergeOpencodeMeta(local: any, live: any): any {
+  if (!live || typeof live !== "object") return local || {}
+  const merged: any = { ...(local || {}) }
+  for (const [provider, info] of Object.entries<any>(live)) {
+    if (!info || typeof info !== "object") continue
+    merged[provider] = {
+      ...(merged[provider] || {}),
+      ...info,
+      models: { ...(merged[provider]?.models || {}), ...(info.models || {}) },
+    }
+  }
+  return merged
+}
+let modelsDevMeta: any
+let modelsDevLoading = false
+function systemProxy(): string {
+  const env = process.env.HTTPS_PROXY || process.env.https_proxy || process.env.ALL_PROXY || process.env.all_proxy
+  if (env) return env
+  if (!win) return ""
+  try {
+    const result = spawnSync(
+      "reg",
+      ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"],
+      { encoding: "utf8", windowsHide: true, timeout: 3000 },
+    )
+    const text = result.stdout || ""
+    if (!/ProxyEnable\s+REG_DWORD\s+0x1\b/i.test(text)) return ""
+    const raw = text.match(/ProxyServer\s+REG_SZ\s+(\S+)/i)?.[1]?.trim()
+    if (!raw) return ""
+    const picked = raw.includes("=")
+      ? (raw.split(";").find((x) => /^https=/i.test(x)) || raw.split(";").find((x) => /^http=/i.test(x)) || "")
+          .split("=")
+          .slice(1)
+          .join("=")
+      : raw
+    if (!picked) return ""
+    return /^https?:\/\//i.test(picked) ? picked : "http://" + picked
+  } catch {
+    return ""
+  }
+}
+function refreshOpencodeMeta() {
+  if (modelsDevLoading || modelsDevMeta) return
+  modelsDevLoading = true
+  const finish = (text: string | null) => {
+    modelsDevLoading = false
+    if (!text) return
+    try {
+      const data = JSON.parse(text)
+      if (data && typeof data === "object") {
+        modelsDevMeta = data
+        opencodeMemo = undefined
+      }
+    } catch {}
+  }
+  if (win) {
+    const curl = join(process.env.SystemRoot || "C:\\Windows", "System32", "curl.exe")
+    const run = (proxy: string, retry: boolean) => {
+      const args = [
+        "-sS",
+        "-L",
+        "--compressed",
+        "--max-time",
+        "45",
+        ...(proxy ? ["--proxy", proxy] : []),
+        "https://models.dev/api.json",
+      ]
+      execFile(
+        curl,
+        args,
+        { encoding: "utf8", maxBuffer: 48 * 1024 * 1024, windowsHide: true, timeout: 50000 },
+        (err, stdout) => {
+          if (err || !stdout) {
+            if (proxy && retry) run("", false)
+            else finish(null)
+          } else finish(stdout)
+        },
+      )
+    }
+    run(systemProxy(), true)
+    return
+  }
+  fetch("https://models.dev/api.json", {
+    signal: AbortSignal.timeout(45000),
+    headers: { "Accept-Encoding": "gzip" },
+  })
+    .then((response) => (response.ok ? response.text() : null))
+    .then(finish)
+    .catch(() => finish(null))
 }
 function modelEfforts(meta: any): string[] {
   const options = Array.isArray(meta?.reasoning_options) ? meta.reasoning_options : []
@@ -128,6 +225,9 @@ function opencodeSource(provider: string, config: any): string {
   return typeof named === "string" && named.trim() ? named.trim() : provider
 }
 let opencodeMemo: { key: string; catalog: ModelChoice[] } | undefined
+function opencodeMergedMeta(): any {
+  return mergeOpencodeMeta(opencodeMeta(), modelsDevMeta)
+}
 export function parseOpencodeModels(output: string, meta: any, config: any = {}): ModelChoice[] {
   const catalog: ModelChoice[] = []
   const seen = new Set<string>()
@@ -151,15 +251,17 @@ export function parseOpencodeModels(output: string, meta: any, config: any = {})
 }
 function opencodeCatalog(): ModelChoice[] {
   const exe = detect("opencode") || ""
-  const key = exe + "|" + (process.env.XDG_CACHE_HOME || "") + "|" + (process.env.OPENCODE_CONFIG || "")
+  const key =
+    exe + "|" + (process.env.XDG_CACHE_HOME || "") + "|" + (process.env.OPENCODE_CONFIG || "") + "|" + (modelsDevMeta ? "live" : "local")
   if (opencodeMemo && opencodeMemo.key === key) return opencodeMemo.catalog
+  if (!modelsDevMeta) refreshOpencodeMeta()
   let catalog: ModelChoice[] = []
   if (exe) {
     try {
       const [file, ...args] = command(exe, ["models"], "opencode")
       const result = spawnSync(file, args, { windowsHide: true, timeout: 15000, encoding: "utf8" })
       if (result.status === 0 && typeof result.stdout === "string")
-        catalog = parseOpencodeModels(result.stdout, opencodeMeta(), opencodeGlobalConfig())
+        catalog = parseOpencodeModels(result.stdout, opencodeMergedMeta(), opencodeGlobalConfig())
     } catch {}
   }
   opencodeMemo = { key, catalog }
