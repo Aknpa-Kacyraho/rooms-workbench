@@ -583,6 +583,38 @@ export class Workbench implements AgentAdapter {
     }
     return this.snapshot(key)
   }
+  private changeDirectory(id: string, path: string) {
+    const cwd = directory(field(path, 2048))
+    const old = this.project(id)
+    if (cwd === old) return
+    if (this.service.getActiveRun(id) || this.roomBusy(id) || this.service.getActiveStage(id))
+      throw Error("请先结束当前流程或阶段再更改项目目录")
+    const state = this.controls.record(id)
+    if (state?.isolation && !state.cleaned)
+      throw Error("请先在运行设置中清理上一轮工作树，再更改项目目录")
+    const moved = this.store.all<{ id: string }>(
+      "SELECT id FROM members WHERE room_id=? AND left_at IS NULL AND directory=?",
+      id,
+      old,
+    )
+    this.store.transaction(() => {
+      this.store.run(
+        "INSERT INTO projects(room,directory) VALUES(?,?) ON CONFLICT(room) DO UPDATE SET directory=excluded.directory",
+        id,
+        cwd,
+      )
+      this.store.run(
+        "UPDATE members SET directory=? WHERE room_id=? AND left_at IS NULL AND directory=?",
+        cwd,
+        id,
+        old,
+      )
+      for (const member of moved) {
+        this.store.run("UPDATE links SET session=NULL WHERE member=?", member.id)
+        this.store.run("DELETE FROM control_seats WHERE member=?", member.id)
+      }
+    })
+  }
   private async perform(p: Record<string, any>, signal?: AbortSignal) {
     const s = this.service
     if (p.op === "templates") return { templates: listTemplates(this.store) }
@@ -616,10 +648,16 @@ export class Workbench implements AgentAdapter {
       [...this.jobs.values()].some((j) => j.e.roomId === id && (!mid || j.e.member.id === mid))
     const lean = s.lean(id)
     const flow = design(this.store, id)
+    if (p.op === "setDirectory") {
+      this.changeDirectory(id, p.directory)
+      return this.snapshot(id)
+    }
     if (flow) {
       const seats = members.map((m) => ({ id: m.id, runtime: m.agent.runtime }))
       if (p.op === "saveControls") {
         if (busy() || p.revision !== flow.revision) throw Error("请等待任务结束并刷新团队设置")
+        if (typeof p.settings?.directory === "string" && p.settings.directory !== this.project(id))
+          this.changeDirectory(id, p.settings.directory)
         this.controls.save(id, p.settings, seats, !!run)
         return this.snapshot(id)
       }

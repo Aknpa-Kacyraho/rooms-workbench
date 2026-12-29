@@ -634,6 +634,16 @@ async function click(op, id) {
       return act("brief", { decision: id })
     case "mode":
       return chooseMode()
+    case "editDirectory":
+      return modal(
+        "更改项目目录",
+        form(
+          "setDirectory",
+          input("项目目录", "directory", d.directory) +
+            "<p>更改后此房间的会话使用新目录；当前绑定的原生会话会解除，旧会话仍保留在原工具中。运行期间不可更改。</p>",
+          "保存目录",
+        ),
+      )
     case "roomMenu":
     case "project":
       if (d.flow) return flowMenu()
@@ -642,7 +652,8 @@ async function click(op, id) {
         `<label>项目目录</label><p>${esc(d.directory)}</p><p>自动协作每轮最多唤醒 30 次，手动发送独立计算。暂停后仍可手动发送，已经启动的工作会继续。</p>` +
           (d.room.archivedAt
             ? btn("restore", "恢复房间", "", "line")
-            : btn("sessions", "会话与模型", "", "line") +
+            : btn("editDirectory", icon("folder", 16) + " 更改项目目录", "", "line") +
+              btn("sessions", "会话与模型", "", "line") +
               btn("add", "新建会话", "", "line") +
               btn("mode", "设置管理者", "", "line") +
               btn(

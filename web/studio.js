@@ -940,7 +940,9 @@ function flowMenu() {
       btn("editStudio", icon("users") + " 查看团队与流程", "", "line") +
       (d.room.archivedAt
         ? btn("restore", "恢复房间", "", "line")
-        : (d.run ? btn("cancel", "取消本轮流程", "", "line") : "") + btn("archive", "归档房间", "", "line")),
+        : btn("editDirectory", icon("folder", 16) + " 更改项目目录", "", "line") +
+          (d.run ? btn("cancel", "取消本轮流程", "", "line") : "") +
+          btn("archive", "归档房间", "", "line")),
   )
 }
 function flowWelcome() {

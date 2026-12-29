@@ -145,6 +145,9 @@ function showControls() {
      : ""
  }
  ${!d.run && s?.check ? verificationView(s) : ""}
+ <h3>项目目录</h3>
+ <label>工作目录<input name="directory" value="${esc(d.directory)}" maxlength="2048" required ${locked}></label>
+ <p>更改后此房间的会话使用新目录；当前绑定的原生会话会解除，旧会话仍保留在原工具中。运行期间不可更改。</p>
  <h3>文件与验收</h3>
  <label class="choice">为各会话建立独立 Git 工作树<input type="checkbox" name="isolated" ${c.isolated ? "checked" : ""} ${locked}></label>
  <p>需要干净的 Git 仓库根目录。下游自动同步依赖步骤已交付的代码，冲突时暂停。工作树不能限制系统访问。</p>

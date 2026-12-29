@@ -2,8 +2,9 @@
 
 基于 [opencode-rooms](https://github.com/Aknpa-Kacyraho/opencode-rooms) 0.3.7 的独立版本，保留 MIT 许可。OpenCode、Codex 和 DeepSeek Harness 可以同时进入同一个房间。原 OpenCode 插件仍能使用，两个应用使用各自的数据库，互不迁移、不同步房间。
 
-## 0.7 更新
+## 0.8 更新
 
+- 房间选项（点击顶部项目目录）与运行设置都可以更改项目目录。更改后空闲会话和成员路径同步到新目录；原目录下的原生会话绑定会解除（旧会话仍保留在原工具中）。流程或岗位阶段运行期间、以及上一轮工作树未清理时不可更改。
 - 模型下拉改为读取各工具当前可用模型并标明来源，推理强度按所选模型支持的档位联动：OpenCode 读取 `opencode models` 与模型元数据，Codex 读取 `codex debug models`，DeepSeek Harness 读取已安装的 Harness 模型目录。
 - 团队设计器的组织画布支持右键菜单：空白处可新建/粘贴岗位，岗位可编辑、添加下属、移动、复制、剪切、删除。
 - 外部 MCP 默认全部不加载，在运行设置中按会话按需勾选；外部 MCP 启停不再需要切换完整模式。

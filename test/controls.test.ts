@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdtempSync, existsSync, writeFileSync, readFileSync } from "node:fs"
+import { mkdtempSync, existsSync, writeFileSync, readFileSync, realpathSync } from "node:fs"
 import { rm } from "node:fs/promises"
 import { join } from "node:path"
 import { test, type TestContext } from "node:test"
@@ -211,6 +211,25 @@ test("文件未落盘时不记完成，恢复只补缺失会话并携带反馈",
   assert.match(f.calls[2].prompt, /未找到申报文件 opencode.txt/)
   assert.equal(f.detail().run?.state, "waiting_decision")
   assert.equal(f.detail().controls.usage?.output, 9)
+})
+
+test("运行设置可更改项目目录，同步成员路径并阻止运行中修改", async (t) => {
+  const f = await fixture(t)
+  const next = realpathSync(mkdtempSync(join(tmpdir(), "moved-")))
+  const next2 = realpathSync(mkdtempSync(join(tmpdir(), "moved2-")))
+  t.after(async () => {
+    await rm(next, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    await rm(next2, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  })
+  await f.save({ directory: next })
+  assert.equal(f.detail().directory, next)
+  assert.ok(f.detail().members.every((m) => m.agent.directory === next))
+  await f.act("setDirectory", { directory: next2 })
+  assert.equal(f.detail().directory, next2)
+  assert.ok(f.detail().members.every((m) => m.agent.directory === next2))
+  await f.start()
+  await assert.rejects(f.act("setDirectory", { directory: next }), /结束当前流程/)
+  await assert.rejects(f.save({ directory: next }), /结束当前流程/)
 })
 
 test("精简工具与 Git 隔离下，同一岗位下一轮复用工作树并续接原生会话", async (t) => {
