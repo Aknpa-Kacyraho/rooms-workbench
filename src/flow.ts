@@ -364,6 +364,66 @@ export function extractWorkspace(text: string): { text: string; directory: strin
   }
   return { text: kept.join("\n").trim(), directory }
 }
+export function extractWorkflow(text: string): { text: string; workflow: any } {
+  let workflow: any = null
+  const kept: string[] = []
+  for (const line of text.split("\n")) {
+    const hit = line.match(/^\s*WORKFLOW\s+(\{.*\})\s*$/)
+    if (!hit) {
+      kept.push(line)
+      continue
+    }
+    try {
+      const x = JSON.parse(hit[1])
+      if (!x || !Array.isArray(x.steps)) throw Error()
+      workflow = x
+      continue
+    } catch {}
+    kept.push(line)
+  }
+  return { text: kept.join("\n").trim(), workflow }
+}
+export function applyWorkflow(s: RoomService, roomId: string, raw: any): string {
+  if (s.getActiveRun(roomId)) throw Error("请先结束当前流程再更新工作流程")
+  const row = design(s.store, roomId)
+  if (!row) throw Error("房间没有团队设计")
+  if (!raw || !Array.isArray(raw.steps) || !raw.steps.length || raw.steps.length > 32)
+    throw Error("步骤应为 1 至 32 项")
+  const spec = structuredClone(row.spec)
+  const byName = new Map(spec.roles.map((r) => [r.name.trim(), r.id]))
+  const byId = new Set(spec.roles.map((r) => r.id))
+  const steps = raw.steps.map((item: any, i: number) => {
+    const kind = item?.kind
+    if (!["plan", "work", "summary", "gate"].includes(kind)) throw Error("步骤类型无效")
+    const list = kind === "gate" ? [] : Array.isArray(item.roles) ? item.roles : []
+    const roles = [
+      ...new Set(
+        list.map((name: any) => {
+          if (typeof name !== "string" || !name.trim()) throw Error("岗位名称无效")
+          const key = name.trim()
+          const id = byName.get(key) || (byId.has(key) ? key : "")
+          if (!id) throw Error("岗位不存在：" + key)
+          return id
+        }),
+      ),
+    ]
+    if (kind === "gate" && roles.length) throw Error("人工节点不能分配岗位")
+    const name = typeof item.name === "string" && item.name.trim() ? clip(item.name.trim(), 60) : "步骤 " + (i + 1)
+    const input = ["goal", "previous", "all"].includes(item.input) ? item.input : i === 0 ? "goal" : "previous"
+    return {
+      id: "wf_" + randomUUID().replaceAll("-", "").slice(0, 16),
+      name,
+      kind,
+      roles,
+      instruction: typeof item.instruction === "string" ? clip(item.instruction.trim(), 2000) : "",
+      input,
+    }
+  })
+  if (!steps.some((x) => x.kind !== "gate")) throw Error("至少需要一个模型步骤")
+  const next = normalize({ ...spec, steps })
+  s.store.run("UPDATE designs SET revision=revision+1,spec=? WHERE room=?", JSON.stringify(next), roomId)
+  return next.steps.map((x) => x.name).join(" → ")
+}
 export function isFlowManager(db: RoomStore, roomId: string, memberId: string) {
   const spec = design(db, roomId)?.spec
   if (!spec) return false
@@ -578,6 +638,16 @@ export async function designChatReply(
         notes.push("已将项目目录更改为：" + workspace.directory)
       } catch (err) {
         notes.push("更改项目目录失败：" + (err instanceof Error ? err.message : "请检查路径"))
+      }
+    }
+    const flowUpdate = extractWorkflow(body)
+    body = flowUpdate.text
+    if (flowUpdate.workflow) {
+      try {
+        const summary = applyWorkflow(s, e.roomId, flowUpdate.workflow)
+        notes.push("已更新工作流程：" + summary)
+      } catch (err) {
+        notes.push("更新工作流程失败：" + (err instanceof Error ? err.message : "请检查步骤配置"))
       }
     }
   }

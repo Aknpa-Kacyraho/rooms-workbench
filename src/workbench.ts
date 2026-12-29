@@ -356,7 +356,8 @@ export class Workbench implements AgentAdapter {
                 ? "请仅回答当前消息，不触发其他会话。\n如需按用户明确要求管理团队，只在需要时另起单独一行输出：\n" +
                   'STAFF {"name":"岗位名","duty":"职责","reason":"原因","count":1}\n' +
                   'WORKSPACE {"directory":"新的绝对路径"}\n' +
-                  "用户要求新增 N 个执行者时，用 count=N 或逐行 STAFF 一次性创建齐；STAFF 会立即新增岗位和独立会话并加入执行步骤（默认沿用你的工具、模型和强度，可用 runtime/model/effort 指定）。WORKSPACE 会立即切换整个房间的项目目录，仅在用户明确要求时使用。\n" +
+                  'WORKFLOW {"steps":[{"name":"步骤名","kind":"plan|work|summary|gate","roles":["岗位名"],"instruction":"指令","input":"goal|previous|all"}]}\n' +
+                  "用户要求新增 N 个执行者时，用 count=N 或逐行 STAFF 一次性创建齐；STAFF 会立即新增岗位和独立会话并加入执行步骤（默认沿用你的工具、模型和强度，可用 runtime/model/effort 指定）。WORKSPACE 会立即切换整个房间的项目目录，仅在用户明确要求时使用。用户要求优化或调整工作流程时使用 WORKFLOW：会替换整个工作流程步骤，roles 填当前岗位名称，人工节点 roles 留空，至少保留一个模型步骤；未要求时不要输出这些管理行。\n" +
                   e.text
                 : "请仅回答当前消息，不触发其他会话。\n" + e.text)
             : buildPrompt(s, e),
@@ -693,6 +694,7 @@ export class Workbench implements AgentAdapter {
           "restore",
           "artifact",
           "login",
+          "renameMember",
         ].includes(p.op)
       )
         throw Error("请在团队设计器中修改岗位、模型和会话")
@@ -789,6 +791,32 @@ export class Workbench implements AgentAdapter {
             )
           }
         })
+        break
+      }
+      case "renameMember": {
+        if (!member) throw Error("成员不存在")
+        const label = field(p.name, 48)
+        if (members.some((m) => m.id !== member.id && m.name === label)) throw Error("名称已使用")
+        if (flow) {
+          if (run || busy()) throw Error("请先结束当前流程或任务再重命名")
+          const binding = this.store.get<{ sid: string }>(
+            "SELECT sid FROM seats WHERE room=? AND member=?",
+            id,
+            member.id,
+          )
+          const spec = structuredClone(flow.spec)
+          const seat = spec.sessions.find((s) => s.id === binding?.sid)
+          if (!seat) throw Error("未找到该成员对应的会话")
+          if (spec.sessions.some((s) => s.id !== seat.id && s.name === label)) throw Error("会话名已使用")
+          seat.name = label
+          this.store.transaction(() => {
+            this.store.run("UPDATE members SET name=? WHERE id=?", label, member.id)
+            this.store.run("UPDATE designs SET revision=revision+1,spec=? WHERE room=?", JSON.stringify(spec), id)
+          })
+        } else {
+          if (busy(member.id)) throw Error("请等待该成员空闲")
+          this.store.run("UPDATE members SET name=? WHERE id=?", label, member.id)
+        }
         break
       }
       case "configure": {

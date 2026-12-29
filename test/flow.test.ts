@@ -273,6 +273,17 @@ test("空闲时主策可通过对话一次新增多个岗位，并可更改项�
   const f = await setup(t, team(1), async ({ input, context }) => {
     if (context.环节) return "已交付"
     if (input.prompt.includes("更换工作目录")) return '已切换项目目录\nWORKSPACE {"directory":' + JSON.stringify(next) + "}"
+    if (input.prompt.includes("优化工作流程"))
+      return (
+        "已优化\nWORKFLOW " +
+        JSON.stringify({
+          steps: [
+            { name: "新规划", kind: "plan", roles: ["策划"], instruction: "拆解目标" },
+            { name: "新执行", kind: "work", roles: ["研发", "Worker 1"], instruction: "完成实现", input: "previous" },
+            { name: "新验收", kind: "gate", roles: [], instruction: "人工确认" },
+          ],
+        })
+      )
     return '已安排好\nSTAFF {"name":"Worker","duty":"独立开发与自测","reason":"用户要求 4 个执行者","count":4}'
   })
   const owner = f.flow().seats.find((x) => x.sid === "owner")!.member
@@ -296,6 +307,25 @@ test("空闲时主策可通过对话一次新增多个岗位，并可更改项�
   const snap = (await f.act("state")) as any
   assert.equal(snap.detail.directory, next)
   assert.ok(snap.detail.members.every((m: any) => m.agent.directory === next))
+  await f.act("send", { target: owner, text: "请优化工作流程" })
+  await f.idle()
+  const updated = f.flow().spec
+  assert.deepEqual(
+    updated.steps.map((s) => [s.name, s.kind]),
+    [
+      ["新规划", "plan"],
+      ["新执行", "work"],
+      ["新验收", "gate"],
+    ],
+  )
+  const workerRole = updated.roles.find((r) => r.name === "Worker 1")!
+  assert.ok(updated.steps[1].roles.includes(workerRole.id))
+  const final = (await f.act("state")) as any
+  assert.ok(final.detail.messages.some((m: any) => m.text.includes("已更新工作流程")))
+  await f.act("renameMember", { member: owner, name: "总策划" })
+  assert.ok(f.flow().spec.sessions.some((s) => s.id === "owner" && s.name === "总策划"))
+  const renamed = (await f.act("state")) as any
+  assert.ok(renamed.detail.members.some((m: any) => m.id === owner && m.name === "总策划"))
 })
 
 test("中层汇总仅使用本组的工作结果，其他组的内容不进入摘要会话", async (t) => {

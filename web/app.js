@@ -80,6 +80,7 @@ const state = {
   pending: "待决定",
 }
 const drafts = new Map()
+const attached = []
 window.addEventListener("beforeunload", (e) => {
   const unsent =
     $("#input").value.trim() ||
@@ -153,6 +154,8 @@ function render(next) {
   const changed = room !== next.detail.room.id
   if (changed) {
     if (d) drafts.set(room, [$("#input").value, $("#target").value])
+    attached.splice(0, attached.length)
+    renderFiles()
     tab = "成员"
     unread = false
     stick = true
@@ -245,6 +248,7 @@ function render(next) {
   put(
     "#activity",
     (unread ? btn("latest", "↓ 回到最新消息", "", "tag") : "") +
+      (d.messages.length > 8 ? btn("jumpList", icon("menu", 14) + " 消息目录", "", "tag") : "") +
       (d.flow?.proposals.length
         ? btn("proposals", icon("spark", 15) + " 岗位建议 " + d.flow.proposals.length, "", "tag")
         : "") +
@@ -277,7 +281,7 @@ function hint() {
     : t === "all"
       ? "将同时唤醒 " + active().length + " 位成员，回复在房间内可见"
       : "仅唤醒所选成员，回复在房间内可见"
-  $("#send").disabled = !$("#input").value.trim() || (!passive && !active().length)
+  $("#send").disabled = !($("#input").value.trim() || attached.length) || (!passive && !active().length)
 }
 function welcome() {
   if (!d.room.archivedAt && (d.flow || (d.room.name === "协作大厅" && !d.run))) return flowWelcome()
@@ -301,7 +305,7 @@ function messages() {
       const receipts = d.deliveries.filter((x) => x.messageId === m.id)
       return (
         date +
-        `<article class="${sys ? "system" : ""}">${sys ? '<b class="avatar sys">' + icon("spark") + "</b>" : av(human ? "me" : who?.agent.runtime || "old")}<div><div class="by"><strong>${human ? "我" : sys ? "Rooms" : name(m.senderMemberId)}</strong><time>${time(m.createdAt)}</time>${btn("copy", icon("copy", 15), m.id, "small", "复制内容")}${!d.room.archivedAt && !sys ? btn("quote", "引用", m.id, "small") : ""}${human && !d.room.archivedAt && d.messages.filter((x) => x.parentMessageId === m.id && x.senderKind === "member").length >= 2 ? btn("combine", "汇总回复", m.id, "small") : ""}${who && !who.leftAt && !d.room.archivedAt && !(d.flow && d.run) ? btn("reply", "@ 回复", who.id, "small") : ""}</div>
+        `<article id="msg-${esc(m.id)}" class="${sys ? "system" : ""}">${sys ? '<b class="avatar sys">' + icon("spark") + "</b>" : av(human ? "me" : who?.agent.runtime || "old")}<div><div class="by"><strong>${human ? "我" : sys ? "Rooms" : name(m.senderMemberId)}</strong><time>${time(m.createdAt)}</time>${btn("copy", icon("copy", 15), m.id, "small", "复制内容")}${!d.room.archivedAt && !sys ? btn("quote", "引用", m.id, "small") : ""}${human && !d.room.archivedAt && d.messages.filter((x) => x.parentMessageId === m.id && x.senderKind === "member").length >= 2 ? btn("combine", "汇总回复", m.id, "small") : ""}${who && !who.leftAt && !d.room.archivedAt && !(d.flow && d.run) ? btn("reply", "@ 回复", who.id, "small") : ""}</div>
  ${m.targets.length ? `<div class="mentions">${m.targets.map((id) => "@" + name(id)).join("　")}</div>` : ""}
  <div class="text">${esc(m.text)}</div>${receipts.length ? `<div class="receipts">${receipts.map((x) => `<span class="${x.state}">${name(x.memberId)} · ${state[x.state]}</span>`).join("")}</div>` : ""}</div></article>`
       )
@@ -485,15 +489,164 @@ async function send() {
   const box = $("#input"),
     text = box.value,
     t = $("#target").value
-  if (!text.trim() || busy || $("#send").disabled) return
-  if (await act("send", { target: t, text })) {
+  const files = attached.slice()
+  if ((!text.trim() && !files.length) || busy || $("#send").disabled) return
+  const full = [
+    text.trimEnd(),
+    ...files.map((f) => `[附件] ${f.name}：${f.path}（${f.size} 字节）`),
+  ]
+    .filter(Boolean)
+    .join("\n\n")
+  if (await act("send", { target: t, text: full })) {
     if (box.value === text) box.value = ""
+    if (files.length) {
+      attached.splice(0, attached.length)
+      renderFiles()
+    }
     box.style.height = ""
     hint()
     bottom()
     box.focus()
   }
 }
+function renderFiles() {
+  const box = $("#files")
+  box.hidden = !attached.length
+  box.innerHTML = attached
+    .map(
+      (f, i) =>
+        `<span class="file-chip" title="${esc(f.path)}">${icon("file", 14)}<b>${esc(f.name)}</b><small>${Math.max(1, Math.round(f.size / 1024))} KB</small><button type="button" data-rm="${i}" aria-label="移除附件">${icon("close", 12)}</button></span>`,
+    )
+    .join("")
+}
+async function uploadDropped(files) {
+  for (const file of files) {
+    if (file.size > 20 * 1024 * 1024) {
+      toast(file.name + " 超过 20 MiB")
+      continue
+    }
+    try {
+      const res = await fetch("/upload", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "X-Rooms": key,
+          "x-room": room,
+          "x-name": encodeURIComponent(file.name),
+        },
+        body: file,
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw Error(data.error || "上传失败")
+      attached.push({ name: data.name || file.name, path: data.path, size: data.size ?? file.size })
+    } catch (err) {
+      toast(file.name + "：" + err.message)
+    }
+  }
+  renderFiles()
+  hint()
+}
+{
+  const composer = $("#composer")
+  let depth = 0
+  const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files")
+  composer.addEventListener("dragenter", (e) => {
+    if (!hasFiles(e)) return
+    e.preventDefault()
+    depth++
+    composer.classList.add("dragging")
+  })
+  composer.addEventListener("dragover", (e) => {
+    if (!hasFiles(e)) return
+    e.preventDefault()
+    e.dataTransfer.dropEffect = "copy"
+  })
+  composer.addEventListener("dragleave", () => {
+    if (--depth <= 0) {
+      depth = 0
+      composer.classList.remove("dragging")
+    }
+  })
+  composer.addEventListener("drop", (e) => {
+    const files = [...(e.dataTransfer?.files || [])]
+    if (!files.length) return
+    e.preventDefault()
+    depth = 0
+    composer.classList.remove("dragging")
+    uploadDropped(files)
+  })
+  $("#files").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-rm]")
+    if (!b) return
+    attached.splice(Number(b.dataset.rm), 1)
+    renderFiles()
+    hint()
+  })
+  window.addEventListener("dragover", (e) => {
+    if (hasFiles(e)) e.preventDefault()
+  })
+  window.addEventListener("drop", (e) => {
+    if (hasFiles(e)) e.preventDefault()
+  })
+}
+let ctxMenu = null
+function closeCtxMenu() {
+  ctxMenu?.remove()
+  ctxMenu = null
+}
+function showCtxMenu(x, y, items) {
+  closeCtxMenu()
+  const el = document.createElement("div")
+  el.className = "ctx-menu"
+  el.innerHTML = items
+    .map(
+      (it, i) =>
+        `<button type="button" data-ctx="${i}" class="${it.danger ? "danger" : ""}">${it.icon ? icon(it.icon, 14) : ""}<span>${esc(it.label)}</span></button>`,
+    )
+    .join("")
+  el.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-ctx]")
+    if (!b) return
+    e.preventDefault()
+    e.stopPropagation()
+    const it = items[Number(b.dataset.ctx)]
+    closeCtxMenu()
+    it?.run?.()
+  })
+  document.body.append(el)
+  el.style.left = Math.max(6, Math.min(x, innerWidth - el.offsetWidth - 6)) + "px"
+  el.style.top = Math.max(6, Math.min(y, innerHeight - el.offsetHeight - 6)) + "px"
+  ctxMenu = el
+}
+document.addEventListener(
+  "pointerdown",
+  (e) => {
+    if (ctxMenu && !ctxMenu.contains(e.target)) closeCtxMenu()
+  },
+  true,
+)
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closeCtxMenu()
+})
+window.addEventListener("blur", closeCtxMenu)
+document.addEventListener("contextmenu", (e) => {
+  const el = e.target.closest(".member")
+  if (!el || !el.dataset.id || !d) return
+  const id = el.dataset.id,
+    m = member(id)
+  if (!m || m.leftAt) return
+  e.preventDefault()
+  const items = []
+  if (!d.room.archivedAt) items.push({ label: "重命名", icon: "pen", run: () => click("renameMember", id) })
+  if (!d.flow) items.push({ label: "修改岗位与模型", icon: "sliders", run: () => click("configure", id) })
+  else if (!d.room.archivedAt)
+    items.push({ label: "在团队设计中修改", icon: "sliders", run: () => runFlowAction("editStudio") })
+  if (!(d.flow && d.run) && !d.room.archivedAt)
+    items.push({ label: "@ 发消息", icon: "arrow", run: () => target(id) })
+  if (!d.flow && !d.room.archivedAt)
+    items.push({ label: "移出房间", icon: "trash", danger: true, run: () => click("remove", id) })
+  if (items.length) showCtxMenu(e.clientX, e.clientY, items)
+})
 function info(m) {
   if (d.flow) return flowMember(m)
   const r = m.agent.runtime,
@@ -610,6 +763,40 @@ async function click(op, id) {
       return newSession()
     case "duplicate":
       return newSession(member(id))
+    case "renameMember": {
+      const m = member(id)
+      if (!m) break
+      modal(
+        "重命名 · " + esc(m.name),
+        form(
+          "renameMember",
+          `<input type="hidden" name="member" value="${esc(id)}">` +
+            input("名称", "name", m.name) +
+            "<p>只修改显示名称，不改动会话历史。</p>",
+          "保存名称",
+        ),
+      )
+      break
+    }
+    case "jumpList":
+      return modal(
+        "消息目录",
+        d.messages
+          .map((m) => {
+            const who = m.senderKind === "human" ? "我" : m.senderKind === "system" ? "Rooms" : name(m.senderMemberId)
+            return btn(
+              "jumpMsg",
+              `<small>${time(m.createdAt)} · ${who}</small><p>${esc(m.text.replace(/\s+/g, " ").slice(0, 90))}</p>`,
+              m.id,
+              "card",
+            )
+          })
+          .join("") || empty("暂无消息", ""),
+      )
+    case "jumpMsg":
+      $("#modal").close()
+      document.getElementById("msg-" + id)?.scrollIntoView({ block: "center", behavior: "smooth" })
+      return
     case "configure": {
       const m = member(id)
       modal(

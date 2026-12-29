@@ -1,7 +1,7 @@
 import { createServer } from "node:http"
 import { randomBytes } from "node:crypto"
-import { readFileSync } from "node:fs"
-import { join } from "node:path"
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { basename, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { spawn } from "node:child_process"
 import { Workbench } from "./workbench.ts"
@@ -63,6 +63,33 @@ const server = createServer(async (req, res) => {
       const bytes = readFileSync(join(root, "web", file))
       res.writeHead(200, { "Content-Type": types[file.split(".")[1]] + "; charset=utf-8" })
       return res.end(bytes)
+    }
+    if (req.method === "POST" && req.url === "/upload") {
+      const authed = desktop
+        ? req.headers.cookie?.split(/;\s*/).includes("roomsDesktop=" + key)
+        : req.headers["x-rooms"] === key
+      if (!authed || req.headers.origin !== origin || req.headers["content-type"] !== "application/octet-stream")
+        return end(403, { error: "请使用启动器打开工作台" })
+      const roomId = String(req.headers["x-room"] || "")
+      if (!/^room_[a-z0-9]+$/i.test(roomId) || !app.service.listRooms().some((room) => room.id === roomId))
+        return end(404, { error: "房间不存在" })
+      let name = "file"
+      try {
+        name = basename(decodeURIComponent(String(req.headers["x-name"] || "file")))
+      } catch {}
+      const safe = name.replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").slice(-100) || "file"
+      const chunks: Buffer[] = []
+      let size = 0
+      for await (const chunk of req) {
+        size += chunk.length
+        if (size > 20 * 1024 * 1024) return end(413, { error: "单个文件不能超过 20 MiB" })
+        chunks.push(chunk)
+      }
+      const dir = join(app.data, "uploads", roomId)
+      mkdirSync(dir, { recursive: true })
+      const path = join(dir, Date.now() + "-" + randomBytes(3).toString("hex") + "-" + safe)
+      writeFileSync(path, Buffer.concat(chunks))
+      return end(200, { name, path, size })
     }
     if (
       req.url !== "/api" ||
