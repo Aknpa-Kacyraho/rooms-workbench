@@ -1166,3 +1166,83 @@ footer button {
   font-size: 12px;
   padding: 6px 9px;
 }
+
+@keyframes roomFade {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes menuPop {
+  from { opacity: 0; transform: translateY(-4px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes toastPop {
+  from { opacity: 0; transform: translate(-50%, 10px) scale(0.96); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+@keyframes pulseDot {
+  0%, 100% { box-shadow: 0 0 0 0 #72d3aa66; }
+  50% { box-shadow: 0 0 0 4px #72d3aa00; }
+}
+dialog[open] {
+  animation: roomFade 0.18s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+dialog[open]::backdrop {
+  animation: fadeIn 0.18s ease both;
+}
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+#toast:not([hidden]) {
+  animation: toastPop 0.2s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.ctx-menu,
+.org-menu {
+  animation: menuPop 0.14s ease-out both;
+  transform-origin: top left;
+}
+.room-item {
+  transition: background 0.18s ease, color 0.18s ease, transform 0.18s ease;
+}
+.room-item:hover {
+  transform: translateX(2px);
+}
+article {
+  animation: roomFade 0.18s ease both;
+}
+.welcome {
+  animation: roomFade 0.24s ease both;
+}
+.member,
+.card,
+.line,
+button.primary,
+button.muted,
+button.danger {
+  transition: background 0.16s ease, color 0.16s ease, transform 0.14s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+}
+.member:hover,
+.card:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px #163a3014;
+}
+button:not(:disabled):active {
+  transform: translateY(1px);
+}
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  transition: box-shadow 0.15s ease, border-color 0.15s ease;
+  box-shadow: 0 0 0 3px #1987631f;
+}
+.dot {
+  animation: pulseDot 1.8s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}

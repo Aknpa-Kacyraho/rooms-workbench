@@ -98,7 +98,7 @@ async function fixture(t: TestContext, git = false, chained = false, missing = f
     await app.close()
     app = await open()
   }
-  return { project, act, calls, detail, save, gate, start, cx, oc, reopen, drain }
+  return { project, act, calls, detail, save, gate, start, cx, oc, reopen, drain, app: () => app }
 }
 
 test("隔离执行、合并验证、重启后确认应用、恢复原目录并保留未应用的工作树", async (t) => {
@@ -211,6 +211,15 @@ test("文件未落盘时不记完成，恢复只补缺失会话并携带反馈",
   assert.match(f.calls[2].prompt, /未找到申报文件 opencode.txt/)
   assert.equal(f.detail().run?.state, "waiting_decision")
   assert.equal(f.detail().controls.usage?.output, 9)
+})
+
+test("房间可直接归档删除并至少保留一个房间", async (t) => {
+  const f = await fixture(t)
+  const id = f.detail().room.id
+  const result = (await f.act("deleteRoom")) as any
+  assert.ok(!result.rooms.some((r: any) => r.id === id))
+  assert.equal(result.rooms.length, 1)
+  await assert.rejects(f.app().action({ op: "deleteRoom", room: result.rooms[0].id }), /至少保留一个房间/)
 })
 
 test("验收可运行文件扫描列出网页与可执行文件并跳过依赖目录", async (t) => {

@@ -184,7 +184,7 @@ function render(next) {
             `<span>${esc(r.name)}</span>` +
             (r.pending ? `<em>${r.pending}</em>` : r.active ? '<i class="dot"></i>' : ""),
           r.id,
-          r.id === room ? "selected" : "",
+          "room-item" + (r.id === room ? " selected" : ""),
         ),
       )
       .join(""),
@@ -613,7 +613,7 @@ function showCtxMenu(x, y, items) {
     closeCtxMenu()
     it?.run?.()
   })
-  document.body.append(el)
+  ;($("#modal").open ? $("#modal") : document.body).append(el)
   el.style.left = Math.max(6, Math.min(x, innerWidth - el.offsetWidth - 6)) + "px"
   el.style.top = Math.max(6, Math.min(y, innerHeight - el.offsetHeight - 6)) + "px"
   ctxMenu = el
@@ -629,6 +629,63 @@ window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") closeCtxMenu()
 })
 window.addEventListener("blur", closeCtxMenu)
+async function manageRoom(op, id) {
+  const previous = room
+  const res = await api(op, { room: id })
+  if (op === "deleteRoom" && id === previous) {
+    $("#modal").close()
+    render(res)
+    return
+  }
+  if (op === "archive" && id === previous) {
+    $("#modal").close()
+    render(res)
+    return
+  }
+  const next = await api("state", { room: previous })
+  $("#modal").close()
+  render(next)
+}
+function showRoomMenu(x, y, r) {
+  const items = []
+  if (r.id !== room) items.push({ label: "打开房间", icon: "arrow", run: () => click("switch", r.id) })
+  if (!r.archivedAt) {
+    items.push({
+      label: "归档房间",
+      icon: "box",
+      run: () =>
+        modal(
+          "归档房间 · " + esc(r.name),
+          `<p>将停止房间内的工作，取消活动任务及决策，保留历史记录。</p><footer>${btn("dismiss", "取消", "", "muted")}${btn("confirmRoomArchive", "确认归档", r.id, "danger")}</footer>`,
+        ),
+    })
+  } else {
+    items.push({ label: "恢复房间", icon: "up", run: () => click("confirmRoomRestore", r.id) })
+  }
+  items.push({
+    label: "永久删除房间",
+    icon: "trash",
+    danger: true,
+    run: () =>
+      modal(
+        "删除房间 · " + esc(r.name),
+        `<p>${r.archivedAt ? "将永久删除该房间及全部消息、任务、成员和流程记录，不可恢复。" : "将先归档，再永久删除该房间及全部消息、任务、成员和流程记录，不可恢复。"}</p><footer>${btn("dismiss", "取消", "", "muted")}${btn("confirmRoomDelete", "确认删除", r.id, "danger")}</footer>`,
+      ),
+  })
+  if (items.length) showCtxMenu(x, y, items)
+}
+document.addEventListener("contextmenu", (e) => {
+  const roomEl = e.target.closest(".room-item")
+  if (roomEl && roomEl.dataset.id && data) {
+    const info = data.rooms.find((r) => r.id === roomEl.dataset.id)
+    if (info) {
+      e.preventDefault()
+      e.stopPropagation()
+      showRoomMenu(e.clientX, e.clientY, info)
+      return
+    }
+  }
+})
 document.addEventListener("contextmenu", (e) => {
   const el = e.target.closest(".member")
   if (!el || !el.dataset.id || !d) return
@@ -670,7 +727,7 @@ function detailList(archive) {
           archive ? "switch" : "openDecision",
           icon(archive ? "box" : "inbox") + esc(r.name) + (archive ? "" : ` · ${r.pending} 项`),
           r.id,
-          "line",
+          "line" + (archive ? " room-item" : ""),
         ),
       )
       .join("") || empty(archive ? "还没有归档房间" : "全部处理完毕", ""),
@@ -975,6 +1032,12 @@ async function click(op, id) {
       )
       break
     }
+    case "confirmRoomArchive":
+      return manageRoom("archive", id)
+    case "confirmRoomRestore":
+      return manageRoom("restore", id)
+    case "confirmRoomDelete":
+      return manageRoom("deleteRoom", id)
     case "restore":
     case "pause":
     case "resume":

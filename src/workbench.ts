@@ -750,7 +750,7 @@ export class Workbench implements AgentAdapter {
       )
     const id = field(p.room)
     const room = s.getRoom(id)
-    if (room.archivedAt && !["restore", "artifact"].includes(p.op)) throw Error("房间已归档")
+    if (room.archivedAt && !["restore", "artifact", "deleteRoom"].includes(p.op)) throw Error("房间已归档")
     const run = s.getActiveRun(id)
     const members = s.listMembers(id)
     const member = members.find((m) => m.id === p.member)
@@ -758,6 +758,27 @@ export class Workbench implements AgentAdapter {
       [...this.jobs.values()].some((j) => j.e.roomId === id && (!mid || j.e.member.id === mid))
     const lean = s.lean(id)
     const flow = design(this.store, id)
+    if (p.op === "deleteRoom") {
+      if (s.listRooms().length + s.listArchivedRooms().length <= 1) throw Error("至少保留一个房间")
+      this.stop(id)
+      if (!room.archivedAt) await s.archiveRoom(id)
+      this.store.transaction(() => {
+        const members = "SELECT id FROM members WHERE room_id=?"
+        const runs = "SELECT id FROM runs WHERE room_id=?"
+        for (const table of ["flow_results", "flow_revisions", "flow_corrections"]) {
+          this.store.run(`DELETE FROM ${table} WHERE member IN (${members}) OR run IN (${runs})`, id, id)
+        }
+        this.store.run(`DELETE FROM flow_runs WHERE run IN (${runs})`, id)
+        for (const table of ["seats", "designs", "staffing", "control_runs", "control_settings"])
+          this.store.run(`DELETE FROM ${table} WHERE room=?`, id)
+        for (const table of ["control_calls", "control_sessions"])
+          this.store.run(`DELETE FROM ${table} WHERE member IN (${members}) OR run IN (${runs})`, id, id)
+        this.store.run(`DELETE FROM control_history WHERE run IN (${runs})`, id)
+        this.store.run(`DELETE FROM control_seats WHERE member IN (${members})`, id)
+      })
+      await s.deleteRoom(id)
+      return this.snapshot()
+    }
     if (p.op === "listDeliverables") return { items: this.deliverables(id) }
     if (p.op === "launchDeliverable") {
       const item = this.deliverables(id).find((x) => x.path === p.path)
