@@ -145,8 +145,15 @@ export class Controls {
       )
   }
   usage(run: string, rules: Settings) {
-    const rows = this.db.all<{ member: string; calls: number; missing: number; input: number; output: number }>(
-      "SELECT c.member,count(*) calls,sum(CASE WHEN d.state NOT IN ('queued','admitted','unknown') AND (t.input IS NULL OR t.output IS NULL) THEN 1 ELSE 0 END) missing, coalesce(sum(t.input),0) input,coalesce(sum(t.output),0) output FROM control_calls c JOIN deliveries d ON d.id=c.delivery LEFT JOIN turn_stats t ON t.delivery=c.delivery WHERE c.run=? GROUP BY c.member",
+    const rows = this.db.all<{
+      member: string
+      calls: number
+      missing: number
+      input: number
+      output: number
+      cached: number
+    }>(
+      "SELECT c.member,count(*) calls,sum(CASE WHEN d.state NOT IN ('queued','admitted','unknown') AND (t.input IS NULL OR t.output IS NULL) THEN 1 ELSE 0 END) missing, coalesce(sum(t.input),0) input,coalesce(sum(t.output),0) output, coalesce(sum(t.cached),0) cached FROM control_calls c JOIN deliveries d ON d.id=c.delivery LEFT JOIN turn_stats t ON t.delivery=c.delivery WHERE c.run=? GROUP BY c.member",
       run,
     )
     let calls = 0,
@@ -162,7 +169,16 @@ export class Controls {
       if (!price?.input || !price?.output) unpriced = true
       cost += (row.input * (price?.input || 0) + row.output * (price?.output || 0)) / 1e6
     }
-    return { calls, tokens, cost, missing, unpriced, rows }
+    return {
+      calls,
+      tokens,
+      cached: rows.reduce((n, r) => n + r.cached, 0),
+      output: rows.reduce((n, r) => n + r.output, 0),
+      cost,
+      missing,
+      unpriced,
+      rows,
+    }
   }
   reserve(id: string, run: string, member: string, delivery: string, idx: number) {
     const rules = limits(this.db, id)

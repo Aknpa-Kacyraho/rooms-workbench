@@ -9,7 +9,7 @@ import type { Blueprint } from "../src/blueprint.ts"
 import { Workbench } from "../src/workbench.ts"
 import { tmpdir } from "./temp.ts"
 
-async function fixture(t: TestContext, git = false, chained = false) {
+async function fixture(t: TestContext, git = false, chained = false, missing = false) {
   const root = mkdtempSync(join(tmpdir(), "controls-"))
   const project = join(root, "project")
   const calls: CliInput[] = []
@@ -19,10 +19,11 @@ async function fixture(t: TestContext, git = false, chained = false) {
       if (chained && input.runtime === "opencode")
         assert.equal(readFileSync(join(input.cwd, "codex.txt"), "utf8"), "codex")
       const file = input.runtime + ".txt"
-      if (git) writeFileSync(join(input.cwd, file), input.runtime)
+      if (git && !(missing && input.runtime === "opencode" && !input.session))
+        writeFileSync(join(input.cwd, file), input.runtime)
       return {
         session: input.session || "sim-" + calls.length,
-        text: "自报测试成功",
+        text: "自报测试成功" + (missing ? "\nFILES " + JSON.stringify([file]) : ""),
         usage: { input: 7, output: 3, cached: 0 },
       }
     })
@@ -196,4 +197,18 @@ test("真实工作树按 DAG 传递文件，验收前原目录不变", async (t)
   await f.act("confirmFlow", { ...gate, apply: true })
   await f.act("cleanTrees", gate)
   assert.equal(readFileSync(join(f.project, "opencode.txt"), "utf8"), "opencode")
+})
+
+test("文件未落盘时不记完成，恢复只补缺失会话并携带反馈", async (t) => {
+  const f = await fixture(t, true, false, true)
+  await f.start()
+  assert.equal(f.detail().run?.state, "paused")
+  assert.equal(f.detail().flow!.results.length, 1)
+  await f.act("resume")
+  await f.drain()
+  assert.equal(f.calls.length, 3)
+  assert.equal(f.calls[2].runtime, "opencode")
+  assert.match(f.calls[2].prompt, /未找到申报文件 opencode.txt/)
+  assert.equal(f.detail().run?.state, "waiting_decision")
+  assert.equal(f.detail().controls.usage?.output, 9)
 })

@@ -126,3 +126,14 @@ test("子目录相对路径使用原有修改作为基线，后申报同一文�
   assert.match(second.summary, /重复申报/)
   assert.equal(second.text, "")
 })
+
+test("识别虚报文件，不将正常删除判成缺失", async (t) => {
+  const { cwd, write, git } = repository(t)
+  write("old.js", "old")
+  git("add", "old.js")
+  const base = await captureBaseline(cwd)
+  unlinkSync(join(cwd, "old.js"))
+  const diff = await collectDiff(base, ["old.js", "missing.js"])
+  assert.deepEqual(diff.missing, ["missing.js"])
+  assert.deepEqual(diff.files, ["old.js"])
+})

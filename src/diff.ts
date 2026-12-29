@@ -215,7 +215,7 @@ function key(cwd: string, file: string) {
 export async function collectDiff(
   base: Baseline | null,
   files: string[],
-): Promise<{ text: string; summary: string; files: string[] }> {
+): Promise<{ text: string; summary: string; files: string[]; missing?: string[] }> {
   const empty = (summary: string) => ({ text: "", summary, files: [] })
   if (!base || !active.has(base)) return empty("无可用 Git 基线，未生成差异")
   try {
@@ -237,6 +237,7 @@ export async function collectDiff(
       }
     }
     const visible = new Map((await listing(base.cwd)).map((row) => [row.path, row.valid]))
+    const missing: string[] = []
     const candidates = new Map<string, string>()
     let size = 0
     for (const path of safe) {
@@ -244,6 +245,7 @@ export async function collectDiff(
       try {
         if (entry === null || visible.get(path) === false || size >= outputLimit) throw Error()
         const after = await read(base.cwd, path)
+        if (!after && !entry && !visible.has(path)) missing.push(path)
         if (after && (!visible.get(path) || (!entry && after.born < base.started))) throw Error()
         const before =
           entry &&
@@ -267,7 +269,12 @@ export async function collectDiff(
     ]
       .filter(Boolean)
       .join("。")
-    return { files: [...candidates.keys()], text: [...candidates.values()].join("\n"), summary }
+    return {
+      ...(missing.length ? { missing } : {}),
+      files: [...candidates.keys()],
+      text: [...candidates.values()].join("\n"),
+      summary,
+    }
   } catch {
     return empty("无法安全读取仓库，未生成差异")
   } finally {

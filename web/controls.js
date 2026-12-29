@@ -123,7 +123,7 @@ function showControls() {
   modal(
     "运行设置",
     `<form id="rc-form">${recommendations()}
- ${u ? `<div class="rc-box">${d.run ? "本轮" : "上轮"} · ${u.calls} 次调用　${u.tokens.toLocaleString()} 已知 Token　${u.unpriced || u.missing ? "费用未完整统计" : "估算费用 " + u.cost.toFixed(4)}${u.missing ? " · " + u.missing + " 次用量未知" : ""}</div>` : ""}
+ ${u ? `<div class="rc-box">${d.run ? "本轮" : "上轮"} · ${u.calls} 次调用　${u.tokens.toLocaleString()} 已知 Token（缓存输入 ${u.cached.toLocaleString()}，未命中输入 ${(u.tokens - u.cached - u.output).toLocaleString()}，输出 ${u.output.toLocaleString()}）<br>${u.unpriced || u.missing ? "费用未完整统计" : "估算费用 " + u.cost.toFixed(4)}${u.missing ? " · " + u.missing + " 次用量未知" : ""}</div>` : ""}
  ${d.run?.state === "paused" ? "<p>流程已暂停。检查工作目录和预算后点击恢复，只会调度尚未完成的交付。</p>" : ""}
  ${
    iso
