@@ -1,4 +1,4 @@
-﻿Rooms 0.10.2 · Windows x64
+﻿Rooms 0.10.3 · Windows x64
 
 完整解压到可写的本地文件夹，双击 Rooms.exe。请保留 runtime、src、web 文件夹。
 本机需安装 Microsoft Edge。工作台内置 Node.js，无需另装。

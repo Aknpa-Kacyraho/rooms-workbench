@@ -1085,9 +1085,18 @@ async function runFlowAction(op, id) {
       .slice(0, f.idx)
       .map((x, i) => (x.kind === "gate" ? "" : pick(i, x.name)))
       .join("")
+    const deliverables = (await api("listDeliverables").catch(() => ({ items: [] }))).items || []
+    const runnable = deliverables.length
+      ? `<div class="st-deliver"><strong>可直接验收的运行文件</strong>${deliverables
+          .map(
+            (x, i) =>
+              `<div class="st-run"><div><b>${esc(x.path)}</b><small>${esc(x.kind.toUpperCase())} · ${Math.max(1, Math.round(x.size / 1024))} KB</small></div><button type="button" class="st-line" data-run="${i}">运行 / 打开</button><button type="button" class="plain" data-copyrun="${i}">复制路径</button></div>`,
+          )
+          .join("")}</div>`
+      : ""
     modal(
       esc(step?.name || "交付验收"),
-      `<div id="st-gate" data-run="${d.run.id}" data-v="${f.version}">${qualityBanner()}<p>${esc(step?.instruction || d.run.objective)}</p>
+      `<div id="st-gate" data-run="${d.run.id}" data-v="${f.version}">${qualityBanner()}${runnable}<p>${esc(step?.instruction || d.run.objective)}</p>
  ${f.spec.steps
    .slice(0, f.idx)
    .map((t, i) =>
@@ -1103,6 +1112,26 @@ async function runFlowAction(op, id) {
  ${choices ? `<label>退回步骤<select id="st-back"><option value="">选择步骤</option>${choices}</select></label><div id="st-rework"></div>` : ""}
  <footer>${choices ? btn("flowBack", "退回", "", "muted") : ""}${btn("flowConfirm", f.idx >= f.spec.steps.length - 1 ? "确认验收" : "确认并继续", "", "primary")}</footer></div>`,
     )
+    for (const button of document.querySelectorAll("#st-gate [data-run]"))
+      button.onclick = async () => {
+        const item = deliverables[Number(button.dataset.run)]
+        try {
+          await api("launchDeliverable", { path: item.path })
+          toast("已启动：" + item.path)
+        } catch (err) {
+          toast(err.message)
+        }
+      }
+    for (const button of document.querySelectorAll("#st-gate [data-copyrun]"))
+      button.onclick = async () => {
+        const item = deliverables[Number(button.dataset.copyrun)]
+        try {
+          await navigator.clipboard.writeText(item.full)
+          toast("已复制路径：" + item.full)
+        } catch {
+          toast(item.full)
+        }
+      }
     const back = $("#st-back")
     if (!back) return
     const container = $("#st-rework")

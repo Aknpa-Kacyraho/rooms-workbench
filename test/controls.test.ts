@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdtempSync, existsSync, writeFileSync, readFileSync, realpathSync } from "node:fs"
+import { mkdtempSync, mkdirSync, existsSync, writeFileSync, readFileSync, realpathSync } from "node:fs"
 import { rm } from "node:fs/promises"
 import { join } from "node:path"
 import { test, type TestContext } from "node:test"
@@ -211,6 +211,21 @@ test("文件未落盘时不记完成，恢复只补缺失会话并携带反馈",
   assert.match(f.calls[2].prompt, /未找到申报文件 opencode.txt/)
   assert.equal(f.detail().run?.state, "waiting_decision")
   assert.equal(f.detail().controls.usage?.output, 9)
+})
+
+test("验收可运行文件扫描列出网页与可执行文件并跳过依赖目录", async (t) => {
+  const f = await fixture(t)
+  mkdirSync(join(f.project, "dist"), { recursive: true })
+  writeFileSync(join(f.project, "dist", "index.html"), "<html></html>")
+  writeFileSync(join(f.project, "run.bat"), "@echo off\r\n")
+  mkdirSync(join(f.project, "node_modules", "pkg"), { recursive: true })
+  writeFileSync(join(f.project, "node_modules", "pkg", "index.html"), "<html></html>")
+  const result = (await f.act("listDeliverables")) as any
+  const paths = result.items.map((x: any) => x.path)
+  assert.ok(paths.includes("dist/index.html"))
+  assert.ok(paths.includes("run.bat"))
+  assert.ok(!paths.some((x: string) => x.includes("node_modules")))
+  assert.ok(result.items.every((x: any) => x.full.startsWith(f.project) && x.size > 0))
 })
 
 test("单轮超时默认 120 分钟并可在运行设置调整", async (t) => {

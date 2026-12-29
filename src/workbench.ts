@@ -16,8 +16,9 @@ import {
   confirmFlow,
 } from "./flow.ts"
 import { randomUUID } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs"
-import { isAbsolute, join } from "node:path"
+import { spawn } from "node:child_process"
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs"
+import { basename, isAbsolute, join } from "node:path"
 import type { AgentAdapter, DeliveryEnvelope, DeliveryReceipt } from "./adapter.ts"
 import {
   availableMcp,
@@ -623,6 +624,51 @@ export class Workbench implements AgentAdapter {
     }
     return this.snapshot(key)
   }
+  private deliverables(id: string) {
+    const root = this.project(id)
+    const skip = new Set([".git", "node_modules", ".tmp", "__pycache__", ".venv", "assets"])
+    const exts = new Set([".exe", ".html", ".htm", ".bat", ".cmd"])
+    const found: { path: string; full: string; kind: string; size: number; mtime: number; depth: number }[] = []
+    const walk = (dir: string, rel: string, depth: number) => {
+      if (found.length >= 200 || depth > 6) return
+      let entries
+      try {
+        entries = readdirSync(dir, { withFileTypes: true })
+      } catch {
+        return
+      }
+      for (const entry of entries) {
+        if (entry.name.startsWith(".") || skip.has(entry.name)) continue
+        const relPath = rel ? rel + "/" + entry.name : entry.name
+        if (entry.isDirectory()) {
+          walk(join(dir, entry.name), relPath, depth + 1)
+          continue
+        }
+        if (!entry.isFile()) continue
+        const dot = entry.name.lastIndexOf(".")
+        const ext = dot >= 0 ? entry.name.slice(dot).toLowerCase() : ""
+        if (!exts.has(ext)) continue
+        const full = join(dir, entry.name)
+        try {
+          const info = statSync(full)
+          found.push({ path: relPath, full, kind: ext.slice(1), size: info.size, mtime: info.mtimeMs, depth })
+        } catch {}
+      }
+    }
+    walk(root, "", 0)
+    const score = (x: (typeof found)[number]) => {
+      let n = 0
+      if (["exe", "bat", "cmd"].includes(x.kind)) n += 200
+      if (/^index\.html?$/i.test(basename(x.full))) n += 80
+      if (/(^|\/)(dist|build|release)\//i.test(x.path)) n += 40
+      if (/(^|\/)game\//i.test(x.path)) n += 30
+      return n + Math.max(0, 30 - x.depth * 5) + Math.min(20, x.mtime / 1e12)
+    }
+    return found
+      .sort((a, b) => score(b) - score(a))
+      .slice(0, 20)
+      .map((x) => ({ path: x.path, full: x.full, kind: x.kind, size: x.size, mtime: Math.round(x.mtime) }))
+  }
   private async startFlowFromChat(id: string, goal: string) {
     const s = this.service
     if (s.getActiveRun(id)) throw Error("已有流程运行中")
@@ -712,6 +758,17 @@ export class Workbench implements AgentAdapter {
       [...this.jobs.values()].some((j) => j.e.roomId === id && (!mid || j.e.member.id === mid))
     const lean = s.lean(id)
     const flow = design(this.store, id)
+    if (p.op === "listDeliverables") return { items: this.deliverables(id) }
+    if (p.op === "launchDeliverable") {
+      const item = this.deliverables(id).find((x) => x.path === p.path)
+      if (!item) throw Error("验收程序不存在或已变更，请重新打开验收页")
+      const open =
+        process.platform === "win32"
+          ? [join(process.env.SystemRoot || "C:\\Windows", "explorer.exe"), [item.full]]
+          : [process.platform === "darwin" ? "open" : "xdg-open", [item.full]]
+      spawn(open[0], open[1], { detached: true, stdio: "ignore" }).unref()
+      return { ok: true, path: item.full }
+    }
     if (p.op === "setDirectory") {
       this.changeDirectory(id, p.directory)
       return this.snapshot(id)
