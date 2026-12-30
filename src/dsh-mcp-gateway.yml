@@ -1,0 +1,17 @@
+- insert:
+    - id: mcp-rooms-gateway
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: rooms
+        transport: stdio
+        command: !!js process.env.ROOMS_NODE_EXE
+        args:
+          - !!js process.env.ROOMS_MCP_SCRIPT
+        env:
+          ROOMS_MCP_RUNTIME: deepseek-harness
+          ROOMS_CODEX_HOME: !!js process.env.ROOMS_CODEX_HOME
+          ROOMS_OPENCODE_CONFIG: !!js process.env.ROOMS_OPENCODE_CONFIG
+          ROOMS_DSH_HOME: !!js process.env.ROOMS_DSH_HOME
+          ROOMS_NODE_EXE: !!js process.env.ROOMS_NODE_EXE
+          ROOMS_MCP_SCRIPT: !!js process.env.ROOMS_MCP_SCRIPT
+        toolCallTimeoutMs: 900000

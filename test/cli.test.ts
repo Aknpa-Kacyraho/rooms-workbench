@@ -40,7 +40,10 @@ test("OpenCode 分离与内嵌变体均可续接，拒绝混淆或注入参数",
 test("Codex 原生强度可用于续接，独立评议仅允许新建临时只读会话", () => {
   const input = { ...base, model: "gpt-5.4", effort: "high" }
   const args = argsFor({ ...input, session: "test-session" })
-  assert.deepEqual(args.slice(0, 2), ["exec", "resume"])
+  assert.equal(args[0], "exec")
+  assert.ok(args.includes("resume") && args.includes("test-session"))
+  assert.ok(args.includes("mcp_servers.rooms.default_tools_approval_mode='approve'"))
+  assert.ok(args.some((x) => x.startsWith("mcp_servers.rooms.env=")))
   assert.deepEqual(args.slice(-6), ["--model", "gpt-5.4", "--effort", "high", "test-session", "-"])
   assert.ok(!args.includes("--ephemeral"))
   assert.deepEqual(argsFor({ ...input, briefOnly: true }).slice(3, 6), ["--ephemeral", "--sandbox", "read-only"])
@@ -140,15 +143,15 @@ process.stdin.resume().once('end',()=>console.log(JSON.stringify({type:'final',r
       model: "deepseek-v4-pro",
       effort: "max",
       provider: "deepseek-account",
-      patches: [...off, "dsh-login.yml", "dsh-model.yml"],
+      patches: [...off, "dsh-mcp-gateway.yml", "dsh-login.yml", "dsh-model.yml"],
     })
     assert.deepEqual(JSON.parse(b.text), {
       model: "deepseek-v4-pro",
       effort: "off",
       provider: "deepseek-official",
-      patches: [...off, "dsh-model.yml"],
+      patches: [...off, "dsh-mcp-gateway.yml", "dsh-model.yml"],
     })
-    assert.deepEqual(JSON.parse(c.text), { patches: off })
+    assert.deepEqual(JSON.parse(c.text), { patches: [...off, "dsh-mcp-gateway.yml"] })
   } finally {
     if (original === undefined) delete process.env.ROOMS_DSH
     else process.env.ROOMS_DSH = original
@@ -286,9 +289,9 @@ test("MCP 按需启用：DSH 只禁用未勾选服务，Codex 按配置覆盖 en
   const dsh = { ...base, runtime: "deepseek-harness" as const, mcp: ["github", "browse"] }
   const args = argsFor(dsh)
   const patches = args.filter((x) => x.endsWith(".yml")).map((x) => x.split(/[\\/]/).at(-1))
-  assert.deepEqual(patches, ["dsh-off-playwright.yml", "dsh-off-blender.yml", "dsh-off-comsol.yml"])
+  assert.deepEqual(patches, ["dsh-off-playwright.yml", "dsh-off-blender.yml", "dsh-off-comsol.yml", "dsh-mcp-gateway.yml"])
   const none = argsFor({ ...base, runtime: "deepseek-harness" })
-  assert.equal(none.filter((x) => x.endsWith(".yml")).length, 5)
+  assert.equal(none.filter((x) => x.endsWith(".yml")).length, 6)
 
   const codex = argsFor({
     ...base,
@@ -297,8 +300,10 @@ test("MCP 按需启用：DSH 只禁用未勾选服务，Codex 按配置覆盖 en
   })
   assert.ok(codex.includes("mcp_servers.godot-mcp.enabled=true"))
   assert.ok(codex.includes("mcp_servers.node_repl.enabled=false"))
+  assert.ok(codex.some((x) => x.startsWith("mcp_servers.rooms.env=")))
   const refused = argsFor({ ...base, mcpServers: ["bad name"] })
-  assert.equal(refused.filter((x) => /^mcp_servers\./.test(x)).length, 0)
+  assert.equal(refused.filter((x) => /^mcp_servers\.bad/.test(x)).length, 0)
+  assert.ok(refused.some((x) => x.startsWith("mcp_servers.rooms.env=")))
 
   const global = {
     mcp: {

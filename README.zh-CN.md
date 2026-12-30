@@ -4,7 +4,7 @@
 
 让 **Codex** 负责规划，**OpenCode** 开发界面，**DeepSeek Harness** 编写测试。你可以在一个房间里看分工、查改动、验收结果，也可以只退回需要修改的任务。只装了一种工具，也能用两个独立会话开始协作。
 
-**[下载最新版 · Windows x64 免安装包](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/latest)** · [直接下载 v0.13.5 ZIP](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/download/v0.13.5/Rooms-0.13.5-windows-x64.zip) · [快速开始](#快速开始) · [使用手册](docs/guide.zh-CN.md)
+**[下载最新版 · Windows x64 免安装包](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/latest)** · [直接下载 v0.14.0 ZIP](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/download/v0.14.0/Rooms-0.14.0-windows-x64.zip) · [快速开始](#快速开始) · [使用手册](docs/guide.zh-CN.md)
 
 [![书签管理器示例，主策分工，前端和测试并行交付，等待人工验收](docs/images/workbench.png)](docs/images/workbench.png)
 
@@ -34,6 +34,7 @@
 - **独立会话。** 每个岗位可以跨轮续接自己的上下文。[查看会话与模型设置](会话与模型.png)。
 - **先检查，再合并。** 如果希望验收后再写回项目，可在有提交且干净的 Git 仓库开启隔离，为会话分配独立工作树，预览合并并执行可信的验证命令。默认共享目录下，成员会直接修改文件，退回不会自动撤销改动。
 - **控制调用与返工。** 启动前查看预计调用次数，设置并行数和调用上限。中断后可继续未完成的工作。用量和费用估算取决于工具返回的数据。
+- **外部 MCP 按需调用。** 会话默认只加载一个轻量网关。智能体需要 GitHub、浏览器、Blender、COMSOL、Godot 等能力时会自己发现并按需启动对应 MCP，不需要你提前勾选，也不会一次性加载全部服务。
 
 ## 从源码启动
 

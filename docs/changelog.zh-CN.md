@@ -2,6 +2,12 @@
 
 [返回中文首页](../README.zh-CN.md) · [全部版本](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases)
 
+## 0.14.0 更新
+
+- 外部 MCP 改为 `rooms` 按需网关：会话默认只加载这个轻量网关，不再需要用户手动勾选或一次性注入全部 MCP。智能体需要外部能力时自行调用 `mcp_list` → `mcp_tools` → `mcp_call`，目标 MCP 只在调用时启动，其它服务保持未加载。
+- 网关读取本机 OpenCode、Codex、DeepSeek Harness 配置中的 MCP 定义并自动去重合并环境（支持 stdio 与 Streamable HTTP），Codex 自动通过 `default_tools_approval_mode=approve` 允许网关工具，OpenCode 与 Harness 自动注入网关实例。
+- 工作流和各协作提示中告知智能体可自行按需使用外部 MCP；运行设置里的 MCP 复选框保留为可选的直连注入。受限权限/只读会话不启用网关，避免绕开沙箱。
+
 ## 0.13.5 更新
 
 - 执行步骤提示明确本地 `git add/commit` 是可选交付步骤：遇到 `.git/index.lock` 并发锁、权限或冲突失败时，不得反复争抢、不得输出 `BLOCKED` 中止流程；保留工作区改动并照常交付即可，避免并行岗位因提交冲突假阻塞。

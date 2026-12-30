@@ -523,6 +523,40 @@ export function availableMcp(runtime: RuntimeKind): string[] {
   if (runtime === "codex") return codexMcpNames()
   return [...mcpOptions["deepseek-harness"]]
 }
+export const MCP_GATEWAY_GUIDE =
+  "外部 MCP 已接入按需网关，无需用户手动勾选或一次性加载全部 MCP：使用名为 rooms 的 MCP 工具时，先调用 mcp_list 查看本机可用服务，再调用 mcp_tools 查看某个服务的工具，最后用 mcp_call 按需调用（目标服务只在调用时启动）。需要 GitHub、浏览器自动化、Blender、COMSOL、Godot 等外部能力时自行按需调用。"
+export function mcpGateway() {
+  const script = fileURLToPath(new URL("./mcp-gateway.ts", import.meta.url))
+  return { script, command: process.execPath, args: [script] }
+}
+function mcpGatewayEnv(runtime: RuntimeKind): Record<string, string> {
+  const gateway = mcpGateway()
+  const codexHome = process.env.CODEX_HOME || join(homedir(), ".codex")
+  const configBase = process.env.XDG_CONFIG_HOME || join(homedir(), ".config")
+  const opencodeCandidates = [
+    process.env.OPENCODE_CONFIG,
+    join(configBase, "opencode", "opencode.jsonc"),
+    join(configBase, "opencode", "opencode.json"),
+  ]
+  const opencodeConfig =
+    opencodeCandidates.find((path) => path && existsSync(path)) ||
+    opencodeCandidates.find((path) => !!path) ||
+    ""
+  return {
+    ROOMS_MCP_RUNTIME: runtime,
+    ROOMS_CODEX_HOME: codexHome,
+    ROOMS_OPENCODE_CONFIG: opencodeConfig,
+    ROOMS_DSH_HOME: process.env.DSH_HOME || "",
+    ROOMS_NODE_EXE: process.execPath,
+    ROOMS_MCP_SCRIPT: gateway.script,
+  }
+}
+function tomlString(value: string) {
+  return value.includes("'") || /[\r\n]/.test(value) ? JSON.stringify(value) : "'" + value + "'"
+}
+function tomlInline(values: Record<string, string>) {
+  return "{" + Object.entries(values).map(([key, value]) => key + "=" + tomlString(value)).join(",") + "}"
+}
 export function opencodeMcpConfig(current: Record<string, any>, global: Record<string, any>, enabled: string[]) {
   const chosen = new Set(enabled)
   const currentMcp = current?.mcp && typeof current.mcp === "object" ? current.mcp : {}
@@ -602,6 +636,7 @@ export function argsFor({
   validateSelection(runtime, model, effort)
   if (runtime === "opencode" && effort && !model.includes("#")) model += "#" + effort
   const m = model ? ["--model", model] : []
+  const gateway = access === "native" && !briefOnly ? mcpGateway() : null
   if (runtime === "codex") {
     const selected = new Set(mcp)
     const servers = (mcpServers ?? []).filter((name) => /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(name))
@@ -609,6 +644,22 @@ export function argsFor({
       "-c",
       "mcp_servers." + name + ".enabled=" + (selected.has(name) ? "true" : "false"),
     ])
+    const gatewayArgs = gateway
+      ? [
+          "-c",
+          "mcp_servers.rooms.command=" + tomlString(gateway.command),
+          "-c",
+          "mcp_servers.rooms.args=[" + gateway.args.map(tomlString).join(",") + "]",
+          "-c",
+          "mcp_servers.rooms.enabled=true",
+          "-c",
+          "mcp_servers.rooms.default_tools_approval_mode='approve'",
+          "-c",
+          "mcp_servers.rooms.startup_timeout_sec=30",
+          "-c",
+          "mcp_servers.rooms.env=" + tomlInline(mcpGatewayEnv("codex")),
+        ]
+      : []
     return [
       ...(access !== "native" ? ["--ask-for-approval", "never"] : []),
       "exec",
@@ -625,6 +676,7 @@ export function argsFor({
         : []),
       ...(watchDirectives && !localOnly && !session ? ["--no-subagents"] : []),
       ...mcpArgs,
+      ...gatewayArgs,
       ...(access !== "native"
         ? [
             "--ignore-user-config",
@@ -653,6 +705,7 @@ export function argsFor({
     "--profile",
     "headless",
     ...off.flatMap((name) => ["--patch", fileURLToPath(new URL("./dsh-off-" + name + ".yml", import.meta.url))]),
+    ...(gateway ? ["--patch", fileURLToPath(new URL("./dsh-mcp-gateway.yml", import.meta.url))] : []),
     ...(login ? ["--patch", fileURLToPath(new URL("./dsh-login.yml", import.meta.url))] : []),
     ...(login || model || effort ? ["--patch", fileURLToPath(new URL("./dsh-model.yml", import.meta.url))] : []),
     "--json",
@@ -868,6 +921,9 @@ export async function runCli(
     args = [mode, scratch, file, ...args]
     file = helper
   }
+  const gateway = (!input.access || input.access === "native") && !input.briefOnly ? mcpGateway() : null
+  const gatewayEnv = gateway ? mcpGatewayEnv(input.runtime) : null
+  if (gatewayEnv) for (const [key, value] of Object.entries(gatewayEnv)) env[key] = value
   if (input.runtime === "opencode") {
     let current
     try {
@@ -875,7 +931,18 @@ export async function runCli(
     } catch {
       throw Error("无法合并 OpenCode 环境配置，请切换完整工具模式")
     }
-    env.OPENCODE_CONFIG_CONTENT = JSON.stringify(opencodeMcpConfig(current, opencodeGlobalConfig(), input.mcp ?? []))
+    const config = opencodeMcpConfig(current, opencodeGlobalConfig(), input.mcp ?? [])
+    if (gateway && gatewayEnv)
+      config.mcp = {
+        ...(config.mcp && typeof config.mcp === "object" ? config.mcp : {}),
+        rooms: {
+          type: "local",
+          command: [gateway.command, ...gateway.args],
+          environment: gatewayEnv,
+          enabled: true,
+        },
+      }
+    env.OPENCODE_CONFIG_CONTENT = JSON.stringify(config)
   }
   const child = spawn(file, args, {
     cwd: input.cwd,

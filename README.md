@@ -4,7 +4,7 @@
 
 Ask **Codex** to plan a feature, **OpenCode** to build the UI, and **DeepSeek Harness** to write the tests. Follow their work in one room, inspect the changes, and send a single task back for revision. You can also start with just one CLI.
 
-**[Download for Windows x64 (ZIP)](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/latest)** · [Direct download · v0.13.5](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/download/v0.13.5/Rooms-0.13.5-windows-x64.zip) · [Quick start](#quick-start) · [Run from source](#run-from-source)
+**[Download for Windows x64 (ZIP)](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/latest)** · [Direct download · v0.14.0](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/download/v0.14.0/Rooms-0.14.0-windows-x64.zip) · [Quick start](#quick-start) · [Run from source](#run-from-source)
 
 [![Rooms showing a planner assigning search and testing tasks to two agents, with the results awaiting review](docs/images/workbench-en.png)](docs/images/workbench-en.png)
 
@@ -32,6 +32,7 @@ Ask **Codex** to plan a feature, **OpenCode** to build the UI, and **DeepSeek Ha
 - **Separate sessions.** Each role can keep its own conversation across runs. [See session and model settings](会话与模型.png).
 - **Review before applying changes.** Enable Git isolation on a clean repository with at least one commit to give each session a worktree. Preview the merge and run a trusted check before applying it. By default, agents share the project folder and can edit it immediately. Rejecting a result does not undo edits.
 - **Control retries and cost.** Check planned calls, set concurrency and call limits, and retry unfinished work. Token and cost estimates depend on what each tool reports.
+- **Use external MCP on demand.** Sessions load only a lightweight gateway. When an agent needs GitHub, browser, Blender, COMSOL or Godot tools, it discovers and starts that MCP server itself instead of preloading everything or asking you to enable it manually.
 
 ## Run from source
 
