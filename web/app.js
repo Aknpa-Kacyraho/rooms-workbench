@@ -97,7 +97,9 @@ window.addEventListener("beforeunload", (e) => {
   e.preventDefault()
   e.returnValue = true
 })
-const time = (t) => new Date(t).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })
+const dayFormat = new Intl.DateTimeFormat("zh-CN")
+const timeFormat = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit" })
+const time = (t) => timeFormat.format(new Date(t))
 function toast(t) {
   const msg = $("#toast")
   ;($("#modal").open ? $("#modal") : document.body).append(msg)
@@ -154,7 +156,19 @@ async function act(op, p = {}) {
     busy = false
   }
 }
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)")
+const tabs = ["成员", "任务", "决策", "产物"]
+function enter(element, x, y, delay = 0) {
+  if (reducedMotion.matches) return
+  element.getAnimations().find((a) => a.id === "enter")?.cancel()
+  element.animate(
+    [{ opacity: 0.35, translate: x + "px " + y + "px" }, { opacity: 1, translate: "0 0" }],
+    { id: "enter", duration: 225, delay, fill: "backwards", easing: "cubic-bezier(.2,.8,.2,1)" },
+  )
+}
 function render(next) {
+  const previous = d
+  const oldTab = $("#tabs .current")?.dataset.id
   const changed = room !== next.detail.room.id
   const known = new Set(next.rooms.map((r) => r.id))
   for (const id of drafts.keys()) if (!known.has(id)) drafts.delete(id)
@@ -225,7 +239,7 @@ function render(next) {
   if (d.flow?.waiting) pending.push({ id: "gate" })
   put(
     "#tabs",
-    ["成员", "任务", "决策", "产物"]
+    tabs
       .map((t) =>
         btn(
           "tab",
@@ -237,12 +251,19 @@ function render(next) {
       .join(""),
   )
   put("#side", sideHTML())
-  const feed = $("#feed")
-  if (put("#feed", d.messages.length ? messages() : welcome())) {
-    if (stick || changed) feed.scrollTop = feed.scrollHeight
-    else unread = true
-  }
+  $("#tabs").style.setProperty("--tab", tabs.indexOf(tab))
   $("#bottom").hidden = !!arch
+  renderFeed(changed || !previous)
+  if (changed || oldTab !== tab) $("#side").scrollTop = 0
+  if (changed && previous) {
+    const direction = Math.sign(next.rooms.findIndex((r) => r.id === room) -
+      next.rooms.findIndex((r) => r.id === previous.room.id)) || 1
+    enter($("#head"), 0, 5 * direction)
+    enter($("#feed"), 0, 10 * direction)
+    enter($("#side"), 8, 0)
+  } else if (oldTab && oldTab !== tab) {
+    enter($("#side"), 12 * Math.sign(tabs.indexOf(tab) - tabs.indexOf(oldTab)), 0)
+  }
   const prev = changed ? drafts.get(room)?.[1] : $("#target").value
   const options = `${d.lean || d.flow ? "" : '<option value="all">所有成员</option>'}${active()
     .map((m) => `<option value="${m.id}">${esc(m.name)}</option>`)
@@ -301,7 +322,57 @@ function welcome() {
   <p>${team.length ? "让成员同时回答，或用 @ 选择一位成员。<br>选择「仅记录」可以把想法留在房间里。" : "选择本机工具，并为它指定项目目录。"}</p>
   <div class="suggest">${team.length ? (!d.room.archivedAt ? btn("create", icon("users", 16) + "按岗位组队", "", "primary") + btn("sessions", icon("sliders", 16) + "会话与模型") : "") + btn("prompt", icon("spark", 16) + "一起评审方案", "请从各自的专业视角评审下面的方案，指出主要风险和改进建议。\\n") + btn("prompt", icon("file", 16) + "梳理当前项目", "请只读查看当前项目，简要介绍代码结构、启动方式和待解决的问题。") : btn("add", icon("plus") + "添加成员", "", "primary")}</div></div>`
 }
-function messages() {
+let feedRows = new Map()
+function renderFeed(reset) {
+  const feed = $("#feed")
+  if (!d.messages.length) {
+    feedRows.clear()
+    put("#feed", welcome())
+    return
+  }
+  if (reset || !feedRows.size) {
+    feed.replaceChildren()
+    feed._html = null
+    feedRows.clear()
+  }
+  const next = new Map()
+  const template = document.createElement("template")
+  const arrivals = []
+  let cursor = feed.firstElementChild
+  let modified = false
+  function row(key, html, message) {
+    const saved = feedRows.get(key)
+    let node = saved?.node
+    if (saved?.html !== html) {
+      template.innerHTML = html
+      node = template.content.firstElementChild
+      if (!saved && message && !reset) arrivals.push(node)
+    }
+    if (node !== cursor) {
+      feed.insertBefore(node, cursor)
+      modified = true
+    }
+    if (saved && node !== saved.node) {
+      if (cursor === saved.node) cursor = cursor.nextElementSibling
+      saved.node.remove()
+    }
+    if (node === cursor) cursor = cursor.nextElementSibling
+    next.set(key, { node, html })
+  }
+  messages(row)
+  for (const [key, saved] of feedRows) {
+    if (!next.has(key)) {
+      saved.node.remove()
+      modified = true
+    }
+  }
+  feedRows = next
+  if (reset || (modified && stick)) feed.scrollTop = feed.scrollHeight
+  if (!arrivals.length) return
+  if (!stick) unread = true
+  else arrivals.slice(-4).forEach((node, i) => enter(node, 0, 9, i * 28))
+}
+function messages(row) {
   const receiptsByMessage = new Map()
   const replyCounts = new Map()
   for (const receipt of d.deliveries) {
@@ -314,23 +385,23 @@ function messages() {
     if (id && message.senderKind === "member") replyCounts.set(id, (replyCounts.get(id) || 0) + 1)
   }
   let last = ""
-  return d.messages
-    .map((m) => {
-      const day = new Date(m.createdAt).toLocaleDateString("zh-CN"),
-        date = day === last ? "" : `<div class="day">${day}</div>`
-      last = day
-      const human = m.senderKind === "human",
-        sys = m.senderKind === "system"
-      const who = member(m.senderMemberId)
-      const receipts = receiptsByMessage.get(m.id) || []
-      return (
-        date +
-        `<article id="msg-${esc(m.id)}" class="${sys ? "system" : ""}">${sys ? '<b class="avatar sys">' + icon("spark") + "</b>" : av(human ? "me" : who?.agent.runtime || "old")}<div><div class="by"><strong>${human ? "我" : sys ? "Rooms" : name(m.senderMemberId)}</strong><time>${time(m.createdAt)}</time>${btn("copy", icon("copy", 15), m.id, "small", "复制内容")}${!d.room.archivedAt && !sys ? btn("quote", "引用", m.id, "small") : ""}${human && !d.room.archivedAt && replyCounts.get(m.id) >= 2 ? btn("combine", "汇总回复", m.id, "small") : ""}${who && !who.leftAt && !d.room.archivedAt && !(d.flow && d.run) ? btn("reply", "@ 回复", who.id, "small") : ""}</div>
+  for (const m of d.messages) {
+    const day = dayFormat.format(new Date(m.createdAt)),
+      date = day === last ? "" : `<div class="day">${day}</div>`
+    last = day
+    const human = m.senderKind === "human",
+      sys = m.senderKind === "system"
+    const who = member(m.senderMemberId)
+    const receipts = receiptsByMessage.get(m.id) || []
+    if (date) row("day-" + m.id, date, false)
+    row(
+      m.id,
+      `<article id="msg-${esc(m.id)}" class="${sys ? "system" : ""}">${sys ? '<b class="avatar sys">' + icon("spark") + "</b>" : av(human ? "me" : who?.agent.runtime || "old")}<div><div class="by"><strong>${human ? "我" : sys ? "Rooms" : name(m.senderMemberId)}</strong><time>${time(m.createdAt)}</time>${btn("copy", icon("copy", 15), m.id, "small", "复制内容")}${!d.room.archivedAt && !sys ? btn("quote", "引用", m.id, "small") : ""}${human && !d.room.archivedAt && replyCounts.get(m.id) >= 2 ? btn("combine", "汇总回复", m.id, "small") : ""}${who && !who.leftAt && !d.room.archivedAt && !(d.flow && d.run) ? btn("reply", "@ 回复", who.id, "small") : ""}</div>
  ${m.targets.length ? `<div class="mentions">${m.targets.map((id) => "@" + name(id)).join("　")}</div>` : ""}
- <div class="text">${esc(m.text)}</div>${receipts.length ? `<div class="receipts">${receipts.map((x) => `<span class="${x.state}">${name(x.memberId)} · ${state[x.state]}</span>`).join("")}</div>` : ""}</div></article>`
-      )
-    })
-    .join("")
+ <div class="text">${esc(m.text)}</div>${receipts.length ? `<div class="receipts">${receipts.map((x) => `<span class="${x.state}">${name(x.memberId)} · ${state[x.state]}</span>`).join("")}</div>` : ""}</div></article>`,
+      true,
+    )
+  }
 }
 function sideHTML() {
   if (d.flow && tab !== "产物") return flowSide()
@@ -410,6 +481,7 @@ function modal(title, html) {
   $("#dialog").innerHTML =
     `<div class="row"><h2>${title}</h2>${btn("dismiss", icon("close"), "", "small", "关闭")}</div>${html}`
   if (!el.open) el.showModal()
+  else enter($("#dialog"), 0, 6)
   el.scrollTop = 0
 }
 const input = (label, n, value = "", placeholder = "", required = true) =>
@@ -484,8 +556,9 @@ function decision(id) {
   )
 }
 function togglePanel(show) {
-  document.body.classList.toggle("sideOpen", show)
-  document.body.classList.toggle("sideOff", !show)
+  document.body.classList.remove("navOpen")
+  document.body.classList.toggle("sideOpen", show && innerWidth <= 1060)
+  if (innerWidth > 1060) document.body.classList.toggle("sideOff", !show)
   $("#veil").hidden = !show || innerWidth > 1060
 }
 function closeSides() {
@@ -499,10 +572,11 @@ function target(id) {
   hint()
   $("#input").focus()
 }
-function bottom() {
+function bottom(smooth = false) {
   stick = true
   unread = false
-  $("#feed").scrollTop = $("#feed").scrollHeight
+  const feed = $("#feed")
+  feed.scrollTo({ top: feed.scrollHeight, behavior: smooth && !reducedMotion.matches ? "smooth" : "instant" })
   render(data)
 }
 async function send() {
@@ -800,6 +874,7 @@ async function click(op, id) {
     case "note":
       return target($("#target").value === "note" && !d.lean && !d.flow ? "all" : "note")
     case "nav":
+      document.body.classList.remove("sideOpen")
       document.body.classList.add("navOpen")
       $("#veil").hidden = false
       break
@@ -886,10 +961,19 @@ async function click(op, id) {
           })
           .join("") || empty("暂无消息", ""),
       )
-    case "jumpMsg":
+    case "jumpMsg": {
       $("#modal").close()
-      document.getElementById("msg-" + id)?.scrollIntoView({ block: "center", behavior: "smooth" })
+      const message = document.getElementById("msg-" + id)
+      if (!message) return
+      message.scrollIntoView({ block: "center", behavior: reducedMotion.matches ? "instant" : "smooth" })
+      if (!reducedMotion.matches) {
+        message.animate(
+          [{ backgroundColor: "#e5f4eb", offset: 0.45 }, { backgroundColor: "transparent" }],
+          { duration: 1300, easing: "ease-out" },
+        )
+      }
       return
+    }
     case "configure": {
       const m = member(id)
       modal(
@@ -1016,7 +1100,7 @@ async function click(op, id) {
       toast("已复制")
       break
     case "latest":
-      return bottom()
+      return bottom(true)
     case "prompt":
       $("#input").value = id.replaceAll("\\n", "\n")
       $("#input").focus()
@@ -1139,9 +1223,8 @@ $("#input").oninput = (e) => {
 $("#modal").addEventListener("click", (e) => {
   if (e.target === $("#modal") && !$("#studio")) $("#modal").close()
 })
-window.addEventListener("resize", () => {
-  if (innerWidth > 1060) closeSides()
-})
+matchMedia("(max-width: 1060px)").addEventListener("change", closeSides)
+matchMedia("(max-width: 780px)").addEventListener("change", closeSides)
 refresh()
 setInterval(refresh, 1800)
 

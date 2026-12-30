@@ -5,6 +5,7 @@
   display: none !important;
 }
 :root {
+  --ease-out: cubic-bezier(.2, .8, .2, 1);
   --ink: #1b2a28;
   --sub: #72817e;
   --line: #e6eae7;
@@ -604,11 +605,13 @@ article .text {
   color: #87958f;
 }
 aside {
-  width: clamp(294px, 22vw, 382px);
+  --panel-width: clamp(294px, 22vw, 382px);
+  width: var(--panel-width);
   border-left: 1px solid var(--line);
   background: #fff;
 }
 #tabs {
+  position: relative;
   padding: 0 20px;
   gap: 8px;
   border-bottom: 1px solid var(--line);
@@ -627,7 +630,18 @@ aside {
 #tabs .current {
   color: var(--green);
   font-weight: 600;
-  border-color: var(--green);
+}
+#tabs::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  left: 20px;
+  width: calc((100% - 64px) / 4);
+  height: 2px;
+  background: var(--green);
+  border-radius: 2px;
+  translate: calc(var(--tab, 0) * (100% + 8px)) 0;
+  transition: translate 230ms var(--ease-out);
 }
 #side {
   overflow: auto;
@@ -825,12 +839,22 @@ footer button {
   inset: 0;
   z-index: 4;
 }
-.sideOff aside {
-  display: none;
+@media (min-width: 1061px) {
+  aside {
+    transition: margin-right 240ms var(--ease-out), opacity 170ms ease, visibility 240ms;
+  }
+  .sideOff aside {
+    margin-right: calc(-1 * var(--panel-width));
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
 }
 @media (max-width: 1060px) {
   aside {
-    display: none;
+    visibility: hidden;
+    translate: 100% 0;
+    transition: translate 235ms var(--ease-out), visibility 235ms;
     position: absolute;
     right: 0;
     inset-block: 0;
@@ -838,12 +862,15 @@ footer button {
     width: min(345px, 88vw);
   }
   .sideOpen aside {
-    display: flex;
+    visibility: visible;
+    translate: 0 0;
   }
 }
 @media (max-width: 780px) {
   nav {
-    display: none;
+    visibility: hidden;
+    translate: -100% 0;
+    transition: translate 235ms var(--ease-out), visibility 235ms;
     position: absolute;
     left: 0;
     inset-block: 0;
@@ -851,7 +878,8 @@ footer button {
     width: 263px;
   }
   .navOpen nav {
-    display: flex;
+    visibility: visible;
+    translate: 0 0;
   }
   .menu,
   .mobile {
@@ -1183,15 +1211,37 @@ footer button {
   0%, 100% { box-shadow: 0 0 0 0 #72d3aa66; }
   50% { box-shadow: 0 0 0 4px #72d3aa00; }
 }
+dialog {
+  opacity: 0;
+  translate: 0 7px;
+  transition: opacity 155ms ease, translate 195ms var(--ease-out),
+    display 195ms allow-discrete, overlay 195ms allow-discrete;
+}
 dialog[open] {
-  animation: roomFade 0.18s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  opacity: 1;
+  translate: 0 0;
 }
-dialog[open]::backdrop {
-  animation: fadeIn 0.18s ease both;
+dialog::backdrop,
+#veil {
+  opacity: 0;
+  transition: opacity 180ms ease, display 180ms allow-discrete, overlay 180ms allow-discrete;
 }
-@keyframes fadeIn {
-  from { opacity: 0; }
-  to { opacity: 1; }
+dialog[open]::backdrop,
+#veil:not([hidden]) {
+  opacity: 1;
+}
+@starting-style {
+  dialog[open] {
+    opacity: 0;
+    translate: 0 9px;
+  }
+  dialog[open]::backdrop,
+  #veil:not([hidden]) {
+    opacity: 0;
+  }
+}
+dialog:not([open]), dialog:not([open])::backdrop, #veil[hidden] {
+  pointer-events: none;
 }
 #toast:not([hidden]) {
   animation: toastPop 0.2s cubic-bezier(0.2, 0.8, 0.2, 1) both;
@@ -1207,8 +1257,26 @@ dialog[open]::backdrop {
 .room-item:hover {
   transform: translateX(2px);
 }
-article {
-  animation: roomFade 0.18s ease both;
+#composer {
+  transition: background-color 160ms ease, border-color 160ms ease, box-shadow 200ms ease;
+}
+#send {
+  transition: background-color 180ms ease, opacity 160ms ease, scale 160ms var(--ease-out);
+}
+#send:enabled:active {
+  scale: .92;
+}
+#send svg {
+  transition: translate 170ms var(--ease-out);
+}
+#send:enabled:hover svg {
+  translate: 0 -2px;
+}
+#send:enabled:active svg {
+  translate: 0 1px;
+}
+.file-chip {
+  animation: roomFade 160ms var(--ease-out);
 }
 .welcome {
   animation: roomFade 0.24s ease both;
@@ -1239,7 +1307,7 @@ select:focus-visible {
   animation: pulseDot 1.8s ease-in-out infinite;
 }
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
+  *, *::before, *::after, dialog::backdrop {
     animation-duration: 0.001ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
