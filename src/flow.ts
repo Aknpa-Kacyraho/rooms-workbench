@@ -180,7 +180,8 @@ function selectiveBrief(text: string, name: string) {
 }
 function nextWorkers(spec: Blueprint, idx: number) {
   const steps = spec.steps.filter(
-    (t, i) => i > idx && t.kind === "work" && t.input !== "goal" && dependencies(spec, i).includes(idx),
+    (t, i) =>
+      i > idx && t.id !== "auto-review" && t.kind === "work" && t.input !== "goal" && dependencies(spec, i).includes(idx),
   )
   return spec.sessions.filter((m) => m.role && steps.some((t) => t.roles.includes(m.role!)))
 }
@@ -256,7 +257,8 @@ function context(s: RoomService, run: string, spec: Blueprint, idx: number, step
   if (step.id === "auto-review") {
     const ids = new Set(["auto-plan", "auto-integrate", "auto-final-qa"])
     const idxs = new Set(spec.steps.flatMap((s, i) => (ids.has(s.id) ? [i] : [])))
-    selected = rows.filter((x) => idxs.has(x.idx))
+    const picked = rows.filter((x) => idxs.has(x.idx))
+    selected = picked.length ? picked : rows.filter((x) => x.idx < idx)
   }
   if (step.kind === "summary" && /^auto-summary-\d+$/.test(step.id)) {
     const leader = spec.sessions.find((x) => x.name === seatName)?.role
@@ -521,6 +523,8 @@ export function isFlowManager(db: RoomStore, roomId: string, memberId: string) {
 }
 export const REVIEWER_DUTY =
   "独立审查官：对照用户原始需求与验收标准审查最终产品是否真正符合要求，不通过自动打回主策重做。"
+export const REVIEWER_INSTRUCTION =
+  "你是独立的最终审查官，不代表主策或执行岗位。请对照用户原始需求（目标字段）与规划里的验收标准，实际检查最终产物本身（打开/运行入口、核对构建产物或证据、抽查关键流程），判断产品是否真正满足用户要求，不能只看报告。重点检查：用户明确提出的核心功能/玩法是否真的实现并可操作（不是只有静态页面、说明或占位）、交付入口可用、明显缺陷与偏离需求之处；不得修改任何文件。报告控制在 600 字内，只写结论、关键证据与问题。最后必须单独一行输出 VERDICT {\"pass\":true或false,\"summary\":\"一句话结论\",\"issues\":[\"具体问题\"],\"instructions\":\"给主策的下一轮具体改进要求与验收标准\"}。只要有任何一项不符合用户要求，pass 必须为 false，并在 instructions 中写清让主策安排返工的内容。"
 function isAutoSteps(steps: Blueprint["steps"]) {
   return (
     steps.length > 0 &&
@@ -616,8 +620,7 @@ export function ensureStaffingSteps(spec: Blueprint, reviewer = false) {
         name: "最终审查",
         kind: "work",
         roles: reviewers.map((role) => role.id),
-        instruction:
-          "你是独立的最终审查官，不代表主策或执行岗位。请对照用户原始需求（目标字段）与规划里的验收标准，实际检查最终产物本身（打开/运行入口、核对构建产物或证据、抽查关键流程），判断产品是否真正满足用户要求，不能只看报告。重点检查：用户明确提出的核心功能/玩法是否真的实现并可操作（不是只有静态页面、说明或占位）、交付入口可用、明显缺陷与偏离需求之处；不得修改任何文件。报告控制在 600 字内，只写结论、关键证据与问题。最后必须单独一行输出 VERDICT {\"pass\":true或false,\"summary\":\"一句话结论\",\"issues\":[\"具体问题\"],\"instructions\":\"给主策的下一轮具体改进要求与验收标准\"}。只要有任何一项不符合用户要求，pass 必须为 false，并在 instructions 中写清让主策安排返工的内容。",
+        instruction: REVIEWER_INSTRUCTION,
         input: "all",
         dependsOn: ["auto-final-qa"],
       })
@@ -822,17 +825,19 @@ export function addStaffingWorkers(
 export function syncReviewer(s: RoomService, roomId: string, enabled: boolean) {
   const db = s.store
   const row = design(db, roomId)
-  if (!row || !isAutoSteps(row.spec.steps)) return
+  if (!row) return
   if (enabled && !row.spec.roles.some(isReviewerRole)) {
     const rootRoleIds = new Set(row.spec.roles.filter((role) => !role.parent).map((role) => role.id))
     const rootSeat = row.spec.sessions.find((seat) => rootRoleIds.has(seat.role) && seat.profile)
     const bound = rootSeat
       ? db.get<{ member: string }>("SELECT member FROM seats WHERE room=? AND sid=?", roomId, rootSeat.id)
       : undefined
+    const members = s.listMembers(roomId)
+    const active = new Set(members.map((m) => m.id))
     const managerId =
-      bound?.member ||
-      s.getRoom(roomId).rootManagerMemberId ||
-      s.listMembers(roomId).find((m) => m.role === "manager" || m.name === "Manager")?.id
+      [bound?.member, s.getRoom(roomId).rootManagerMemberId, members.find((m) => m.role === "manager" || m.name === "Manager")?.id].find(
+        (id): id is string => !!id && active.has(id),
+      ) || members[0]?.id
     if (managerId)
       addStaffingWorkers(
         s,
@@ -844,7 +849,37 @@ export function syncReviewer(s: RoomService, roomId: string, enabled: boolean) {
   const current = design(db, roomId)
   if (!current) return
   const spec = structuredClone(current.spec)
-  ensureStaffingSteps(spec, enabled)
+  if (isAutoSteps(current.spec.steps)) {
+    ensureStaffingSteps(spec, enabled)
+  } else {
+    const reviewerIds = new Set(spec.roles.filter(isReviewerRole).map((role) => role.id))
+    for (const step of spec.steps)
+      if (step.id !== "auto-review" && step.roles.some((id) => reviewerIds.has(id)))
+        step.roles = step.roles.filter((id) => !reviewerIds.has(id))
+    const reviewIdx = spec.steps.findIndex((step) => step.id === "auto-review")
+    if (!enabled) {
+      if (reviewIdx >= 0) spec.steps.splice(reviewIdx, 1)
+    } else if (reviewIdx < 0) {
+      const reviewer = spec.roles.find(isReviewerRole)
+      if (reviewer) {
+        let gateIdx = spec.steps.findIndex((step) => step.kind === "gate")
+        if (gateIdx < 0) gateIdx = spec.steps.length
+        const modelIds = spec.steps
+          .slice(0, gateIdx)
+          .filter((step) => step.kind !== "gate")
+          .map((step) => step.id)
+        spec.steps.splice(gateIdx, 0, {
+          id: "auto-review",
+          name: "最终审查",
+          kind: "work",
+          roles: [reviewer.id],
+          instruction: REVIEWER_INSTRUCTION,
+          input: "all",
+          ...(modelIds.length ? { dependsOn: modelIds } : {}),
+        })
+      }
+    }
+  }
   if (JSON.stringify(spec) !== JSON.stringify(current.spec))
     db.run("UPDATE designs SET revision=revision+1,spec=? WHERE room=?", JSON.stringify(spec), roomId)
 }
@@ -1087,7 +1122,8 @@ export async function flowReply(
     const nextRound = (roundsRow?.rounds ?? 0) + 1
     if (nextRound <= maxRounds) {
       const specNow = design(db, e.roomId)!.spec
-      const planIdx = Math.max(0, specNow.steps.findIndex((item) => item.id === "auto-plan"))
+      const autoPlanIdx = specNow.steps.findIndex((item) => item.id === "auto-plan")
+      const planIdx = autoPlanIdx >= 0 ? autoPlanIdx : Math.max(0, specNow.steps.findIndex((item) => item.kind === "plan"))
       const planStep = specNow.steps[planIdx]
       const seats = bindings(db, e.roomId)
       const planMembers = targets(specNow, planStep)

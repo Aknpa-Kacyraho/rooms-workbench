@@ -260,6 +260,6 @@ window.roomsEnglish.push([
   ["确认","Confirm"],
   ["最终审查官","Final reviewer"],
   ["启用最终审查官","Enable final reviewer"],
-  ["开启后自动工作流在「最终复验」之后增加「最终审查」：独立审查官对照你的原始需求与验收标准检查最终产物，不符合就自动打回主策重新规划并返工，循环直到通过或达到轮数上限。关闭后工作流不包含此步骤。仅在下一轮开始前切换。","When enabled, the automatic workflow adds a Final review step after Final verification: an independent reviewer checks the final product against your original requirements and acceptance criteria, and sends it back to the planner for another round until it passes or reaches the round limit. When disabled, the step is not part of the workflow. Switch before the next run only."],
+  ["开启后工作流（自动或自定义）会在交付验收前增加「最终审查」：独立审查官对照你的原始需求与验收标准检查最终产物，不符合就自动打回主策重新规划并返工，循环直到通过或达到轮数上限。关闭后工作流不包含此步骤。仅在下一轮开始前切换。","When enabled, the workflow (automatic or custom) adds a Final review step before delivery acceptance: an independent reviewer checks the final product against your original requirements and acceptance criteria, and sends it back to the planner for another round until it passes or reaches the round limit. When disabled, the step is not part of the workflow. Switch before the next run only."],
   ["最多审查轮数（打回次数）","Max review rounds (send-backs)"],
 ])

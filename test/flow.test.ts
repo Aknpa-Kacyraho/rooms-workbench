@@ -468,6 +468,44 @@ test("最终审查官可开关，不通过自动打回主策循环直到通过",
     ["制定方案", "分工执行", "集成构建", "最终复验", "交付验收"],
   )
 })
+test("自定义工作流开启最终审查官也会插入最终审查并支持打回，关闭后移除", async (t) => {
+  let reviews = 0
+  const custom = team(1)
+  custom.steps = custom.steps.slice(0, 3)
+  const f = await setup(t, custom, async ({ context }) => {
+    if (context.环节 === "规划") return '共享约定\nTASK {"to":"开发0","text":"实现玩法"}'
+    if (context.环节 === "最终审查") {
+      reviews++
+      if (reviews === 1)
+        return 'VERDICT {"pass":false,"summary":"玩法不足","issues":["缺少交互"],"instructions":"补充交互并验证"}'
+      return 'VERDICT {"pass":true,"summary":"通过","issues":[],"instructions":""}'
+    }
+    return context.环节 + "完成"
+  })
+  await f.act("saveControls", { settings: { reviewer: true, reviewRounds: 2 }, revision: f.flow().revision })
+  const enabled = f.flow()
+  const names = enabled.spec.steps.map((s) => s.name)
+  assert.equal(names.filter((n) => n === "最终审查").length, 1)
+  assert.ok(names.indexOf("最终审查") > names.indexOf("实现"))
+  assert.ok(names.indexOf("最终审查") < names.indexOf("评审"))
+  const reviewStep = enabled.spec.steps.find((s) => s.name === "最终审查")!
+  assert.ok(reviewStep.dependsOn!.includes("work"))
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "waiting_decision")
+  assert.equal(reviews, 2)
+  const planCalls = f.calls.filter((c) => c.context.环节 === "规划")
+  assert.equal(planCalls.length, 2)
+  assert.match(planCalls[1].context.人工意见 ?? "", /补充交互并验证/)
+  const reviewCall = f.calls.find((c) => c.context.环节 === "最终审查")!
+  assert.ok(reviewCall.context.材料.some((m) => m.环节 === "规划"))
+  assert.ok(reviewCall.context.材料.some((m) => m.环节 === "实现"))
+  await f.act("confirmFlow", f.review())
+  await f.idle()
+  assert.equal(f.run(), undefined)
+  await f.act("saveControls", { settings: { reviewer: false, reviewRounds: 2 }, revision: f.flow().revision })
+  assert.ok(!f.flow().spec.steps.some((s) => s.id === "auto-review"))
+})
 test("最终审查达到轮数上限后进入人工验收", async (t) => {
   const spec = team(1)
   spec.steps = [
