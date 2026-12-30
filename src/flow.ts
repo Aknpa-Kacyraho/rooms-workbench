@@ -183,6 +183,34 @@ function nextWorkers(spec: Blueprint, idx: number) {
   )
   return spec.sessions.filter((m) => m.role && steps.some((t) => t.roles.includes(m.role!)))
 }
+function normalizeAssignees(spec: Blueprint, idx: number, body: string) {
+  const workers = nextWorkers(spec, idx)
+  const names = new Set(workers.map((x) => x.name))
+  const byRole = new Map<string, string[]>()
+  for (const worker of workers) {
+    const role = spec.roles.find((r) => r.id === worker.role)?.name
+    if (!role || names.has(role)) continue
+    byRole.set(role, [...(byRole.get(role) ?? []), worker.name])
+  }
+  const alias = new Map<string, string>()
+  for (const [role, seats] of byRole) if (seats.length === 1) alias.set(role, seats[0])
+  if (!alias.size) return body
+  return body
+    .split("\n")
+    .map((line) => {
+      const hit = line.match(/^(\s*)TASK\s+(\{.*\})\s*$/)
+      if (!hit) return line
+      try {
+        const item = JSON.parse(hit[2])
+        if (typeof item?.to !== "string" || !alias.has(item.to)) return line
+        item.to = alias.get(item.to)
+        return hit[1] + "TASK " + JSON.stringify(item)
+      } catch {
+        return line
+      }
+    })
+    .join("\n")
+}
 function assignmentIssue(spec: Blueprint, idx: number, body: string) {
   const workers = nextWorkers(spec, idx)
   if (!workers.length) return
@@ -247,7 +275,7 @@ export function flowPrompt(s: RoomService, e: DeliveryEnvelope) {
   const policy = limits(s.store, e.roomId)
   const mode =
     step.kind === "plan"
-      ? '本轮担任主策，给出可落地的分工、接口、步骤、文件边界和验收标准，不修改文件。按现有岗位覆盖、重叠和负载主动提出精简的团队优化建议。如用户明确要求新增岗位或执行者（例如“要 4 个执行者”），或确有岗位缺口，逐行输出 STAFF {"name":"新岗位名","duty":"职责","reason":"缺口和收益","count":1}：工作台会立即创建岗位和独立会话并加入本步之后的执行步骤，默认沿用你的工具、模型和强度，也可在 STAFF 中用 runtime、model、effort 指定；要求 N 个时用 count=N 或逐行输出。按会话名单明确分工，不同会话不要写同一文件。先写共用约定和必要的团队优化建议。若下一步是多人执行，必须覆盖后续分工中的全部会话（包括新增岗位对应的会话名，会话名通常等于岗位名，重名时自动加序号），为每位执行者单独一行输出 TASK {"to":"准确会话名","text":"详细步骤、范围、接口、验证"}，每人只看共用约定和自己的 TASK。'
+      ? '本轮担任主策，给出可落地的分工、接口、步骤、文件边界和验收标准，不修改文件。按现有岗位覆盖、重叠和负载主动提出精简的团队优化建议。如用户明确要求新增岗位或执行者（例如“要 4 个执行者”），或确有岗位缺口，逐行输出 STAFF {"name":"新岗位名","duty":"职责","reason":"缺口和收益","count":1}：工作台会立即创建岗位和独立会话并加入本步之后的执行步骤，默认沿用你的工具、模型和强度，也可在 STAFF 中用 runtime、model、effort 指定；要求 N 个时用 count=N 或逐行输出。按会话名单明确分工，不同会话不要写同一文件。先写共用约定和必要的团队优化建议。若下一步是多人执行，必须覆盖 `后续分工` 中列出的全部会话（包括新增岗位对应的会话名，会话名通常等于岗位名，重名时自动加序号），为每位执行者单独一行输出 TASK {"to":"准确会话名","text":"详细步骤、范围、接口、验证"}，`to` 必须原样使用 `后续分工` 里的 `会话` 名称，不要用岗位名代替会话名；每人只看共用约定和自己的 TASK。不得因为团队精简建议而省略现有会话的 TASK；即使某岗位本轮无需改动，也要分配只读核查、数据核对或待命确认类任务并写明边界，漏写会导致流程暂停。'
       : step.kind === "summary"
         ? "只根据材料汇总关键改动、验证证据和风险。不调用工具、不复查代码，控制在 400 字内。"
         : '涉及文件修改时必须实际调用工具写入并核对文件存在。按岗位和指令执行并自测，报告改动、验证、风险。完成后可将你负责的文件用 git add + git commit 提交到当前本地分支（不要 push，不要提交或暂存其他会话的文件；遇到并发冲突不要强行处理，在交付里说明）。若产出可运行的程序或网页，请把可直接打开的入口文件（例如 .exe、.bat、dist/index.html）一并写进 FILES，验收时会直接提供运行按钮。末尾单独一行 FILES 后跟改动的相对路径 JSON 数组，例如 FILES ["src/main.ts"]。遇阻请以 BLOCKED 开头说明。'
@@ -282,7 +310,10 @@ export function flowPrompt(s: RoomService, e: DeliveryEnvelope) {
       同批: peers.map((p) => p.name),
       后续分工:
         workers.length && step.kind === "plan"
-          ? workers.map((p) => [p.name, spec.roles.find((r) => r.id === p.role)?.name])
+          ? workers.map((p) => ({
+              会话: p.name,
+              岗位: spec.roles.find((r) => r.id === p.role)?.name,
+            }))
           : undefined,
       分工纠正:
         step.kind === "plan"
@@ -849,6 +880,7 @@ export async function flowReply(
       failedStaff = staff
     }
   }
+  if (e.metadata.purpose === "plan") body = normalizeAssignees(design(db, e.roomId)!.spec, idx, body)
   if (!valid()) return
   const display =
     e.metadata.purpose === "plan"

@@ -418,6 +418,18 @@ test("不完整分工在派工前暂停，恢复后仅投递各自任务", async
   )
 })
 
+test("规划把岗位名写成唯一会话的别名时自动校正，不再误暂停", async (t) => {
+  const f = await setup(t, team(1), async ({ context }) => {
+    if (context.环节 === "规划") return 'TASK {"to":"研发","text":"实现并自测"}'
+    return context.环节 + "完成"
+  })
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "waiting_decision")
+  assert.equal(f.calls.length, 2)
+  assert.equal(f.calls[1].context.会话, "开发0")
+  assert.equal(f.calls[1].context.材料[0].摘要, "实现并自测")
+})
 test("八人交付只退回一人，保留七份成果，纠正意见不传给下游", async (t) => {
   const f = await setup(t, team(8), async ({ context }) => context.会话 + (context.人工意见 ? "修订" : "原稿"))
   await f.start()
