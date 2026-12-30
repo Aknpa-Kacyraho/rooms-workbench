@@ -58,6 +58,7 @@ const name = (id) => esc(member(id)?.name || "已离开成员")
 const tool = (r) => data.tools.find((t) => t.runtime === r)
 const state = {
   assigned: "已指派",
+  paused: "已暂停",
   running: "进行中",
   review: "待审核",
   done: "已完成",

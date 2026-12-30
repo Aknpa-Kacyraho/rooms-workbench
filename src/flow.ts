@@ -1038,6 +1038,7 @@ export async function launchFlow(s: RoomService, id: string, goal: string, revis
   const total = spec.steps.reduce((n, step) => n + targets(spec, step).length, 0)
   const run = s.startRun(id, goal, {
     maxAutoWakes: Math.max(total, 30),
+    maxChainWakes: Math.max(total, 30),
     maxConcurrentWakes: limits(s.store, id).parallel,
   })
   s.store.run("INSERT INTO flow_runs(run) VALUES(?)", run.id)

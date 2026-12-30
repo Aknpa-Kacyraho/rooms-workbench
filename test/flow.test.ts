@@ -418,6 +418,22 @@ test("不完整分工在派工前暂停，恢复后仅投递各自任务", async
   )
 })
 
+test("并行度 8 时 9 个执行会话全部派工，不被单链唤醒预算截断", async (t) => {
+  const f = await setup(t, team(9), async ({ context }) => {
+    if (context.环节 === "规划")
+      return Array.from({ length: 9 }, (_, i) => `TASK ${JSON.stringify({ to: "开发" + i, text: "任务" + i })}`).join("\n")
+    return context.环节 + "完成"
+  })
+  await f.act("saveControls", { settings: { parallel: 8 }, revision: f.flow().revision })
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "waiting_decision")
+  assert.equal(f.calls.length, 10)
+  assert.deepEqual(
+    f.calls.slice(1).map((x) => x.context.会话).sort(),
+    ["开发0", "开发1", "开发2", "开发3", "开发4", "开发5", "开发6", "开发7", "开发8"].sort(),
+  )
+})
 test("规划把岗位名写成唯一会话的别名时自动校正，不再误暂停", async (t) => {
   const f = await setup(t, team(1), async ({ context }) => {
     if (context.环节 === "规划") return 'TASK {"to":"研发","text":"实现并自测"}'
