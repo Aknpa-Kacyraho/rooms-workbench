@@ -1,4 +1,7 @@
-﻿Rooms 0.11.0 · Windows x64
+﻿Rooms 0.12.0 · Windows x64
+
+升级前请退出旧版并备份 data 和 projects。旧版已暂停的流程请检查后手动恢复。
+切换房间会保留当前窗口内的草稿和附件，关闭窗口前请先发送或另行保存。
 
 完整解压到可写的本地文件夹，双击 Rooms.exe。请保留 runtime、src、web 文件夹。
 本机需安装 Microsoft Edge。工作台内置 Node.js，无需另装。
