@@ -12,7 +12,7 @@ function quickStart() {
   modal(
     "快速开始",
     `<form id="q-form"><p>先用两个独立会话完成一次小任务。主策制定方案，执行者完成并自测，最后由你验收。</p>
- ${input("房间名称", "name", "我的第一支团队")}${input("可信项目目录", "directory", data.workspace)}
+ ${input("房间名称", "name", uiLanguage.translate("我的第一支团队"))}${input("可信项目目录", "directory", data.workspace)}
  <div class="rc-cols">${picker("lead", "01　主策", available[0].runtime)}${picker("work", "02　执行者", available.at(-1).runtime)}</div>
  <p>这一步只创建团队，不调用模型。启动前可在运行设置配置 Git 隔离、验证命令和预算。</p>
  <footer><button type="submit" class="primary">创建团队</button></footer></form>`,
@@ -27,14 +27,14 @@ function quickStart() {
       logins = []
     for (const id of ["lead", "work"]) {
       const lead = id === "lead",
-        name = lead ? "主策" : "执行者"
+        name = uiLanguage.translate(lead ? "主策" : "执行者")
       const box = $("#q-" + id + "-model")
       spec.roles.push({
         id,
         name,
         parent: lead ? null : "lead",
         department: "",
-        duty: lead ? "拆解目标，明确文件边界、步骤、风险与验收标准。" : "按方案实现，提交差异、实测证据和遗留问题。",
+        duty: uiLanguage.translate(lead ? "拆解目标，明确文件边界、步骤、风险与验收标准。" : "按方案实现，提交差异、实测证据和遗留问题。"),
       })
       spec.sessions.push({ id, name, role: id, profile: id })
       spec.profiles.push({
@@ -71,7 +71,7 @@ function verificationView(state) {
  <pre>${esc((p.conflicts.length ? p.conflicts : p.files).join("\n"))}</pre>${p.conflicts.length ? "请在对应工作树解决冲突后重新检查，原项目尚未改动。" : ""}</details>`
       : "") +
     (v
-      ? `<details ${v.ok ? "" : "open"}><summary>${v.ok ? "验证通过" : "验证失败"} · 退出码 ${v.code ?? "无"} · ${v.durationMs} ms</summary><small>${esc(v.command)} · ${esc(new Date(v.startedAt).toLocaleString())}</small><pre>${esc([v.reason, v.log].filter(Boolean).join("\n") || "没有输出")}</pre></details>`
+      ? `<details ${v.ok ? "" : "open"}><summary>${v.ok ? "验证通过" : "验证失败"} · 退出码 ${v.code ?? "无"} · ${v.durationMs} ms</summary><small>${esc(v.command)} · ${esc(new Date(v.startedAt).toLocaleString(uiLanguage.locale))}</small><pre>${esc([v.reason, v.log].filter(Boolean).join("\n") || "没有输出")}</pre></details>`
       : "")
   )
 }

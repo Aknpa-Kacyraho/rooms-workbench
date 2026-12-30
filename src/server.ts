@@ -19,6 +19,11 @@ const key = randomBytes(32).toString("hex")
 const assets = new Map([
   ["/", "index.html"],
   ["/controls.js","controls.js"],
+  ["/i18n.js", "i18n.js"],
+  ["/i18n-studio.js", "i18n-studio.js"],
+  ["/i18n-controls.js", "i18n-controls.js"],
+  ["/i18n-errors.js", "i18n-errors.js"],
+  ["/i18n-main.js", "i18n-main.js"],
   ["/app.js", "app.js"],
   ["/org.js", "org.js"],
   ["/org.css", "org.css"],
@@ -62,6 +67,13 @@ const server = createServer(async (req, res) => {
       }
       const bytes = readFileSync(join(root, "web", file))
       res.writeHead(200, { "Content-Type": types[file.split(".")[1]] + "; charset=utf-8" })
+      if (file === "index.html") {
+        const row = app.store.get<{ language: string }>("SELECT language FROM ui_preferences WHERE id=1")
+        const language = row?.language === "en" || row?.language === "zh-CN" ? row.language : "system"
+        const culture = desktop && process.env.ROOMS_UI_CULTURE
+        const system = culture ? (culture === "zh" ? "zh" : "en") : ""
+        return res.end(bytes.toString().replace('data-language="system"', `data-language="${language}" data-system="${system}"`))
+      }
       return res.end(bytes)
     }
     if (req.method === "POST" && (req.url === "/api/upload" || req.url === "/upload")) {
@@ -108,6 +120,11 @@ const server = createServer(async (req, res) => {
       chunks.push(chunk)
     }
     const p = JSON.parse(Buffer.concat(chunks).toString())
+    if (p.op === "setLanguage") {
+      if (!["system", "zh-CN", "en"].includes(p.language)) return end(400, { error: "不支持的界面语言" })
+      app.store.run("INSERT OR REPLACE INTO ui_preferences(id,language) VALUES(1,?)", p.language)
+      return end(200, { language: p.language })
+    }
     end(200, await app.action(p))
   } catch (e) {
     const error =
@@ -125,6 +142,7 @@ server.on("error", () => {
 })
 server.listen(port, "127.0.0.1", async () => {
   app = await Workbench.open(join(root, "data"), join(root, "projects", "起始空间"))
+  app.store.exec("CREATE TABLE IF NOT EXISTS ui_preferences(id INTEGER PRIMARY KEY, language TEXT NOT NULL)")
   const timer = setInterval(() => app.service.escalateStalledTasks(), 30000)
   let closing = false
   const stop = async () => {

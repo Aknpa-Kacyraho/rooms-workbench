@@ -10,7 +10,7 @@ function autoSteps(spec) {
   const put = (name, kind, group) =>
     result.push({
       id: "auto-" + kind,
-      name,
+      name: uiLanguage.translate(name),
       kind,
       roles: group.map((r) => r.id),
       instruction: "",
@@ -33,10 +33,10 @@ function autoSteps(spec) {
   for (const depth of [...groups.keys()].sort((a, b) => b - a)) {
     result.push({
       id: "auto-summary-" + depth,
-      name: "第 " + (depth + 1) + " 层汇总",
+      name: uiLanguage.translate("第 " + (depth + 1) + " 层汇总"),
       kind: "summary",
       roles: groups.get(depth),
-      instruction: "归纳本组成员的交付、验证与遗留问题，不重新执行。",
+      instruction: uiLanguage.translate("归纳本组成员的交付、验证与遗留问题，不重新执行。"),
       input: "all",
     })
   }
@@ -87,6 +87,16 @@ function exampleTeam(mixed) {
     input: "all",
     instruction: "核对交付、记录风险和验证结果。",
   })
+  for (const role of spec.roles) {
+    role.name = uiLanguage.translate(role.name)
+    role.department = uiLanguage.translate(role.department)
+    role.duty = uiLanguage.translate(role.duty)
+  }
+  for (const session of spec.sessions) session.name = uiLanguage.translate(session.name)
+  for (const step of spec.steps) {
+    step.name = uiLanguage.translate(step.name)
+    step.instruction = uiLanguage.translate(step.instruction)
+  }
   return spec
 }
 
@@ -249,7 +259,7 @@ async function studio(edit = false, gallery = false, proposal = null) {
     const s = {
       id: newId(),
       role,
-      name: unique("sessions", label || uid("roles", role)?.name || "独立会话"),
+      name: unique("sessions", label || uid("roles", role)?.name || uiLanguage.translate("独立会话")),
       profile: null,
     }
     if (runtime) {
@@ -268,7 +278,7 @@ async function studio(edit = false, gallery = false, proposal = null) {
   function addRole(parent, label = "", duty = "", runtime = "") {
     const r = {
       id: newId(),
-      name: unique("roles", label || (parent ? "Worker" : spec.roles.length ? "负责人" : "Manager")),
+      name: unique("roles", label || (parent ? "Worker" : spec.roles.length ? uiLanguage.translate("负责人") : "Manager")),
       department: uid("roles", parent)?.department || "",
       duty,
       parent,
@@ -759,7 +769,7 @@ async function studio(edit = false, gallery = false, proposal = null) {
         hide()
         break
       case "newStep": {
-        const step = { id: newId(), name: "新步骤", kind: "work", roles: [], instruction: "", input: "previous" }
+        const step = { id: newId(), name: uiLanguage.translate("新步骤"), kind: "work", roles: [], instruction: "", input: "previous" }
         customize()
         spec.steps.push(step)
         selected.steps = step.id
@@ -954,7 +964,7 @@ function flowWelcome() {
     .map((m) => av(m.agent.runtime))
     .join(
       "",
-    )}</div><h1>${esc(d.room.name)}</h1><p>${f.spec.roles.length} 个岗位 · ${f.spec.sessions.length} 个会话 · ${f.spec.steps.length} 个步骤</p><div class="suggest">${btn("editStudio", icon("users", 16) + " 编辑团队", "", "st-line")}${btn("launch", icon("play", 15) + " 启动流程", "", "primary")}</div></div>`
+    )}</div><h1 translate="no">${esc(d.room.name)}</h1><p>${f.spec.roles.length} 个岗位 · ${f.spec.sessions.length} 个会话 · ${f.spec.steps.length} 个步骤</p><div class="suggest">${btn("editStudio", icon("users", 16) + " 编辑团队", "", "st-line")}${btn("launch", icon("play", 15) + " 启动流程", "", "primary")}</div></div>`
 }
 function flowPath(steps) {
   if (!steps.some((step) => step.dependsOn)) return "<p>" + esc(steps.map((step) => step.name).join(" → ")) + "</p>"
@@ -984,7 +994,7 @@ function flowSide() {
     : ""
   const edit = btn("editStudio", icon("sliders", 15) + (t ? " 查看设计" : " 编辑团队"), "", "plain")
   const status = t
-    ? `<div class="mode"><div><strong>${state[t.state]} · ${t.usedWakes} / ${t.maxAutoWakes} 次</strong><p>${esc(t.objective)}</p></div></div>`
+    ? `<div class="mode"><div><strong>${state[t.state]} · ${t.usedWakes} / ${t.maxAutoWakes} 次</strong><p translate="no">${esc(t.objective)}</p></div></div>`
     : ""
   const gate = f.waiting ? btn("gate", "查看交付并决定", "", "primary") : ""
   if (tab === "决策") return proposals + gate || empty("暂无待决定事项", "需要人工确认时，流程会在此等候。")
@@ -1096,7 +1106,7 @@ async function runFlowAction(op, id) {
       : ""
     modal(
       esc(step?.name || "交付验收"),
-      `<div id="st-gate" data-run="${d.run.id}" data-v="${f.version}">${qualityBanner()}${runnable}<p>${esc(step?.instruction || d.run.objective)}</p>
+      `<div id="st-gate" data-run="${d.run.id}" data-v="${f.version}">${qualityBanner()}${runnable}<p translate="no">${esc(step?.instruction || d.run.objective)}</p>
  ${f.spec.steps
    .slice(0, f.idx)
    .map((t, i) =>

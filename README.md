@@ -4,18 +4,18 @@
 
 Ask **Codex** to plan a feature, **OpenCode** to build the UI, and **DeepSeek Harness** to write the tests. Follow their work in one room, inspect the changes, and send a single task back for revision. You can also start with just one CLI.
 
-**[Download for Windows x64 (ZIP)](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/latest)** · [Direct download · v0.12.0](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/download/v0.12.0/Rooms-0.12.0-windows-x64.zip) · [Quick start](#quick-start) · [Run from source](#run-from-source)
+**[Download for Windows x64 (ZIP)](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/latest)** · [Direct download · v0.13.0](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/download/v0.13.0/Rooms-0.13.0-windows-x64.zip) · [Quick start](#quick-start) · [Run from source](#run-from-source)
 
-[![Rooms showing a planner assigning search and testing tasks to two agents, with the results awaiting review](docs/images/workbench.png)](docs/images/workbench.png)
+[![Rooms showing a planner assigning search and testing tasks to two agents, with the results awaiting review](docs/images/workbench-en.png)](docs/images/workbench-en.png)
 
-*Example project with simulated agent replies. The desktop UI is in Chinese. The steps below include the exact button labels.*
+*Example project with simulated agent replies. Rooms follows your Windows display language or browser language by default. Choose **Settings → Language** to switch between English, Simplified Chinese and the system default. The selection is saved locally.*
 
 ## Quick start
 
 1. **Prepare one tool.** Install and sign in to Codex CLI, OpenCode, or DeepSeek Harness. Check that it works in a terminal. The Windows package includes Node.js and requires Microsoft Edge.
-2. **Open Rooms.** Extract the entire ZIP to a writable folder and run `Rooms/Rooms.exe`. Check **工具与连接** (Tools & connections) in the lower left. If no tool appears, restart Rooms after installing the CLI.
+2. **Open Rooms.** Extract the entire ZIP to a writable folder and run `Rooms/Rooms.exe`. Check **Settings → Tools & connections** in the lower left. If no tool appears, restart Rooms after installing the CLI.
 3. **Create your team.** In **协作大厅** (Lobby), choose **快速开始** (Quick start). Pick a trusted project folder. Assign a planner and a worker, then select **创建团队** (Create team). Both roles can use the same CLI in separate sessions. Creating the team makes no model calls.
-4. **Run a small task.** Review permissions and limits in **运行设置** (Run settings). Choose **启动流程** (Start workflow), enter a goal like the one below, check the estimated calls, then select **开始执行** (Run).
+4. **Run a small task.** Review permissions and limits in **运行设置** (Run settings). Choose **启动流程** (Start workflow), enter a goal like the one below, check the estimated calls, then select **开始执行** (Start run).
 5. **Review the result.** Open **查看交付** (View delivery). Check the files and test evidence, then choose **确认验收** (Accept) or **退回** (Request changes) and select the step to redo.
 
 > **Try this in an empty folder**

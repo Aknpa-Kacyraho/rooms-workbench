@@ -1314,3 +1314,22 @@ select:focus-visible {
     scroll-behavior: auto !important;
   }
 }
+
+.language-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 14px;
+  margin-bottom: 20px;
+  background: var(--soft);
+  border-radius: 12px;
+}
+.language-setting select { width: auto; max-width: 100%; margin: 0; }
+html:lang(en) .offline .foot:before { content: "Disconnected"; }
+html:lang(en) #tabs button { font-size: 13px; }
+html:lang(en) #controls, html:lang(en) .suggest { flex-wrap: wrap; }
+html:lang(en) #controls { justify-content: flex-end; }
+html:lang(en) .st-foot, html:lang(en) .st-top { font-size: 13px; }
+html:lang(en) #hint { height: auto; }

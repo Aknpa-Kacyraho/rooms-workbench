@@ -97,8 +97,8 @@ window.addEventListener("beforeunload", (e) => {
   e.preventDefault()
   e.returnValue = true
 })
-const dayFormat = new Intl.DateTimeFormat("zh-CN")
-const timeFormat = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit" })
+let dayFormat = new Intl.DateTimeFormat(uiLanguage.locale)
+let timeFormat = new Intl.DateTimeFormat(uiLanguage.locale, { hour: "2-digit", minute: "2-digit" })
 const time = (t) => timeFormat.format(new Date(t))
 function toast(t) {
   const msg = $("#toast")
@@ -203,7 +203,7 @@ function render(next) {
         btn(
           "switch",
           icon("hash") +
-            `<span>${esc(r.name)}</span>` +
+            `<span${r.name === "协作大厅" ? "" : ' translate="no"'}>${esc(r.name)}</span>` +
             (r.pending ? `<em>${r.pending}</em>` : r.active ? '<i class="dot"></i>' : ""),
           r.id,
           "room-item" + (r.id === room ? " selected" : ""),
@@ -216,7 +216,7 @@ function render(next) {
   put("#connected", data.tools.filter((t) => t.path).length + "/3")
   if (!key) {
     const foot = $("nav .foot")
-    foot.dataset.idle ??= foot.innerHTML
+    foot.dataset.idle ??= foot.innerHTML.replace("Local workspace", "本地工作台")
     put(
       "nav .foot",
       data.activeJobs ? '<span class="dot"></span>' + data.activeJobs + " 项任务 · 关窗将停止" : foot.dataset.idle,
@@ -224,7 +224,7 @@ function render(next) {
   }
   put(
     "#head",
-    `<div><strong>${esc(r.name)}</strong><span class="badge">${arch ? "已归档" : d.flow ? "自定义流程" : d.lean ? "精简协作" : managed ? "管理模式" : "自由模式"}</span></div><button data-do="project" title="${esc(d.directory)}">${icon("folder", 14)}<span>${esc(d.directory)}</span></button>`,
+    `<div><strong${r.name === "协作大厅" ? "" : ' translate="no"'}>${esc(r.name)}</strong><span class="badge">${arch ? "已归档" : d.flow ? "自定义流程" : d.lean ? "精简协作" : managed ? "管理模式" : "自由模式"}</span></div><button data-do="project" title="${esc(d.directory)}">${icon("folder", 14)}<span>${esc(d.directory)}</span></button>`,
   )
   const auto = paused || limit || !d.run ? "resume" : "pause"
   put(
@@ -393,12 +393,15 @@ function messages(row) {
       sys = m.senderKind === "system"
     const who = member(m.senderMemberId)
     const receipts = receiptsByMessage.get(m.id) || []
+    const body = human && d.flow && d.run && m.text === "启动流程 · " + d.run.objective
+      ? uiLanguage.translate("启动流程") + " · " + esc(d.run.objective)
+      : esc(m.text)
     if (date) row("day-" + m.id, date, false)
     row(
       m.id,
       `<article id="msg-${esc(m.id)}" class="${sys ? "system" : ""}">${sys ? '<b class="avatar sys">' + icon("spark") + "</b>" : av(human ? "me" : who?.agent.runtime || "old")}<div><div class="by"><strong>${human ? "我" : sys ? "Rooms" : name(m.senderMemberId)}</strong><time>${time(m.createdAt)}</time>${btn("copy", icon("copy", 15), m.id, "small", "复制内容")}${!d.room.archivedAt && !sys ? btn("quote", "引用", m.id, "small") : ""}${human && !d.room.archivedAt && replyCounts.get(m.id) >= 2 ? btn("combine", "汇总回复", m.id, "small") : ""}${who && !who.leftAt && !d.room.archivedAt && !(d.flow && d.run) ? btn("reply", "@ 回复", who.id, "small") : ""}</div>
  ${m.targets.length ? `<div class="mentions">${m.targets.map((id) => "@" + name(id)).join("　")}</div>` : ""}
- <div class="text">${esc(m.text)}</div>${receipts.length ? `<div class="receipts">${receipts.map((x) => `<span class="${x.state}">${name(x.memberId)} · ${state[x.state]}</span>`).join("")}</div>` : ""}</div></article>`,
+ <div class="text">${body}</div>${receipts.length ? `<div class="receipts">${receipts.map((x) => `<span class="${x.state}">${name(x.memberId)} · ${state[x.state]}</span>`).join("")}</div>` : ""}</div></article>`,
       true,
     )
   }
@@ -907,8 +910,11 @@ async function click(op, id) {
       break
     case "tools":
       modal(
-        "工具与连接",
-        `<p>使用本机安装的工具。检测到程序仅表示可启动，账户和模型连接在实际发消息时验证。</p>` +
+        "设置与连接",
+        `<label class="language-setting">界面语言 / Language<select id="ui-language">
+          <option value="system">跟随系统 / System</option>
+          <option value="zh-CN">简体中文</option><option value="en">English</option>
+        </select></label><h3>工具与连接</h3><p>使用本机安装的工具。检测到程序仅表示可启动，账户和模型连接在实际发消息时验证。</p>` +
           data.tools
             .map(
               (t) =>
@@ -917,6 +923,7 @@ async function click(op, id) {
             .join("") +
           "<p>已登录 DeepSeek 桌面版时，可在成员详情中选择使用已保存的登录。工作台不保存密钥。</p>",
       )
+      $("#ui-language").value = uiLanguage.preference
       break
 
     case "create":
@@ -1058,7 +1065,9 @@ async function click(op, id) {
       const task = d.tasks.find((t) => t.id === id)
       if (!$("#input").value)
         $("#input").value =
-          "请核对任务「" + task.objective + "」的当前情况，并按本轮协作格式用 report 汇报真实结果、验证证据或阻塞原因。"
+          uiLanguage.locale === "en"
+            ? "Check the current status of “" + task.objective + "” and use report to provide results, evidence or blockers."
+            : "请核对任务「" + task.objective + "」的当前情况，并按本轮协作格式用 report 汇报真实结果、验证证据或阻塞原因。"
       target(task.assignedToMemberId)
       break
     }
@@ -1071,7 +1080,7 @@ async function click(op, id) {
           : [origin, ...d.messages.filter((m) => m.parentMessageId === id && m.senderKind === "member")]
       const quote = list
         .map(
-          (m) => "【" + (m.senderKind === "human" ? "我" : member(m.senderMemberId)?.name || "成员") + "】\n" + m.text,
+          (m) => "【" + (m.senderKind === "human" ? uiLanguage.translate("我") : member(m.senderMemberId)?.name || uiLanguage.translate("成员")) + "】\n" + m.text,
         )
         .join("\n\n")
       const box = $("#input")
@@ -1079,7 +1088,7 @@ async function click(op, id) {
         (box.value ? box.value + "\n\n" : "") +
         quote +
         "\n\n" +
-        (op === "combine" ? "请综合上述回复，列出共识、分歧和你建议的下一步。" : "")
+        (op === "combine" ? uiLanguage.translate("请综合上述回复，列出共识、分歧和你建议的下一步。") : "")
       if (content.length > 64000) return toast("引用内容过长，请复制所需部分")
       box.value = content
       box.dispatchEvent(new Event("input"))
@@ -1102,7 +1111,7 @@ async function click(op, id) {
     case "latest":
       return bottom(true)
     case "prompt":
-      $("#input").value = id.replaceAll("\\n", "\n")
+      $("#input").value = uiLanguage.translate(id).replaceAll("\\n", "\n")
       $("#input").focus()
       hint()
       break
@@ -1225,6 +1234,12 @@ $("#modal").addEventListener("click", (e) => {
 })
 matchMedia("(max-width: 1060px)").addEventListener("change", closeSides)
 matchMedia("(max-width: 780px)").addEventListener("change", closeSides)
+uiLanguage.init()
+window.addEventListener("rooms-language", () => {
+  dayFormat = new Intl.DateTimeFormat(uiLanguage.locale)
+  timeFormat = new Intl.DateTimeFormat(uiLanguage.locale, { hour: "2-digit", minute: "2-digit" })
+  if (data) render(data)
+})
 refresh()
 setInterval(refresh, 1800)
 

@@ -103,9 +103,9 @@ function teamDialog() {
     data.tools.map((t) => option(t.runtime, t.name + (t.path ? "" : "（未找到）"), current)).join("")
   const seat = (runtime, name, job, duty, parent = -1) => ({
     runtime,
-    name,
-    job,
-    duty,
+    name: uiLanguage.translate(name),
+    job: uiLanguage.translate(job),
+    duty: uiLanguage.translate(duty),
     parent,
     model: "",
     effort: "",
