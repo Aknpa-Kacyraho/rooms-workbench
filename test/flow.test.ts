@@ -418,6 +418,17 @@ test("不完整分工在派工前暂停，恢复后仅投递各自任务", async
   )
 })
 
+test("执行步骤说明本地提交可选，提交失败不应阻塞交付", async (t) => {
+  const f = await setup(t, team(1), async ({ context, input }) => {
+    if (context.环节 === "规划") return 'TASK {"to":"开发0","text":"实现并自测"}'
+    if (context.环节 === "实现") assert.match(input.prompt, /不要把提交失败当作任务阻塞或输出 BLOCKED/)
+    return context.环节 + "完成"
+  })
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "waiting_decision")
+  assert.equal(f.calls.length, 2)
+})
 test("并行度 8 时 9 个执行会话全部派工，不被单链唤醒预算截断", async (t) => {
   const f = await setup(t, team(9), async ({ context }) => {
     if (context.环节 === "规划")

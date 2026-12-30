@@ -2,6 +2,10 @@
 
 [返回中文首页](../README.zh-CN.md) · [全部版本](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases)
 
+## 0.13.5 更新
+
+- 执行步骤提示明确本地 `git add/commit` 是可选交付步骤：遇到 `.git/index.lock` 并发锁、权限或冲突失败时，不得反复争抢、不得输出 `BLOCKED` 中止流程；保留工作区改动并照常交付即可，避免并行岗位因提交冲突假阻塞。
+
 ## 0.13.4 更新
 
 - 修复流程单链自动唤醒上限固定为 6 的问题：并行度设为 8 时 8 人以上的执行步骤会因 `chain_budget_exhausted` 只启动前 6 个会话并暂停。现在流程启动时同步放宽单链唤醒预算，可一次派工全部并行岗位。
