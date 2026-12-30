@@ -501,7 +501,11 @@ function isAutoSteps(steps: Blueprint["steps"]) {
   )
 }
 function isQaRole(role: Blueprint["roles"][number]) {
-  return /测试|质量|QA|质检|质量审计/i.test(role.name + " " + role.duty)
+  return (
+    /测试|质量|QA|质检/i.test(role.name) ||
+    /^(QA|测试|质量)/i.test(role.duty.trim()) ||
+    /独立测试|质量审计|回归测试|验收报告/.test(role.duty)
+  )
 }
 export function ensureStaffingSteps(spec: Blueprint) {
   if (!isAutoSteps(spec.steps)) return false
