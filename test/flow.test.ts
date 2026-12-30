@@ -477,8 +477,8 @@ test("自定义工作流开启最终审查官也会插入最终审查并支持�
     if (context.环节 === "最终审查") {
       reviews++
       if (reviews === 1)
-        return 'VERDICT {"pass":false,"summary":"玩法不足","issues":["缺少交互"],"instructions":"补充交互并验证"}'
-      return 'VERDICT {"pass":true,"summary":"通过","issues":[],"instructions":""}'
+        return '审查结论：未满足用户要求\n```json\nVERDICT {"pass":false,"summary":"玩法不足","issues":["缺少交互"],"instructions":"补充交互并验证"}\n```'
+      return '```VERDICT {"pass":"true","summary":"通过","issues":[],"instructions":""}```'
     }
     return context.环节 + "完成"
   })

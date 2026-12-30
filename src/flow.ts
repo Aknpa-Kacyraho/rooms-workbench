@@ -966,13 +966,21 @@ export async function flowReply(
   if (stepDef?.id === "auto-review") {
     const kept: string[] = []
     for (const line of text.split(/\r?\n/)) {
-      const hit = line.match(/^\s*VERDICT\s+(\{.*\})\s*$/)
+      const candidate = line
+        .trim()
+        .replace(/^`{3}(?:json)?\s*/i, "")
+        .replace(/\s*`{3}$/, "")
+        .replace(/^`/, "")
+        .replace(/`$/, "")
+      const hit = candidate.match(/^VERDICT\s+(\{.*\})$/)
       if (hit) {
         try {
           const value = JSON.parse(hit[1])
-          if (typeof value?.pass === "boolean") {
+          const pass =
+            value?.pass === true || value?.pass === "true" ? true : value?.pass === false || value?.pass === "false" ? false : null
+          if (pass !== null) {
             verdict = {
-              pass: value.pass,
+              pass,
               summary: typeof value.summary === "string" ? value.summary.trim() : "",
               issues: Array.isArray(value.issues) ? value.issues.map((item: unknown) => String(item)) : [],
               instructions: typeof value.instructions === "string" ? value.instructions.trim() : "",
