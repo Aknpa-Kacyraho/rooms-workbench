@@ -1140,15 +1140,16 @@ export async function flowReply(
             )?.body ?? ""
           : ""
       const feedback = clip([verdict.summary, ...verdict.issues, verdict.instructions].filter(Boolean).join("\n"), 2000)
-      if (valid())
-        db.transaction(() => {
-          db.run("INSERT OR REPLACE INTO flow_review_rounds(run,rounds) VALUES(?,?)", run.id, nextRound)
-          db.run("DELETE FROM flow_results WHERE run=?", run.id)
-          db.run("DELETE FROM flow_corrections WHERE run=?", run.id)
-          if (planMember) db.run("INSERT OR REPLACE INTO flow_revisions VALUES(?,?,?,?,?)", run.id, planIdx, planMember, feedback, clip(oldPlan, 8000))
-          db.run("UPDATE flow_runs SET idx=?,note=?,version=version+1 WHERE run=?", planIdx, feedback, run.id)
-          db.run("UPDATE runs SET state='running',updated_at=? WHERE id=?", Date.now(), run.id)
-        })
+      if (!valid()) return
+      db.transaction(() => {
+        db.run("INSERT OR REPLACE INTO flow_review_rounds(run,rounds) VALUES(?,?)", run.id, nextRound)
+        db.run("DELETE FROM flow_results WHERE run=? AND idx>=?", run.id, planIdx)
+        db.run("DELETE FROM flow_revisions WHERE run=? AND idx>=?", run.id, planIdx)
+        db.run("DELETE FROM flow_corrections WHERE run=?", run.id)
+        if (planMember) db.run("INSERT OR REPLACE INTO flow_revisions VALUES(?,?,?,?,?)", run.id, planIdx, planMember, feedback, clip(oldPlan, 8000))
+        db.run("UPDATE flow_runs SET idx=?,note=?,version=version+1 WHERE run=?", planIdx, feedback, run.id)
+        db.run("UPDATE runs SET state='running',updated_at=? WHERE id=?", Date.now(), run.id)
+      })
       await status(
         s,
         e.roomId,
@@ -1290,14 +1291,18 @@ export async function launchFlow(s: RoomService, id: string, goal: string, revis
   const row = design(s.store, id)!
   if (row.revision !== revision) throw Error("团队已更新，请重新确认")
   const raw = structuredClone(row.spec)
-  if (ensureStaffingSteps(raw, !!limits(s.store, id).reviewer))
+  const rules = limits(s.store, id)
+  if (ensureStaffingSteps(raw, !!rules.reviewer))
     s.store.run("UPDATE designs SET spec=? WHERE room=?", JSON.stringify(raw), id)
   const spec = normalize(raw, true)
   const total = spec.steps.reduce((n, step) => n + targets(spec, step).length, 0)
+  const hasReview = spec.steps.some((step) => step.id === "auto-review")
+  const reviewRounds = Math.min(12, Math.max(1, rules.reviewRounds ?? 3))
+  const budget = Math.min(1000, Math.max(total * (hasReview ? 1 + reviewRounds : 1), 30))
   const run = s.startRun(id, goal, {
-    maxAutoWakes: Math.max(total, 30),
-    maxChainWakes: Math.max(total, 30),
-    maxConcurrentWakes: limits(s.store, id).parallel,
+    maxAutoWakes: budget,
+    maxChainWakes: budget,
+    maxConcurrentWakes: rules.parallel,
   })
   s.store.run("INSERT INTO flow_runs(run) VALUES(?)", run.id)
   await s.sendMessage({ roomId: id, senderKind: "human", passive: true, text: "启动流程 · " + goal })
