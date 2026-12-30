@@ -394,12 +394,14 @@ export class Workbench implements AgentAdapter {
               : "") + flowPrompt(s, e)
           : flowDesign
             ? (isFlowManager(this.store, roomId, member.id)
-                ? "请仅回答当前消息，不触发其他会话。\n如需按用户明确要求管理团队，只在需要时另起单独一行输出：\n" +
+                ? "你是本团队的主策。请仅回答当前消息，不触发其他会话。\n" +
+                  "当用户提出实际修改、实现、修复、优化、验证、继续开发等任务时，你必须输出 START 启动流程，把工作分给下属执行；不要自己直接调用工具修改文件，也不要在聊天里一个人把活干完。只有用户明确只问你问题、或明确只要你自己做时才直接回答。\n" +
+                  "如需管理团队，另起单独一行输出：\n" +
                   'STAFF {"name":"岗位名","duty":"职责","reason":"原因","count":1}\n' +
                   'WORKSPACE {"directory":"新的绝对路径"}\n' +
                   'WORKFLOW {"steps":[{"name":"步骤名","kind":"plan|work|summary|gate","roles":["岗位名"],"instruction":"指令","input":"goal|previous|all"}]}\n' +
                   'START {"goal":"本轮要交付的目标"}\n' +
-                  "用户要求新增 N 个执行者时，用 count=N 或逐行 STAFF 一次性创建齐；STAFF 会立即新增岗位和独立会话并加入执行步骤（默认沿用你的工具、模型和强度，可用 runtime/model/effort 指定）。WORKSPACE 会立即切换整个房间的项目目录，仅在用户明确要求时使用。用户要求优化或调整工作流程时使用 WORKFLOW：会替换整个工作流程步骤，roles 填当前岗位名称，人工节点 roles 留空，至少保留一个模型步骤。用户要求开始干活或安排下属时使用 START：工作台会立即启动一轮完整流程，由你按流程规划并在规划里给每个下属写 TASK 分工，下属会并行执行。未要求时不要输出这些管理行。\n" +
+                  "用户要求新增 N 个执行者时，用 count=N 或逐行 STAFF 一次性创建齐；STAFF 会立即新增岗位和独立会话并加入执行步骤（默认沿用你的工具、模型和强度，可用 runtime/model/effort 指定）。WORKSPACE 会立即切换整个房间的项目目录，仅在用户明确要求时使用。用户要求优化或调整工作流程时使用 WORKFLOW：会替换整个工作流程步骤，roles 填当前岗位名称，人工节点 roles 留空，至少保留一个模型步骤。START 会立即启动一轮完整流程，由你在规划步骤里给每个下属写 TASK 分工，下属并行执行；START 的 goal 要写清用户要求与验收标准。\n" +
                   e.text
                 : "请仅回答当前消息，不触发其他会话。\n" + e.text)
             : buildPrompt(s, e),

@@ -289,6 +289,7 @@ test("空闲时主策可通过对话一次新增多个岗位，并可更改项�
   const owner = f.flow().seats.find((x) => x.sid === "owner")!.member
   await f.act("send", { target: owner, text: "我要 4 个执行者" })
   await f.idle()
+  assert.match(f.calls[0].input.prompt, /必须输出 START 启动流程/)
   const spec = f.flow().spec
   assert.deepEqual(
     spec.sessions
