@@ -848,6 +848,8 @@ function failure(detail: string, code: number | null) {
     return "认证失败，请检查此工具的登录状态或模型配置"
   if (/rate.limit|429|quota|limit reached|credit|balance|余额/i.test(detail))
     return "请求受限或额度不足，请检查模型账户"
+  if (/overloaded|capacity|temporarily unavailable|service unavailable|try again later|exceeded/i.test(detail))
+    return "请求受限或额度不足，请检查模型账户"
   if (/session|thread|resume|会话/i.test(detail)) return "会话续接失败，请检查会话 ID、占用情况和项目目录"
   if (/connect|fetch failed|network|timeout/i.test(detail)) return "连接模型服务失败，请检查网络及服务地址"
   if (/model|provider/i.test(detail)) return "请检查此工具的默认模型和服务商设置"

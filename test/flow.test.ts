@@ -359,6 +359,8 @@ test("只有主策的自动流程在增岗后补齐执行步骤，对话 START �
     [
       ["制定方案", "plan"],
       ["分工执行", "work"],
+      ["集成构建", "work"],
+      ["最终复验", "work"],
       ["交付验收", "gate"],
     ],
   )
@@ -368,8 +370,49 @@ test("只有主策的自动流程在增岗后补齐执行步骤，对话 START �
   const workCalls = f.calls.filter((c) => c.context.环节 === "分工执行")
   assert.deepEqual(workCalls.map((c) => c.context.会话).sort(), ["开发0", "新同事"])
   assert.equal(workCalls.find((c) => c.context.会话 === "新同事")!.context.材料[0].摘要, "共享约定\n负责辅助实现")
+  const integrate = f.calls.find((c) => c.context.环节 === "集成构建")!
+  const finalQa = f.calls.find((c) => c.context.环节 === "最终复验")!
+  assert.equal(integrate.context.会话, "规划人")
+  assert.match(integrate.context.指令, /最终可运行入口/)
+  assert.match(finalQa.context.指令, /与上一轮验收对象不同时必须完整重跑/)
+  assert.ok(f.calls.indexOf(integrate) > Math.max(...workCalls.map((c) => f.calls.indexOf(c))))
+  assert.ok(f.calls.indexOf(finalQa) > f.calls.indexOf(integrate))
 })
 
+test("自动流程规划中增岗会重建工作流，新岗位并入执行并保留集成构建与最终复验", async (t) => {
+  const spec = team(1)
+  spec.steps = [
+    { id: "auto-plan", name: "制定方案", kind: "plan", roles: ["lead"], instruction: "", input: "goal" },
+    { id: "auto-gate", name: "交付验收", kind: "gate", roles: [], instruction: "", input: "previous" },
+  ]
+  const f = await setup(t, spec, async ({ context }) => {
+    if (context.环节 === "制定方案")
+      return (
+        'STAFF {"name":"测试员","duty":"独立测试与质量审计","reason":"需要独立复验"}\n' +
+        'TASK {"to":"开发0","text":"负责实现"}\n' +
+        'TASK {"to":"测试员","text":"编写验收用例"}'
+      )
+    return context.环节 + "完成"
+  })
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "waiting_decision")
+  assert.deepEqual(
+    f.flow().spec.steps.map((s) => [s.name, s.kind]),
+    [
+      ["制定方案", "plan"],
+      ["分工执行", "work"],
+      ["集成构建", "work"],
+      ["最终复验", "work"],
+      ["交付验收", "gate"],
+    ],
+  )
+  const qaSeat = f.flow().spec.sessions.find((s) => s.name === "测试员")!
+  assert.ok(f.flow().spec.steps[3].roles.includes(qaSeat.role))
+  assert.deepEqual(f.calls.filter((c) => c.context.环节 === "分工执行").map((c) => c.context.会话).sort(), ["开发0", "测试员"].sort())
+  assert.equal(f.calls.find((c) => c.context.环节 === "集成构建")!.context.会话, "规划人")
+  assert.equal(f.calls.find((c) => c.context.环节 === "最终复验")!.context.会话, "测试员")
+})
 test("中层汇总仅使用本组的工作结果，其他组的内容不进入摘要会话", async (t) => {
   const spec = team(3)
   spec.roles.push({ id: "other", name: "其他组", department: "", duty: "", parent: null })
