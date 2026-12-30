@@ -173,7 +173,9 @@ function refreshOpencodeMeta() {
       const data = JSON.parse(text)
       if (data && typeof data === "object") {
         modelsDevMeta = data
-        opencodeMemo = undefined
+        if (opencodeMemo) {
+          opencodeMemo.catalog = parseOpencodeModels(opencodeMemo.output, opencodeMergedMeta(), opencodeGlobalConfig())
+        }
       }
     } catch {}
   }
@@ -216,7 +218,7 @@ function modelEfforts(meta: any): string[] {
   const options = Array.isArray(meta?.reasoning_options) ? meta.reasoning_options : []
   const effort = options.find((item: any) => item?.type === "effort" && Array.isArray(item.values))
   return effort
-    ? [...new Set(effort.values.filter((v: unknown): v is string => typeof v === "string" && !!v))]
+    ? [...new Set<string>(effort.values.filter((v: unknown): v is string => typeof v === "string" && !!v))]
     : []
 }
 function opencodeSource(provider: string, config: any): string {
@@ -224,7 +226,7 @@ function opencodeSource(provider: string, config: any): string {
   const named = config?.provider?.[provider]?.name || config?.providers?.[provider]?.name
   return typeof named === "string" && named.trim() ? named.trim() : provider
 }
-let opencodeMemo: { key: string; catalog: ModelChoice[] } | undefined
+let opencodeMemo: { key: string; output: string; catalog: ModelChoice[] } | undefined
 function opencodeMergedMeta(): any {
   return mergeOpencodeMeta(opencodeMeta(), modelsDevMeta)
 }
@@ -252,19 +254,20 @@ export function parseOpencodeModels(output: string, meta: any, config: any = {})
 function opencodeCatalog(): ModelChoice[] {
   const exe = detect("opencode") || ""
   const key =
-    exe + "|" + (process.env.XDG_CACHE_HOME || "") + "|" + (process.env.OPENCODE_CONFIG || "") + "|" + (modelsDevMeta ? "live" : "local")
+    exe + "|" + (process.env.XDG_CACHE_HOME || "") + "|" + (process.env.OPENCODE_CONFIG || "")
   if (opencodeMemo && opencodeMemo.key === key) return opencodeMemo.catalog
-  if (!modelsDevMeta) refreshOpencodeMeta()
-  let catalog: ModelChoice[] = []
+  let output = ""
   if (exe) {
     try {
       const [file, ...args] = command(exe, ["models"], "opencode")
       const result = spawnSync(file, args, { windowsHide: true, timeout: 15000, encoding: "utf8" })
       if (result.status === 0 && typeof result.stdout === "string")
-        catalog = parseOpencodeModels(result.stdout, opencodeMergedMeta(), opencodeGlobalConfig())
+        output = result.stdout
     } catch {}
   }
-  opencodeMemo = { key, catalog }
+  const catalog = output ? parseOpencodeModels(output, opencodeMergedMeta(), opencodeGlobalConfig()) : []
+  opencodeMemo = { key, output, catalog }
+  if (catalog.length && !modelsDevMeta && process.env.ROOMS_OFFLINE !== "1") refreshOpencodeMeta()
   return catalog
 }
 
@@ -767,6 +770,12 @@ function failure(detail: string, code: number | null) {
   return "未收到完整回复，退出码 " + (code ?? "未知") + "。请在同一目录检查工具的命令行配置"
 }
 
+export class TurnTimeoutError extends Error {
+  constructor(minutes: number) {
+    super("单轮超过 " + minutes + " 分钟，已停止")
+  }
+}
+
 export async function runCli(
   input: CliInput,
 ): Promise<{ session: string; text: string; usage?: Usage; usageTotal?: Usage }> {
@@ -846,11 +855,11 @@ export async function runCli(
   })
   const stream = new Stream()
   let detail = "",
-    reason = "",
     bytes = 0
-  const stop = (why: string) => {
+  let reason: Error | undefined
+  const stop = (why: string | Error) => {
     if (reason) return
-    reason = why
+    reason = typeof why === "string" ? Error(why) : why
     if (!child.pid || child.exitCode !== null) return
     if (win)
       spawnSync(join(process.env.SystemRoot!, "System32", "taskkill.exe"), ["/pid", String(child.pid), "/t", "/f"], {
@@ -867,7 +876,7 @@ export async function runCli(
   const cancel = () => stop("已停止")
   input.signal.addEventListener("abort", cancel, { once: true })
   const limit = input.timeoutMs && input.timeoutMs > 0 ? input.timeoutMs : 120 * 60 * 1000
-  const timer = setTimeout(() => stop("单轮超过 " + Math.round(limit / 60000) + " 分钟，已停止"), limit)
+  const timer = setTimeout(() => stop(new TurnTimeoutError(Math.round(limit / 60000))), limit)
   try {
     const code = await new Promise<number | null>((resolve, reject) => {
       child.once("error", () => reject(Error("无法启动命令，请检查路径、项目目录和执行权限")))
@@ -895,7 +904,7 @@ export async function runCli(
       })
       child.stdin.end(input.prompt + "\n")
     })
-    if (reason) throw Error(reason)
+    if (reason) throw reason
     if (restricted && code === 125) throw Error("Windows 权限隔离启动失败，已拒绝执行")
     if (code !== 0 || !stream.done || !stream.text?.trim() || !stream.session)
       throw Error(failure(stream.error + " " + detail, code))

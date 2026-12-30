@@ -26,6 +26,7 @@ import {
   detect,
   names,
   runCli,
+  TurnTimeoutError,
   selectionOptions,
   validateSelection,
   type Usage,
@@ -81,6 +82,11 @@ export class Workbench implements AgentAdapter {
     )
     initBlueprints(db)
     initFlow(db)
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS timeout_recovery(run TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE);
+      CREATE TRIGGER IF NOT EXISTS clear_timeout_recovery AFTER UPDATE OF state ON runs
+      BEGIN DELETE FROM timeout_recovery WHERE run=NEW.id; END;
+    `)
     for (const row of db.all<{ room: string; spec: string }>("SELECT room,spec FROM designs")) {
       try {
         const spec = JSON.parse(row.spec)
@@ -95,6 +101,7 @@ export class Workbench implements AgentAdapter {
     for (const roomId of new Set(interrupted.map((d) => d.room_id))) {
       const run = app.service.getActiveRun(roomId)
       if (run?.state === "running") app.service.pauseRun(run.id)
+      if (run) db.run("DELETE FROM timeout_recovery WHERE run=?", run.id)
       await app.service.sendMessage({
         roomId,
         senderKind: "system",
@@ -102,15 +109,10 @@ export class Workbench implements AgentAdapter {
       })
     }
     for (const row of db.all<{ id: string; room_id: string }>(
-      "SELECT r.id,r.room_id FROM runs r JOIN flow_runs f ON f.run=r.id WHERE r.state='paused'",
+      "SELECT r.id,r.room_id FROM timeout_recovery t JOIN runs r ON t.run=r.id JOIN flow_runs f ON f.run=r.id WHERE r.state='paused'",
     )) {
-      const recent = db.all<{ text: string }>(
-        "SELECT text FROM messages WHERE room_id=? AND sender_kind='system' ORDER BY created_at DESC LIMIT 4",
-        row.room_id,
-      )
-      if (!recent.some((m) => /单轮超过\s*\d+\s*分钟，已停止/.test(m.text))) continue
       try {
-        app.service.resumeRun(row.id)
+        app.service.resumeRun(row.id, "timeout-recovery")
         await pump(app.service, row.room_id)
         await app.service.sendMessage({
           roomId: row.room_id,
@@ -120,7 +122,16 @@ export class Workbench implements AgentAdapter {
             (limits(db, row.room_id).timeout ?? 120) +
             " 分钟）。",
         })
-      } catch {}
+      } catch {
+        const run = app.service.getActiveRun(row.room_id)
+        if (run?.id === row.id && run.state === "running") app.service.pauseRun(row.id)
+        db.run("DELETE FROM timeout_recovery WHERE run=?", row.id)
+        await app.service.sendMessage({
+          roomId: row.room_id,
+          senderKind: "system",
+          text: "超时后自动恢复失败，请检查流程和待决策事项，再手动恢复。",
+        })
+      }
     }
     if (!app.service.listRooms().length && !app.service.listArchivedRooms().length) {
       mkdirSync(workspace, { recursive: true })
@@ -481,7 +492,14 @@ export class Workbench implements AgentAdapter {
             return
           }
         }
-        if (run?.state === "running") s.pauseRun(run.id)
+        const timeout = err instanceof TurnTimeoutError
+        if (run?.id !== flowId) return
+        if (run.state === "running") {
+          this.store.transaction(() => {
+            s.pauseRun(run.id)
+            if (timeout) this.store.run("INSERT INTO timeout_recovery(run) VALUES(?)", run.id)
+          })
+        } else if (!timeout) this.store.run("DELETE FROM timeout_recovery WHERE run=?", run.id)
         await s.sendMessage({
           roomId,
           senderKind: "system",
@@ -532,6 +550,11 @@ export class Workbench implements AgentAdapter {
     this.closing = true
     for (const op of this.operations.values()) op.signal.abort()
     await Promise.allSettled([...this.operations.values()].map((x) => x.done))
+    for (const id of new Set([...this.jobs.values()].map((job) => job.e.roomId))) {
+      const run = this.service.getActiveRun(id)
+      if (run?.state === "running") this.service.pauseRun(run.id)
+      if (run) this.store.run("DELETE FROM timeout_recovery WHERE run=?", run.id)
+    }
     this.stop()
     await Promise.allSettled([...this.jobs.values()].map((j) => j.done))
     this.service.dispose()
@@ -547,18 +570,22 @@ export class Workbench implements AgentAdapter {
   snapshot(selected?: string) {
     const s = this.service
     const pending = s.listPendingDecisions()
+    const counts = new Map(
+      this.store.all<{ room_id: string; n: number }>(
+        "SELECT room_id, COUNT(*) n FROM members WHERE left_at IS NULL GROUP BY room_id",
+      ).map((row) => [row.room_id, row.n]),
+    )
+    const pendingCounts = new Map<string, number>()
+    for (const row of this.store.all<{ room_id: string }>(
+      "SELECT DISTINCT room_id FROM runs JOIN flow_runs ON flow_runs.run=runs.id WHERE state='waiting_decision'",
+    )) pendingCounts.set(row.room_id, 1)
+    for (const d of pending) pendingCounts.set(d.roomId, (pendingCounts.get(d.roomId) ?? 0) + 1)
+    const activeRooms = new Set([...this.jobs.values()].map((job) => job.e.roomId))
     const rooms = [...s.listRooms(), ...s.listArchivedRooms()].map((r) => ({
       ...r,
-      pending:
-        pending.filter((d) => d.roomId === r.id).length +
-        (this.store.get(
-          "SELECT 1 FROM runs JOIN flow_runs ON flow_runs.run=runs.id WHERE room_id=? AND state='waiting_decision'",
-          r.id,
-        )
-          ? 1
-          : 0),
-      active: [...this.jobs.values()].some((j) => j.e.roomId === r.id),
-      count: s.listMembers(r.id).length,
+      pending: pendingCounts.get(r.id) ?? 0,
+      active: activeRooms.has(r.id),
+      count: counts.get(r.id) ?? 0,
     }))
     const id = rooms.find((r) => r.id === selected)?.id ?? rooms[0]?.id
     const card = pending.find((d) => d.roomId === id && d.category === "stage_acceptance")
@@ -759,10 +786,11 @@ export class Workbench implements AgentAdapter {
     const lean = s.lean(id)
     const flow = design(this.store, id)
     if (p.op === "deleteRoom") {
-      if (s.listRooms().length + s.listArchivedRooms().length <= 1) throw Error("至少保留一个房间")
+      if (!this.store.get("SELECT 1 FROM rooms WHERE id<>? LIMIT 1", id)) throw Error("至少保留一个房间")
       this.stop(id)
       if (!room.archivedAt) await s.archiveRoom(id)
-      this.store.transaction(() => {
+      await s.deleteRoom(id, "human", () => {
+        if (!this.store.get("SELECT 1 FROM rooms WHERE id<>? LIMIT 1", id)) throw Error("至少保留一个房间")
         const members = "SELECT id FROM members WHERE room_id=?"
         const runs = "SELECT id FROM runs WHERE room_id=?"
         for (const table of ["flow_results", "flow_revisions", "flow_corrections"]) {
@@ -776,18 +804,24 @@ export class Workbench implements AgentAdapter {
         this.store.run(`DELETE FROM control_history WHERE run IN (${runs})`, id)
         this.store.run(`DELETE FROM control_seats WHERE member IN (${members})`, id)
       })
-      await s.deleteRoom(id)
       return this.snapshot()
     }
     if (p.op === "listDeliverables") return { items: this.deliverables(id) }
     if (p.op === "launchDeliverable") {
       const item = this.deliverables(id).find((x) => x.path === p.path)
       if (!item) throw Error("验收程序不存在或已变更，请重新打开验收页")
-      const open =
+      const open: [string, string[]] =
         process.platform === "win32"
           ? [join(process.env.SystemRoot || "C:\\Windows", "explorer.exe"), [item.full]]
           : [process.platform === "darwin" ? "open" : "xdg-open", [item.full]]
-      spawn(open[0], open[1], { detached: true, stdio: "ignore" }).unref()
+      await new Promise<void>((resolve, reject) => {
+        const child = spawn(open[0], open[1], { detached: true, stdio: "ignore" })
+        child.once("error", () => reject(Error("无法启动系统打开工具，请复制路径后手动打开")))
+        child.once("spawn", () => {
+          child.unref()
+          resolve()
+        })
+      })
       return { ok: true, path: item.full }
     }
     if (p.op === "setDirectory") {

@@ -392,7 +392,7 @@ export function applyWorkflow(s: RoomService, roomId: string, raw: any): string 
   const spec = structuredClone(row.spec)
   const byName = new Map(spec.roles.map((r) => [r.name.trim(), r.id]))
   const byId = new Set(spec.roles.map((r) => r.id))
-  const steps = raw.steps.map((item: any, i: number) => {
+  const steps: Step[] = raw.steps.map((item: any, i: number) => {
     const kind = item?.kind
     if (!["plan", "work", "summary", "gate"].includes(kind)) throw Error("步骤类型无效")
     const list = kind === "gate" ? [] : Array.isArray(item.roles) ? item.roles : []

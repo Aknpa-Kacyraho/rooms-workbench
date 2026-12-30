@@ -80,10 +80,14 @@ const state = {
   pending: "待决定",
 }
 const drafts = new Map()
-const attached = []
+const attachments = new Map()
+const uploading = new Map()
+let attached = []
 window.addEventListener("beforeunload", (e) => {
   const unsent =
     $("#input").value.trim() ||
+    uploading.size ||
+    [...attachments.values()].some((files) => files.length) ||
     [...drafts].some(([id, [text]]) => id !== room && text.trim()) ||
     (!$("#modal[open] #studio") &&
       [...document.querySelectorAll("#modal[open] textarea")].some(
@@ -152,9 +156,13 @@ async function act(op, p = {}) {
 }
 function render(next) {
   const changed = room !== next.detail.room.id
+  const known = new Set(next.rooms.map((r) => r.id))
+  for (const id of drafts.keys()) if (!known.has(id)) drafts.delete(id)
+  for (const id of attachments.keys()) if (!known.has(id)) attachments.delete(id)
   if (changed) {
-    if (d) drafts.set(room, [$("#input").value, $("#target").value])
-    attached.splice(0, attached.length)
+    if (d && known.has(room)) drafts.set(room, [$("#input").value, $("#target").value])
+    attached = attachments.get(next.detail.room.id) ?? []
+    attachments.set(next.detail.room.id, attached)
     renderFiles()
     tab = "成员"
     unread = false
@@ -281,7 +289,8 @@ function hint() {
     : t === "all"
       ? "将同时唤醒 " + active().length + " 位成员，回复在房间内可见"
       : "仅唤醒所选成员，回复在房间内可见"
-  $("#send").disabled = !($("#input").value.trim() || attached.length) || (!passive && !active().length)
+  if (uploading.has(room)) $("#hint").textContent = "正在上传附件，完成后即可发送"
+  $("#send").disabled = uploading.has(room) || !($("#input").value.trim() || attached.length) || (!passive && !active().length)
 }
 function welcome() {
   if (!d.room.archivedAt && (d.flow || (d.room.name === "协作大厅" && !d.run))) return flowWelcome()
@@ -293,6 +302,17 @@ function welcome() {
   <div class="suggest">${team.length ? (!d.room.archivedAt ? btn("create", icon("users", 16) + "按岗位组队", "", "primary") + btn("sessions", icon("sliders", 16) + "会话与模型") : "") + btn("prompt", icon("spark", 16) + "一起评审方案", "请从各自的专业视角评审下面的方案，指出主要风险和改进建议。\\n") + btn("prompt", icon("file", 16) + "梳理当前项目", "请只读查看当前项目，简要介绍代码结构、启动方式和待解决的问题。") : btn("add", icon("plus") + "添加成员", "", "primary")}</div></div>`
 }
 function messages() {
+  const receiptsByMessage = new Map()
+  const replyCounts = new Map()
+  for (const receipt of d.deliveries) {
+    const id = receipt.messageId
+    if (!receiptsByMessage.has(id)) receiptsByMessage.set(id, [])
+    receiptsByMessage.get(id).push(receipt)
+  }
+  for (const message of d.messages) {
+    const id = message.parentMessageId
+    if (id && message.senderKind === "member") replyCounts.set(id, (replyCounts.get(id) || 0) + 1)
+  }
   let last = ""
   return d.messages
     .map((m) => {
@@ -302,10 +322,10 @@ function messages() {
       const human = m.senderKind === "human",
         sys = m.senderKind === "system"
       const who = member(m.senderMemberId)
-      const receipts = d.deliveries.filter((x) => x.messageId === m.id)
+      const receipts = receiptsByMessage.get(m.id) || []
       return (
         date +
-        `<article id="msg-${esc(m.id)}" class="${sys ? "system" : ""}">${sys ? '<b class="avatar sys">' + icon("spark") + "</b>" : av(human ? "me" : who?.agent.runtime || "old")}<div><div class="by"><strong>${human ? "我" : sys ? "Rooms" : name(m.senderMemberId)}</strong><time>${time(m.createdAt)}</time>${btn("copy", icon("copy", 15), m.id, "small", "复制内容")}${!d.room.archivedAt && !sys ? btn("quote", "引用", m.id, "small") : ""}${human && !d.room.archivedAt && d.messages.filter((x) => x.parentMessageId === m.id && x.senderKind === "member").length >= 2 ? btn("combine", "汇总回复", m.id, "small") : ""}${who && !who.leftAt && !d.room.archivedAt && !(d.flow && d.run) ? btn("reply", "@ 回复", who.id, "small") : ""}</div>
+        `<article id="msg-${esc(m.id)}" class="${sys ? "system" : ""}">${sys ? '<b class="avatar sys">' + icon("spark") + "</b>" : av(human ? "me" : who?.agent.runtime || "old")}<div><div class="by"><strong>${human ? "我" : sys ? "Rooms" : name(m.senderMemberId)}</strong><time>${time(m.createdAt)}</time>${btn("copy", icon("copy", 15), m.id, "small", "复制内容")}${!d.room.archivedAt && !sys ? btn("quote", "引用", m.id, "small") : ""}${human && !d.room.archivedAt && replyCounts.get(m.id) >= 2 ? btn("combine", "汇总回复", m.id, "small") : ""}${who && !who.leftAt && !d.room.archivedAt && !(d.flow && d.run) ? btn("reply", "@ 回复", who.id, "small") : ""}</div>
  ${m.targets.length ? `<div class="mentions">${m.targets.map((id) => "@" + name(id)).join("　")}</div>` : ""}
  <div class="text">${esc(m.text)}</div>${receipts.length ? `<div class="receipts">${receipts.map((x) => `<span class="${x.state}">${name(x.memberId)} · ${state[x.state]}</span>`).join("")}</div>` : ""}</div></article>`
       )
@@ -489,6 +509,7 @@ async function send() {
   const box = $("#input"),
     text = box.value,
     t = $("#target").value
+  const source = room
   const files = attached.slice()
   if ((!text.trim() && !files.length) || busy || $("#send").disabled) return
   const full = [
@@ -498,9 +519,13 @@ async function send() {
     .filter(Boolean)
     .join("\n\n")
   if (await act("send", { target: t, text: full })) {
+    if (room !== source) return
     if (box.value === text) box.value = ""
     if (files.length) {
-      attached.splice(0, attached.length)
+      for (const file of files) {
+        const i = attached.indexOf(file)
+        if (i >= 0) attached.splice(i, 1)
+      }
       renderFiles()
     }
     box.style.height = ""
@@ -520,31 +545,47 @@ function renderFiles() {
     .join("")
 }
 async function uploadDropped(files) {
+  if (!d || d.room.archivedAt) return
+  const source = room
+  const list = attached
+  uploading.set(source, (uploading.get(source) || 0) + 1)
+  hint()
+  try {
+    await uploadFiles(files, source, list)
+  } finally {
+    const remaining = uploading.get(source) - 1
+    if (remaining) uploading.set(source, remaining)
+    else uploading.delete(source)
+    if (room === source) {
+      renderFiles()
+      hint()
+    }
+  }
+}
+async function uploadFiles(files, source, list) {
   for (const file of files) {
     if (file.size > 20 * 1024 * 1024) {
       toast(file.name + " 超过 20 MiB")
       continue
     }
     try {
-      const res = await fetch("/upload", {
+      const res = await fetch("/api/upload", {
         method: "POST",
         headers: {
           "Content-Type": "application/octet-stream",
           "X-Rooms": key,
-          "x-room": room,
+          "x-room": source,
           "x-name": encodeURIComponent(file.name),
         },
         body: file,
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw Error(data.error || "上传失败")
-      attached.push({ name: data.name || file.name, path: data.path, size: data.size ?? file.size })
+      list.push({ name: data.name || file.name, path: data.path, size: data.size ?? file.size })
     } catch (err) {
       toast(file.name + "：" + err.message)
     }
   }
-  renderFiles()
-  hint()
 }
 {
   const composer = $("#composer")
@@ -630,21 +671,16 @@ window.addEventListener("keydown", (e) => {
 })
 window.addEventListener("blur", closeCtxMenu)
 async function manageRoom(op, id) {
-  const previous = room
-  const res = await api(op, { room: id })
-  if (op === "deleteRoom" && id === previous) {
+  if (busy) return
+  busy = true
+  try {
+    const res = await api(op, { room: id })
+    const next = id === room ? res : await api("state", { room })
     $("#modal").close()
-    render(res)
-    return
+    render(next)
+  } finally {
+    busy = false
   }
-  if (op === "archive" && id === previous) {
-    $("#modal").close()
-    render(res)
-    return
-  }
-  const next = await api("state", { room: previous })
-  $("#modal").close()
-  render(next)
 }
 function showRoomMenu(x, y, r) {
   const items = []

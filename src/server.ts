@@ -64,14 +64,15 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, { "Content-Type": types[file.split(".")[1]] + "; charset=utf-8" })
       return res.end(bytes)
     }
-    if (req.method === "POST" && req.url === "/upload") {
+    if (req.method === "POST" && (req.url === "/api/upload" || req.url === "/upload")) {
       const authed = desktop
         ? req.headers.cookie?.split(/;\s*/).includes("roomsDesktop=" + key)
         : req.headers["x-rooms"] === key
       if (!authed || req.headers.origin !== origin || req.headers["content-type"] !== "application/octet-stream")
         return end(403, { error: "请使用启动器打开工作台" })
       const roomId = String(req.headers["x-room"] || "")
-      if (!/^room_[a-z0-9]+$/i.test(roomId) || !app.service.listRooms().some((room) => room.id === roomId))
+      const writable = () => app.store.get("SELECT 1 FROM rooms WHERE id=? AND archived_at IS NULL", roomId)
+      if (!/^room_[a-z0-9]+$/i.test(roomId) || !writable())
         return end(404, { error: "房间不存在" })
       let name = "file"
       try {
@@ -85,10 +86,11 @@ const server = createServer(async (req, res) => {
         if (size > 20 * 1024 * 1024) return end(413, { error: "单个文件不能超过 20 MiB" })
         chunks.push(chunk)
       }
+      if (!writable()) return end(409, { error: "房间已归档或删除，附件未保存" })
       const dir = join(app.data, "uploads", roomId)
       mkdirSync(dir, { recursive: true })
       const path = join(dir, Date.now() + "-" + randomBytes(3).toString("hex") + "-" + safe)
-      writeFileSync(path, Buffer.concat(chunks))
+      writeFileSync(path, Buffer.concat(chunks), { flag: "wx" })
       return end(200, { name, path, size })
     }
     if (

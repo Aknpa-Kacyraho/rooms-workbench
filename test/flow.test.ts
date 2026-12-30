@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { test, type TestContext } from "node:test"
 import { setTimeout as delay } from "node:timers/promises"
 import type { Blueprint } from "../src/blueprint.ts"
-import type { CliInput } from "../src/cli.ts"
+import { TurnTimeoutError, type CliInput } from "../src/cli.ts"
 import { Workbench } from "../src/workbench.ts"
 import { tmpdir } from "./temp.ts"
 
@@ -533,7 +533,7 @@ test("因单轮超时暂停的流程在重启后自动恢复并只重试未完�
   const f = await setup(t, spec, async ({ context }) => {
     if (context.会话 === "开发1" && fail) {
       fail = false
-      throw Error("单轮超过 30 分钟，已停止")
+      throw new TurnTimeoutError(30)
     }
     return "已完成"
   })
@@ -553,3 +553,22 @@ test("因单轮超时暂停的流程在重启后自动恢复并只重试未完�
   const snap = (await f.act("state")) as any
   assert.ok(snap.detail.messages.some((m: any) => m.text.includes("自动恢复流程")))
 })
+
+for (const manual of [false, true]) {
+  test(manual ? "超时后手动停止，重启不再唤醒" : "同文案的普通错误不会触发重启恢复", async (t) => {
+    const spec = team(1)
+    spec.steps = [spec.steps[1]]
+    const f = await setup(t, spec, async () => {
+      if (manual) throw new TurnTimeoutError(30)
+      throw Error("单轮超过 30 分钟，已停止")
+    })
+    await f.start()
+    await f.idle()
+    assert.equal(f.run()?.state, "paused")
+    if (manual) await f.act("stop")
+    await f.reopen()
+    await f.idle()
+    assert.equal(f.run()?.state, "paused")
+    assert.equal(f.calls.length, 1)
+  })
+}

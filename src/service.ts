@@ -587,11 +587,12 @@ export class RoomService {
   }
 
   /** Permanently delete an archived room and its collaboration data. Shared artifact blobs are left in place. */
-  async deleteRoom(roomId: ID, actor = "human"): Promise<{ deleted: true; roomId: ID }> {
+  async deleteRoom(roomId: ID, actor = "human", cleanup?: () => void): Promise<{ deleted: true; roomId: ID }> {
     this.getRoomRow(roomId)
     this.store.transaction(() => {
       const room = this.getRoomRow(roomId)
       if (room.archivedAt === null) throw new RoomError("room_not_archived", "Archive the room before permanently deleting it")
+      cleanup?.()
       this.store.run("DELETE FROM stage_checks WHERE room_id = ?", roomId)
       this.store.run("DELETE FROM resolutions WHERE request_id IN (SELECT id FROM decisions WHERE room_id = ?)", roomId)
       this.store.run("DELETE FROM reports WHERE room_id = ?", roomId)

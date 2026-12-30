@@ -314,3 +314,25 @@ test("精简工具与 Git 隔离下，同一岗位下一轮复用工作树并续
     assert.equal(call.localOnly, true)
   }
 })
+
+test("删除失败完整保留已归档团队和流程，重试后只移除目标房间", async (t) => {
+  const f = await fixture(t)
+  await f.start()
+  const app = f.app()
+  const id = f.detail().room.id
+  const before = app.snapshot(id).rooms.find((room) => room.id === id)!
+  assert.equal(before.count, 2)
+  assert.equal(before.pending, 1)
+  const db = app.store
+  db.exec("CREATE TEMP TRIGGER fail_delete BEFORE DELETE ON rooms BEGIN SELECT RAISE(ABORT,'模拟失败'); END")
+  await assert.rejects(f.act("deleteRoom"), /模拟失败/)
+  assert.ok(f.detail().room.archivedAt)
+  assert.equal(f.detail().flow!.seats.length, 2)
+  assert.equal(db.get<{ n: number }>("SELECT COUNT(*) n FROM flow_results")!.n, 2)
+  db.exec("DROP TRIGGER fail_delete")
+  await f.act("deleteRoom")
+  assert.equal(app.snapshot().rooms.length, 1)
+  assert.equal(db.get("SELECT 1 FROM flow_results"), undefined)
+  assert.deepEqual(db.all("PRAGMA foreign_key_check"), [])
+  await assert.rejects(app.action({ op: "deleteRoom", room: app.snapshot().detail.room.id }), /至少保留/)
+})

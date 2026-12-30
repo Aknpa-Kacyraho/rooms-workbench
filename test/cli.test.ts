@@ -9,6 +9,7 @@ import {
   opencodeMcpConfig,
   parseOpencodeModels,
   runCli,
+  TurnTimeoutError,
   selectionOptions,
   Stream,
   validateSelection,
@@ -60,6 +61,7 @@ test("DeepSeek 登录与模型补丁独立启用，两个并发进程不共享�
 const {ROOMS_DSH_MODEL:model,ROOMS_DSH_EFFORT:effort,ROOMS_DSH_PROVIDER:provider}=process.env
 const args=process.argv.slice(2)
 const sessionId=args.includes('--session-id')?args[args.indexOf('--session-id')+1]:'session-new'
+if(sessionId==='session-timeout')setTimeout(()=>{},10000)
 const patches=args.filter(x=>x.endsWith('.yml')).map(x=>require('node:path').basename(x))
 process.stdin.resume().once('end',()=>console.log(JSON.stringify({type:'final',reason:{kind:'completed'},sessionId,text:JSON.stringify({model,effort,provider,patches})})))
 `,
@@ -77,6 +79,7 @@ process.stdin.resume().once('end',()=>console.log(JSON.stringify({type:'final',r
       runCli({ ...input, model: "deepseek-v4-pro", effort: "off" }),
       runCli(input),
     ])
+    await assert.rejects(runCli({ ...input, session: "session-timeout", timeoutMs: 200 }), TurnTimeoutError)
     assert.equal(a.session, "session-1")
     const off = ["dsh-off-github.yml", "dsh-off-playwright.yml", "dsh-off-browse.yml", "dsh-off-blender.yml", "dsh-off-comsol.yml"]
     assert.deepEqual(JSON.parse(a.text), {
