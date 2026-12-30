@@ -389,8 +389,7 @@ test("自动流程规划中增岗会重建工作流，新岗位并入执行并�
     if (context.环节 === "制定方案")
       return (
         'STAFF {"name":"测试员","duty":"独立测试与质量审计","reason":"需要独立复验"}\n' +
-        'TASK {"to":"开发0","text":"负责实现"}\n' +
-        'TASK {"to":"测试员","text":"编写验收用例"}'
+        'TASK {"to":"开发0","text":"负责实现"}'
       )
     return context.环节 + "完成"
   })
@@ -407,11 +406,18 @@ test("自动流程规划中增岗会重建工作流，新岗位并入执行并�
       ["交付验收", "gate"],
     ],
   )
-  const qaSeat = f.flow().spec.sessions.find((s) => s.name === "测试员")!
-  assert.ok(f.flow().spec.steps[3].roles.includes(qaSeat.role))
-  assert.deepEqual(f.calls.filter((c) => c.context.环节 === "分工执行").map((c) => c.context.会话).sort(), ["开发0", "测试员"].sort())
-  assert.equal(f.calls.find((c) => c.context.环节 === "集成构建")!.context.会话, "规划人")
-  assert.equal(f.calls.find((c) => c.context.环节 === "最终复验")!.context.会话, "测试员")
+  const specAfter = f.flow().spec
+  const qaSeat = specAfter.sessions.find((s) => s.name === "测试员")!
+  assert.ok(!specAfter.steps[1].roles.includes(qaSeat.role))
+  assert.ok(specAfter.steps[3].roles.includes(qaSeat.role))
+  assert.deepEqual(f.calls.filter((c) => c.context.环节 === "分工执行").map((c) => c.context.会话), ["开发0"])
+  const integrateCall = f.calls.find((c) => c.context.环节 === "集成构建")!
+  assert.equal(integrateCall.context.会话, "规划人")
+  assert.match(integrateCall.context.指令, /git add \+ commit/)
+  const qaCall = f.calls.find((c) => c.context.环节 === "最终复验")!
+  assert.equal(qaCall.context.会话, "测试员")
+  assert.match(qaCall.context.指令, /报告控制在 800 字内/)
+  assert.deepEqual(qaCall.context.材料.map((m) => m.环节), ["制定方案", "集成构建"])
 })
 test("中层汇总仅使用本组的工作结果，其他组的内容不进入摘要会话", async (t) => {
   const spec = team(3)

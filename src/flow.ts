@@ -230,6 +230,10 @@ function context(s: RoomService, run: string, spec: Blueprint, idx: number, step
   const direct = dependencies(spec, idx)
   const rows = outputs(s.store, run).filter((x) => parents.has(x.idx))
   let selected = step.input === "all" ? rows : rows.filter((x) => direct.includes(x.idx))
+  if (step.id === "auto-final-qa") {
+    const planIdx = spec.steps.findIndex((s) => s.id === "auto-plan")
+    selected = rows.filter((x) => x.idx === planIdx || direct.includes(x.idx))
+  }
   if (step.kind === "summary" && /^auto-summary-\d+$/.test(step.id)) {
     const leader = spec.sessions.find((x) => x.name === seatName)?.role
     const members = bindings(s.store, s.getRun(run).roomId)
@@ -275,10 +279,10 @@ export function flowPrompt(s: RoomService, e: DeliveryEnvelope) {
   const policy = limits(s.store, e.roomId)
   const mode =
     step.kind === "plan"
-      ? '本轮担任主策，给出可落地的分工、接口、步骤、文件边界和验收标准，不修改文件。如用户要求实现功能、提升完成度、修改玩法或修复问题，必须把真实实现任务拆分给多个岗位并行完成（按文件/模块边界避免冲突），不要让大多数岗位只写审计报告或待命；只有确实无需改动或需要独立验证的岗位才分配只读核查或验收任务。如用户明确要求新增岗位或执行者（例如“要 4 个执行者”），或确有岗位缺口，逐行输出 STAFF {"name":"新岗位名","duty":"职责","reason":"缺口和收益","count":1}：工作台会立即创建岗位和独立会话并自动重建工作流（新增岗位会并入执行步骤，执行后自动进入集成构建与最终复验），默认沿用你的工具、模型和强度，也可在 STAFF 中用 runtime、model、effort 指定；要求 N 个时用 count=N 或逐行输出。按会话名单明确分工，不同会话不要写同一文件。先写共用约定和必要的团队优化建议。若下一步是多人执行，必须覆盖 `后续分工` 中列出的全部会话（包括新增岗位对应的会话名，会话名通常等于岗位名，重名时自动加序号），为每位执行者单独一行输出 TASK {"to":"准确会话名","text":"详细步骤、范围、接口、验证"}，`to` 必须原样使用 `后续分工` 里的 `会话` 名称，不要用岗位名代替会话名；每人只看共用约定和自己的 TASK。不得因为团队精简建议而省略现有会话的 TASK；即使某岗位本轮无需改动，也要分配只读核查、数据核对或待命确认类任务并写明边界，漏写会导致流程暂停。'
+      ? '本轮担任主策，负责读现状、定方案和分任务，不修改文件。规划前先快速读取当前项目的入口、构建脚本、关键源码与用户提到的文档，基于真实文件路径和现有接口（函数名、数据结构、DOM ID、公共 API）来分工，不要凭空假设。如用户要求实现功能、提升完成度、修改玩法或修复问题，必须把真实实现任务拆分给多个岗位并行完成（按文件/模块边界避免冲突），不要让大多数岗位只写审计报告或待命。QA/测试岗位不参与本轮并行执行，只在全部执行完成后的「最终复验」自动调用，不要在 TASK 中给它们安排任务，`后续分工` 里只列出需要分配 TASK 的执行会话。如用户明确要求新增岗位或执行者（例如“要 4 个执行者”），或确有岗位缺口，逐行输出 STAFF {"name":"新岗位名","duty":"职责","reason":"缺口和收益","count":1}：工作台会立即创建岗位和独立会话并自动重建工作流（新增岗位会并入执行步骤，执行后自动进入集成构建与最终复验），默认沿用你的工具、模型和强度，也可在 STAFF 中用 runtime、model、effort 指定；要求 N 个时用 count=N 或逐行输出。按会话名单明确分工，不同会话不要写同一文件。先写简明的共用约定（接口契约、文件边界、通用验证要求；控制在 1500 字以内，不要重复用户原文、系统规则、代码或大段背景），再写必要的团队优化建议。若下一步是多人执行，必须覆盖 `后续分工` 中列出的全部会话（包括新增岗位对应的会话名，会话名通常等于岗位名，重名时自动加序号），为每位执行者单独一行输出 TASK {"to":"准确会话名","text":"目标、负责文件、接口约束、交付物和验证命令"}，`to` 必须原样使用 `后续分工` 里的 `会话` 名称，不要用岗位名代替会话名；每份 TASK 控制在 600 字以内，具体到可执行，不要写空泛的只读审计或待命任务（确实无需改动时写清核查项和结论要求）。每人只看共用约定和自己的 TASK。不得因为团队精简建议而省略现有会话的 TASK，漏写会导致流程暂停。'
       : step.kind === "summary"
         ? "只根据材料汇总关键改动、验证证据和风险。不调用工具、不复查代码，控制在 400 字内。"
-        : '涉及文件修改时必须实际调用工具写入并核对文件存在。按岗位和指令执行并自测，报告改动、验证、风险。完成后可将你负责的文件用 git add + git commit 提交到当前本地分支（不要 push，不要提交或暂存其他会话的文件；遇到并发冲突不要强行处理，在交付里说明）。本地提交是可选的，不是交付条件：git add/commit 如因并发锁、.git/index.lock、权限或冲突失败，不要反复争抢，也不要把提交失败当作任务阻塞或输出 BLOCKED；保留工作区改动并照常完成交付，在交付里说明未提交即可。若产出可运行的程序或网页，请把可直接打开的入口文件（例如 .exe、.bat、dist/index.html）一并写进 FILES，验收时会直接提供运行按钮。末尾单独一行 FILES 后跟改动的相对路径 JSON 数组，例如 FILES ["src/main.ts"]。遇阻请以 BLOCKED 开头说明。'
+        : '先读后写，只改本岗位负责的文件，遵守共用约定里的接口和文件边界，不重复或覆盖其他岗位的改动。只读取完成本岗位任务必需的文件片段：大文件用搜索/摘录定位，不要整份读入上下文；不要重复其他岗位的调研，也不要在回复里粘贴代码、日志或整份文档。涉及文件修改时必须实际调用工具写入并核对文件存在，自测后报告改动、验证、风险；报告控制在 500 字以内，只写改动的文件、关键实现、验证命令与结果、遗留问题。完成后可将你负责的文件用 git add + git commit 提交到当前本地分支（不要 push，不要提交或暂存其他会话的文件；遇到并发冲突不要强行处理，在交付里说明）。本地提交是可选的，不是交付条件：git add/commit 如因并发锁、.git/index.lock、权限或冲突失败，不要反复争抢，也不要把提交失败当作任务阻塞或输出 BLOCKED；保留工作区改动并照常完成交付，在交付里说明未提交即可。若产出可运行的程序或网页，请把可直接打开的入口文件（例如 .exe、.bat、dist/index.html）一并写进 FILES，验收时会直接提供运行按钮。末尾单独一行 FILES 后跟改动的相对路径 JSON 数组，例如 FILES ["src/main.ts"]。遇阻请以 BLOCKED 开头说明。'
   return [
     mode,
     ...(policy.localOnly && step.kind === "work"
@@ -512,6 +516,8 @@ export function ensureStaffingSteps(spec: Blueprint) {
   const staffed = spec.roles.filter((role) => spec.sessions.some((seat) => seat.role === role.id && seat.profile))
   const roots = staffed.filter((role) => !role.parent)
   const rest = staffed.filter((role) => role.parent)
+  const qaRoles = rest.filter(isQaRole)
+  const workers = rest.filter((role) => !isQaRole(role))
   const result: Blueprint["steps"] = []
   const put = (name: string, kind: Blueprint["steps"][number]["kind"], list: typeof staffed) =>
     result.push({
@@ -523,10 +529,10 @@ export function ensureStaffingSteps(spec: Blueprint) {
       input: result.length ? "previous" : "goal",
     })
   if (roots.length) put("制定方案", "plan", roots)
-  if (rest.length) put("分工执行", "work", rest)
-  const groups = new Map<number, typeof rest>()
-  for (const leader of rest) {
-    if (staffed.filter((role) => role.parent === leader.id).length < 2) continue
+  if (workers.length) put("分工执行", "work", workers)
+  const groups = new Map<number, typeof workers>()
+  for (const leader of workers) {
+    if (workers.filter((role) => role.parent === leader.id).length < 2) continue
     let depth = 0
     let parent = leader
     while (parent.parent) {
@@ -546,9 +552,9 @@ export function ensureStaffingSteps(spec: Blueprint) {
       input: "all",
     })
   if (!result.length) return false
-  if (rest.length) {
-    const integrator = roots[0] || rest[0]
-    const qa = staffed.filter(isQaRole)
+  if (workers.length) {
+    const integrator = roots[0] || workers[0]
+    const qa = qaRoles.filter((role) => role.id !== integrator.id)
     const depend = result.filter((step) => step.kind !== "plan").map((step) => step.id)
     result.push({
       id: "auto-integrate",
@@ -556,7 +562,7 @@ export function ensureStaffingSteps(spec: Blueprint) {
       kind: "work",
       roles: [integrator.id],
       instruction:
-        "所有执行岗位完成后，由你检查各岗位交付是否都已进入最终产物：逐个核对源码与构建输入齐全，没有被遗漏在临时文件或未跟踪文件里；运行项目构建/打包命令重新生成最终可运行入口；记录最终产物路径、大小、SHA-256 与构建命令结果；若发现需要某个岗位返工，在交付里写明需要的岗位与原因，不要自己替代他人重写整块业务。",
+        "所有执行岗位完成后，由你检查各岗位交付是否都已进入最终产物：逐个核对源码与构建输入齐全，没有被遗漏在临时文件或未跟踪文件里；运行项目构建/打包命令重新生成最终可运行入口；把新增或改动的构建输入（源码/脚本/资源）本地 git add + commit；记录最终产物路径、大小、SHA-256 与构建命令结果；若发现需要某个岗位返工，在交付里写明需要的岗位与原因，不要自己替代他人重写整块业务。只核查最终产物与构建输入，不重读无关源码。交付说明控制在 600 字内。",
       input: "previous",
       ...(depend.length ? { dependsOn: depend } : {}),
     })
@@ -566,7 +572,7 @@ export function ensureStaffingSteps(spec: Blueprint) {
       kind: "work",
       roles: (qa.length ? qa : [integrator]).map((role) => role.id),
       instruction:
-        "针对『集成构建』之后的最终产物重新执行独立验收：核对最终产物指纹（大小/SHA-256/修改时间），与上一轮验收对象不同时必须完整重跑；覆盖可运行入口启动、核心用户流程、胜负/重置（如适用）、控制台与页面错误、关键公共接口；不要只引用上一轮报告，不要修改实现代码；输出最终产物指纹、逐项结果（通过/失败/未验证）、缺陷与风险。",
+        "针对『集成构建』之后的最终产物重新执行独立验收：核对最终产物指纹（大小/SHA-256/修改时间），与上一轮验收对象不同时必须完整重跑；覆盖可运行入口启动、核心用户流程、胜负/重置（如适用）、控制台与页面错误、关键公共接口；不要只引用上一轮报告，不要修改实现代码；只验证最终产物与必要证据，不重读全部源码、不重复其他岗位的调研；输出最终产物指纹、逐项结果（通过/失败/未验证）、缺陷与风险。报告控制在 800 字内，不重述计划与历史材料。",
       input: "all",
       dependsOn: ["auto-integrate"],
     })
@@ -904,7 +910,8 @@ export async function flowReply(
       const added = addStaffingWorkers(s, e.roomId, staff, { memberId: e.member.id, idx })
       addedNames = added.names
       if (added.names.length && /^\s*TASK(?:\s|$)/m.test(body)) {
-        for (const name of added.names) {
+        const workNames = new Set(nextWorkers(design(db, e.roomId)!.spec, idx).map((seat) => seat.name))
+        for (const name of added.names.filter((n) => workNames.has(n))) {
           const hasTask = body.split("\n").some((line) => {
             if (!/^\s*TASK(?:\s|$)/.test(line)) return false
             try {
