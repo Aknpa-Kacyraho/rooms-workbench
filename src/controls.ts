@@ -47,6 +47,8 @@ type Settings = {
   calls: number
   retries: number
   timeout: number
+  reviewer: boolean
+  reviewRounds: number
   seats: Record<string, { access: Access; calls: number; input: number; output: number; mcp: string[] }>
   cost: number
 }
@@ -72,6 +74,8 @@ const defaults: Settings = {
   calls: 0,
   retries: 0,
   timeout: 120,
+  reviewer: false,
+  reviewRounds: 3,
   seats: {},
   cost: 0,
 }
@@ -109,11 +113,17 @@ export class Controls {
       cost: amount(input.cost, 1e9, false),
       retries: amount(input.retries, 3),
       timeout: input.timeout === undefined || input.timeout === "" ? 120 : Number(input.timeout),
+      reviewer: input.reviewer === true,
+      reviewRounds: input.reviewRounds === undefined || input.reviewRounds === "" ? 3 : Number(input.reviewRounds),
       seats: {},
     }
     if (!settings.parallel) throw Error("并发数应为 1 至 8")
     if (!Number.isInteger(settings.timeout) || settings.timeout < 1 || settings.timeout > 720)
       throw Error("单轮超时时间应为 1 至 720 分钟")
+    if (!Number.isInteger(settings.reviewRounds) || settings.reviewRounds < 1 || settings.reviewRounds > 12)
+      throw Error("审查轮数应为 1 至 12")
+    if (active && settings.reviewer !== !!current.reviewer) throw Error("请在下一轮开始前切换最终审查官")
+    if (active && settings.reviewRounds !== (current.reviewRounds ?? 3)) throw Error("运行期间不能修改审查轮数")
     if (active && settings.localOnly !== !!current.localOnly) throw Error("请在下一轮开始前切换工具范围")
     if (active && (command !== current.command || settings.isolated !== current.isolated))
       throw Error("运行期间不能切换隔离方式或验证命令")

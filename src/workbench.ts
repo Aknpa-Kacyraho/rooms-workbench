@@ -8,6 +8,8 @@ import {
   applyDesign,
   designChatReply,
   ensureStaffingSteps,
+  isReviewerRole,
+  syncReviewer,
   flowPrompt,
   flowReply,
   isFlowManager,
@@ -121,10 +123,17 @@ export class Workbench implements AgentAdapter {
     for (const row of db.all<{ room: string; spec: string }>("SELECT room,spec FROM designs")) {
       try {
         const spec = JSON.parse(row.spec)
-        if (ensureStaffingSteps(spec)) db.run("UPDATE designs SET spec=? WHERE room=?", JSON.stringify(spec), row.room)
+        if (ensureStaffingSteps(spec, !!limits(db, row.room).reviewer))
+          db.run("UPDATE designs SET spec=? WHERE room=?", JSON.stringify(spec), row.room)
       } catch {}
     }
     const app = new Workbench(db, data, workspace, execute, retryDelays)
+    for (const row of db.all<{ room: string; spec: string }>("SELECT room,spec FROM designs")) {
+      try {
+        const spec = JSON.parse(row.spec)
+        if (limits(db, row.room).reviewer && !spec.roles.some(isReviewerRole)) syncReviewer(app.service, row.room, true)
+      } catch {}
+    }
     const interrupted = db.all<{ id: string; room_id: string }>(
       "SELECT id,room_id FROM deliveries WHERE state IN ('queued','admitted','unknown')",
     )
@@ -852,6 +861,7 @@ export class Workbench implements AgentAdapter {
         for (const table of ["flow_results", "flow_revisions", "flow_corrections"]) {
           this.store.run(`DELETE FROM ${table} WHERE member IN (${members}) OR run IN (${runs})`, id, id)
         }
+        this.store.run(`DELETE FROM flow_review_rounds WHERE run IN (${runs})`, id)
         this.store.run(`DELETE FROM flow_runs WHERE run IN (${runs})`, id)
         for (const table of ["seats", "designs", "staffing", "control_runs", "control_settings"])
           this.store.run(`DELETE FROM ${table} WHERE room=?`, id)
@@ -891,6 +901,7 @@ export class Workbench implements AgentAdapter {
         if (typeof p.settings?.directory === "string" && p.settings.directory !== this.project(id))
           this.changeDirectory(id, p.settings.directory)
         this.controls.save(id, p.settings, seats, !!run)
+        syncReviewer(s, id, p.settings?.reviewer === true)
         return this.snapshot(id)
       }
       if (p.op === "checkProject") {

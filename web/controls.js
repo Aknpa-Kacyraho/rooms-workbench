@@ -60,7 +60,7 @@ function quickStart() {
 function launchBanner() {
   const c = d.controls.settings
   const mcp = [...new Set(Object.values(c.seats || {}).flatMap((s) => s.mcp || []))]
-  return `<div class="rc-box">${c.localOnly ? "精简工具 · " : ""}MCP 自动按需网关${mcp.length ? "（直连：" + esc(mcp.join("、")) + "）" : ""} · ${c.isolated ? "独立 Git 工作树" : "共享项目目录 · 并行写入可能冲突"}<br>${c.command ? "验收需通过 " + esc(c.command) : "未配置独立验证"} · ${c.calls ? c.calls + " 次上限" : "按流程预算"}${c.tokens ? " · " + c.tokens + " Token" : ""}</div>`
+  return `<div class="rc-box">${c.localOnly ? "精简工具 · " : ""}MCP 自动按需网关${mcp.length ? "（直连：" + esc(mcp.join("、")) + "）" : ""} · ${c.isolated ? "独立 Git 工作树" : "共享项目目录 · 并行写入可能冲突"}${c.reviewer ? " · 最终审查官（最多 " + (c.reviewRounds ?? 3) + " 轮）" : ""}<br>${c.command ? "验收需通过 " + esc(c.command) : "未配置独立验证"} · ${c.calls ? c.calls + " 次上限" : "按流程预算"}${c.tokens ? " · " + c.tokens + " Token" : ""}</div>`
 }
 function verificationView(state) {
   const p = state?.preview,
@@ -161,6 +161,10 @@ function showControls() {
  ${num("calls", "本轮调用上限", c.calls, 10000)}${num("tokens", "本轮 Token 预算", c.tokens)}
  ${num("cost", "本轮估算费用上限", c.cost, 1e9, "any")}${num("timeout", "单轮超时（分钟）", c.timeout ?? 120, 720, "1", 1)}</div>
  <p>预算填 0 表示不另设限制。按已回报用量拦截后续调用，在途调用可能超出预算。单价请使用同一币种，不折算缓存优惠。自动重试可能重复写文件。单轮超时默认 120 分钟，可设 1 至 720 分钟，已开始的调用不受后续修改影响。</p>
+  <h3>最终审查官</h3>
+  <label class="choice"><input type="checkbox" name="reviewer" ${c.reviewer ? "checked" : ""} ${locked}>启用最终审查官</label>
+  <p>开启后自动工作流在「最终复验」之后增加「最终审查」：独立审查官对照你的原始需求与验收标准检查最终产物，不符合就自动打回主策重新规划并返工，循环直到通过或达到轮数上限。关闭后工作流不包含此步骤。仅在下一轮开始前切换。</p>
+  ${num("reviewRounds", "最多审查轮数（打回次数）", c.reviewRounds ?? 3, 12, "1", 1)}
  <h3>会话权限与计价</h3><p>Codex 可选原生沙箱权限。OpenCode、Harness 可在 Windows 便携版限制文件写入，可写模式需 Git 隔离。受限会话使用独立配置目录和环境认证，不加载桌面登录。仍可读取文件及联网。</p>${list}
  <footer>${btn("dismiss", "关闭", "", "muted")}<button class="primary" type="submit">保存设置</button></footer></form>`,
   )

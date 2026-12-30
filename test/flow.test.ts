@@ -419,6 +419,79 @@ test("自动流程规划中增岗会重建工作流，新岗位并入执行并�
   assert.match(qaCall.context.指令, /报告控制在 800 字内/)
   assert.deepEqual(qaCall.context.材料.map((m) => m.环节), ["制定方案", "集成构建"])
 })
+test("最终审查官可开关，不通过自动打回主策循环直到通过", async (t) => {
+  const spec = team(1)
+  spec.steps = [
+    { id: "auto-plan", name: "制定方案", kind: "plan", roles: ["lead"], instruction: "", input: "goal" },
+    { id: "auto-gate", name: "交付验收", kind: "gate", roles: [], instruction: "", input: "previous" },
+  ]
+  let rounds = 0
+  const f = await setup(t, spec, async ({ context }) => {
+    if (context.环节 === "制定方案")
+      return '共享约定\nTASK {"to":"开发0","text":"实现玩法"}\nTASK {"to":"审查官","text":"复核"}'
+    if (context.环节 === "最终审查") {
+      if (++rounds === 1)
+        return '审查结论：未满足用户要求\nVERDICT {"pass":false,"summary":"缺少核心玩法","issues":["只有一个静态页面"],"instructions":"补上核心玩法并验证"}'
+      return '审查结论：通过\nVERDICT {"pass":true,"summary":"符合用户要求","issues":[],"instructions":""}'
+    }
+    return context.环节 + "完成"
+  })
+  const before = f.flow()
+  assert.ok(!before.spec.steps.some((s) => s.id === "auto-review"))
+  await f.act("saveControls", { settings: { reviewer: true, reviewRounds: 2 }, revision: before.revision })
+  const enabled = f.flow()
+  assert.deepEqual(
+    enabled.spec.steps.map((s) => s.name),
+    ["制定方案", "分工执行", "集成构建", "最终复验", "最终审查", "交付验收"],
+  )
+  assert.ok(enabled.spec.roles.some((r) => r.name === "审查官"))
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "waiting_decision")
+  assert.equal(rounds, 2)
+  const planCalls = f.calls.filter((c) => c.context.环节 === "制定方案")
+  assert.equal(planCalls.length, 2)
+  assert.match(planCalls[1].context.人工意见 ?? "", /补上核心玩法并验证/)
+  const reviewCalls = f.calls.filter((c) => c.context.环节 === "最终审查")
+  assert.equal(reviewCalls.length, 2)
+  assert.equal(reviewCalls[0].context.会话, "审查官")
+  assert.equal(f.calls.some((c) => c.context.环节 === "交付验收"), false)
+  await f.act("confirmFlow", f.review())
+  await f.idle()
+  assert.equal(f.run(), undefined)
+  const revision = f.flow().revision
+  await f.act("saveControls", { settings: { reviewer: false, reviewRounds: 2 }, revision })
+  const disabled = f.flow()
+  assert.ok(!disabled.spec.steps.some((s) => s.id === "auto-review"))
+  assert.deepEqual(
+    disabled.spec.steps.map((s) => s.name),
+    ["制定方案", "分工执行", "集成构建", "最终复验", "交付验收"],
+  )
+})
+test("最终审查达到轮数上限后进入人工验收", async (t) => {
+  const spec = team(1)
+  spec.steps = [
+    { id: "auto-plan", name: "制定方案", kind: "plan", roles: ["lead"], instruction: "", input: "goal" },
+    { id: "auto-gate", name: "交付验收", kind: "gate", roles: [], instruction: "", input: "previous" },
+  ]
+  let reviews = 0
+  const f = await setup(t, spec, async ({ context }) => {
+    if (context.环节 === "制定方案") return '共享约定\nTASK {"to":"开发0","text":"实现玩法"}'
+    if (context.环节 === "最终审查") {
+      reviews++
+      return 'VERDICT {"pass":false,"summary":"仍不符合","issues":["玩法缺失"],"instructions":"继续补玩法"}'
+    }
+    return context.环节 + "完成"
+  })
+  await f.act("saveControls", { settings: { reviewer: true, reviewRounds: 1 }, revision: f.flow().revision })
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "waiting_decision")
+  assert.equal(reviews, 2)
+  const plans = f.calls.filter((c) => c.context.环节 === "制定方案")
+  assert.equal(plans.length, 2)
+  assert.match(plans[1].context.人工意见 ?? "", /继续补玩法/)
+})
 test("中层汇总仅使用本组的工作结果，其他组的内容不进入摘要会话", async (t) => {
   const spec = team(3)
   spec.roles.push({ id: "other", name: "其他组", department: "", duty: "", parent: null })
