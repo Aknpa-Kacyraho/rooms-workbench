@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -622,7 +622,11 @@ function killProcess(child: ChildProcessWithoutNullStreams) {
   if (!child.pid || child.exitCode !== null) return
   if (win) {
     try {
-      spawn("taskkill.exe", ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true, stdio: "ignore", timeout: 5000 })
+      spawnSync(join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe"), ["/pid", String(child.pid), "/t", "/f"], {
+        windowsHide: true,
+        stdio: "ignore",
+        timeout: 5000,
+      })
     } catch {}
   } else {
     try {
@@ -656,9 +660,6 @@ class StdioClient {
     const spawnArgs = isCmd
       ? ["/d", "/v:off", "/s", "/c", '"' + [command, ...args].map((a) => '"' + a + '"').join(" ") + '"']
       : args
-    if (!existsSync(file) && !/^[A-Za-z]:/.test(file) && !file.includes("/") && !file.includes("\\")) {
-      // command may still be resolved through PATH
-    }
     const child = spawn(file, spawnArgs, {
       cwd: this.def.cwd || process.cwd(),
       env: { ...process.env, ...(this.def.env ?? {}) },
@@ -1066,6 +1067,11 @@ async function handle(message: any) {
   }
 }
 
+function shutdown() {
+  for (const client of clients.values()) if (client instanceof StdioClient) client.close()
+  clients.clear()
+}
+
 const active = new Set<Promise<void>>()
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity })
 input.on("line", (line) => {
@@ -1083,14 +1089,14 @@ input.on("line", (line) => {
   active.add(task)
 })
 input.on("close", () => {
-  for (const client of clients.values()) if (client instanceof StdioClient) client.close()
-  process.exitCode = 0
+  shutdown()
+  process.exit(0)
 })
 process.on("SIGINT", () => {
-  for (const client of clients.values()) if (client instanceof StdioClient) client.close()
+  shutdown()
   process.exit(0)
 })
 process.on("SIGTERM", () => {
-  for (const client of clients.values()) if (client instanceof StdioClient) client.close()
+  shutdown()
   process.exit(0)
 })

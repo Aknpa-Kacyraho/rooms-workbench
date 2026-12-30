@@ -110,6 +110,7 @@ rl.on('line',(line)=>{
     assert.equal(missing.isError, true)
     assert.match(missing.content[0].text, /未找到 MCP 服务/)
   } finally {
+    const closed = Date.now()
     g.child.stdin.end()
     await new Promise<void>((resolve) => {
       const timer = setTimeout(() => {
@@ -121,6 +122,7 @@ rl.on('line',(line)=>{
         resolve()
       })
     })
+    assert.ok(Date.now() - closed < 3000, "关闭会话后应立即回收网关与目标 MCP 子进程")
     rmSync(dir, { recursive: true, force: true })
   }
 })

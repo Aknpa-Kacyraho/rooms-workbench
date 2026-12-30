@@ -2,6 +2,11 @@
 
 [返回中文首页](../README.zh-CN.md) · [全部版本](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases)
 
+## 0.14.1 更新
+
+- 修复 MCP 按需网关在会话结束后未立即回收目标 MCP 子进程的问题：父进程关闭标准输入时立即关闭并终止所有按需启动的 MCP 服务，避免 GitHub、浏览器、Blender、COMSOL 等后台进程残留；Windows 下使用完整路径 `taskkill.exe` 并等待清理。
+- 修复网关冷却定时器与子进程退出竞争时的资源残留，补充「关闭会话后 3 秒内退出」回归测试。
+
 ## 0.14.0 更新
 
 - 外部 MCP 改为 `rooms` 按需网关：会话默认只加载这个轻量网关，不再需要用户手动勾选或一次性注入全部 MCP。智能体需要外部能力时自行调用 `mcp_list` → `mcp_tools` → `mcp_call`，目标 MCP 只在调用时启动，其它服务保持未加载。
