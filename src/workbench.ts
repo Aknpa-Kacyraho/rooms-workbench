@@ -8,7 +8,6 @@ import {
   applyDesign,
   designChatReply,
   ensureStaffingSteps,
-  isReviewerRole,
   syncReviewer,
   flowPrompt,
   flowReply,
@@ -128,10 +127,9 @@ export class Workbench implements AgentAdapter {
       } catch {}
     }
     const app = new Workbench(db, data, workspace, execute, retryDelays)
-    for (const row of db.all<{ room: string; spec: string }>("SELECT room,spec FROM designs")) {
+    for (const row of db.all<{ room: string }>("SELECT room FROM designs")) {
       try {
-        const spec = JSON.parse(row.spec)
-        if (limits(db, row.room).reviewer && !spec.roles.some(isReviewerRole)) syncReviewer(app.service, row.room, true)
+        syncReviewer(app.service, row.room, !!limits(db, row.room).reviewer)
       } catch {}
     }
     const interrupted = db.all<{ id: string; room_id: string }>(
@@ -954,6 +952,7 @@ export class Workbench implements AgentAdapter {
         break
       case "saveFlow":
         applyDesign(s, id, p.spec, p.revision, p.logins)
+        syncReviewer(s, id, !!limits(this.store, id).reviewer)
         if (typeof p.proposal === "string") this.store.run("DELETE FROM staffing WHERE id=? AND room=?", p.proposal, id)
         break
       case "startFlow": {
