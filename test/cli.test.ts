@@ -49,6 +49,60 @@ test("Codex 原生强度可用于续接，独立评议仅允许新建临时只�
   assert.throws(() => argsFor({ ...input, model: "gpt-5.4#high" }))
 })
 
+test("主策路由只读且监控指令，输出管理指令后立即结束进程", async () => {
+  const args = argsFor({ ...base, session: "thread-01", watchDirectives: true })
+  assert.ok(!args.includes("--no-subagents") && args.includes("--sandbox") && args.includes("read-only"))
+  assert.equal(args[0], "exec")
+  assert.ok(args.includes("resume") && args.includes("thread-01"))
+  assert.ok(argsFor({ ...base, watchDirectives: true }).includes("--no-subagents"))
+  const stream = new Stream()
+  stream.watchDirectives = true
+  stream.read(
+    "codex",
+    JSON.stringify({
+      type: "item.completed",
+      item: { type: "agent_message", phase: "commentary", text: 'STAFF {"name":"实现"}\nSTART {"goal":"完成任务"}' },
+    }),
+  )
+  assert.equal(stream.directive, 'STAFF {"name":"实现"}\nSTART {"goal":"完成任务"}')
+  const dir = mkdtempSync(join(tmpdir(), "route-"))
+  const original = process.env.ROOMS_CODEX
+  const win = process.platform === "win32"
+  const script = join(dir, "fixture.cjs")
+  try {
+    writeFileSync(
+      script,
+      `#!/usr/bin/env node
+for (const row of [
+  {type:'thread.started',thread_id:'thread-01'},
+  {type:'item.completed',item:{type:'agent_message',phase:'commentary',text:'START {"goal":"分给下属"}'}},
+]) console.log(JSON.stringify(row))
+setTimeout(()=>{},15000)
+`,
+      { mode: 0o700 },
+    )
+    const exe = win ? join(dir, "fixture.cmd") : script
+    if (win) writeFileSync(exe, '@echo off\r\n"' + process.execPath + '" "%~dp0fixture.cjs" %*\r\n')
+    process.env.ROOMS_CODEX = exe
+    const started = Date.now()
+    const result = await runCli({
+      ...base,
+      cwd: dir,
+      session: "thread-01",
+      prompt: "开始任务",
+      watchDirectives: true,
+      timeoutMs: 10000,
+    })
+    assert.ok(Date.now() - started < 6000)
+    assert.equal(result.session, "thread-01")
+    assert.equal(result.text, 'START {"goal":"分给下属"}')
+  } finally {
+    if (original === undefined) delete process.env.ROOMS_CODEX
+    else process.env.ROOMS_CODEX = original
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("DeepSeek 登录与模型补丁独立启用，两个并发进程不共享选择", async () => {
   const dir = mkdtempSync(join(tmpdir(), "cli-"))
   const original = process.env.ROOMS_DSH

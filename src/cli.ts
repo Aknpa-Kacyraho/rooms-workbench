@@ -564,6 +564,7 @@ export function opencodeMcpConfig(current: Record<string, any>, global: Record<s
 
 export interface CliInput {
   localOnly?: boolean
+  watchDirectives?: boolean
   timeoutMs?: number
   mcp?: string[]
   mcpServers?: string[]
@@ -590,6 +591,7 @@ export function argsFor({
   login,
   briefOnly,
   localOnly,
+  watchDirectives,
   mcp = [],
   mcpServers,
   access = "native",
@@ -610,7 +612,18 @@ export function argsFor({
     return [
       ...(access !== "native" ? ["--ask-for-approval", "never"] : []),
       "exec",
-      ...(localOnly ? ["--disable", "apps", "--disable", "plugins", "--no-subagents", "--web-search", "disabled"] : []),
+      ...(localOnly
+        ? [
+            "--disable",
+            "apps",
+            "--disable",
+            "plugins",
+            ...(!session ? ["--no-subagents"] : []),
+            "--web-search",
+            "disabled",
+          ]
+        : []),
+      ...(watchDirectives && !localOnly && !session ? ["--no-subagents"] : []),
       ...mcpArgs,
       ...(access !== "native"
         ? [
@@ -620,6 +633,7 @@ export function argsFor({
             briefOnly ? "read-only" : access,
           ]
         : []),
+      ...(watchDirectives && access === "native" ? ["--sandbox", "read-only"] : []),
       ...(session ? ["resume"] : []),
       "--skip-git-repo-check",
       "--json",
@@ -680,6 +694,8 @@ export interface Usage {
 export class Stream {
   session = ""
   text = ""
+  directive = ""
+  watchDirectives = false
   done = false
   error = ""
   message = ""
@@ -727,7 +743,10 @@ export class Stream {
     }
     if (runtime === "codex") {
       if (e.type === "thread.started") this.session = e.thread_id
-      if (e.type === "item.completed" && e.item?.type === "agent_message") this.text = e.item.text
+      if (e.type === "item.completed" && e.item?.type === "agent_message") {
+        this.text = e.item.text
+        if (this.watchDirectives && !this.directive && hasDirective(this.text)) this.directive = this.text
+      }
       if (e.type === "turn.completed") {
         this.done = true
         const u = e.usage
@@ -757,6 +776,18 @@ export class Stream {
       this.error = e.reason?.error?.message || ""
     } else if (e.type === "text") this.text = e.text
   }
+}
+
+function hasDirective(text: string) {
+  for (const line of text.split(/\r?\n/)) {
+    const hit = line.match(/^\s*(?:START|STAFF|WORKFLOW|WORKSPACE)\s+(\{.*\})\s*$/)
+    if (!hit) continue
+    try {
+      const parsed = JSON.parse(hit[1])
+      if (parsed && typeof parsed === "object") return true
+    } catch {}
+  }
+  return false
 }
 
 function failure(detail: string, code: number | null) {
@@ -854,12 +885,12 @@ export async function runCli(
     detached: !win,
   })
   const stream = new Stream()
+  stream.watchDirectives = !!input.watchDirectives
   let detail = "",
     bytes = 0
   let reason: Error | undefined
-  const stop = (why: string | Error) => {
-    if (reason) return
-    reason = typeof why === "string" ? Error(why) : why
+  let early = false
+  const killChild = () => {
     if (!child.pid || child.exitCode !== null) return
     if (win)
       spawnSync(join(process.env.SystemRoot!, "System32", "taskkill.exe"), ["/pid", String(child.pid), "/t", "/f"], {
@@ -872,6 +903,11 @@ export async function runCli(
         process.kill(-child.pid, "SIGKILL")
       } catch {}
     child.kill()
+  }
+  const stop = (why: string | Error) => {
+    if (reason) return
+    reason = typeof why === "string" ? Error(why) : why
+    killChild()
   }
   const cancel = () => stop("已停止")
   input.signal.addEventListener("abort", cancel, { once: true })
@@ -901,15 +937,24 @@ export async function runCli(
         const last = stream.text
         stream.read(input.runtime, line)
         if (stream.text && stream.text !== last) input.preview(stream.text.slice(0, 3000))
+        if (input.watchDirectives && stream.directive && !early) {
+          early = true
+          killChild()
+        }
       })
       child.stdin.end(input.prompt + "\n")
     })
     if (reason) throw reason
     if (restricted && code === 125) throw Error("Windows 权限隔离启动失败，已拒绝执行")
-    if (code !== 0 || !stream.done || !stream.text?.trim() || !stream.session)
+    if (!early && (code !== 0 || !stream.done || !stream.text?.trim() || !stream.session))
       throw Error(failure(stream.error + " " + detail, code))
-    if (input.session && stream.session !== input.session) throw Error("工具返回了不同的会话，已阻止混入上下文")
-    return { session: stream.session, text: stream.text, ...stream.amounts(input) }
+    if (stream.session && input.session && stream.session !== input.session)
+      throw Error("工具返回了不同的会话，已阻止混入上下文")
+    return {
+      session: stream.session || input.session || "",
+      text: early ? stream.directive : stream.text,
+      ...stream.amounts(input),
+    }
   } finally {
     clearTimeout(timer)
     input.signal.removeEventListener("abort", cancel)

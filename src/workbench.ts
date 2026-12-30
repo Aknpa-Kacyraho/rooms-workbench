@@ -39,8 +39,31 @@ import { RoomStore } from "./store.ts"
 import type { RuntimeKind } from "./types.ts"
 
 const runtimes = Object.keys(names) as RuntimeKind[]
+const RETRY_DELAYS = [15000, 30000, 60000, 120000, 300000]
 type Link = { session: string | null; model: string; login: number }
 type Job = { e: DeliveryEnvelope; controller: AbortController; preview: string; started: number; done: Promise<void> }
+function retryableFailure(err: unknown) {
+  const message = err instanceof Error ? err.message : ""
+  return (
+    message === "请求受限或额度不足，请检查模型账户" ||
+    message === "连接模型服务失败，请检查网络及服务地址" ||
+    /rate.?limit|too many requests|overloaded|temporarily unavailable/i.test(message)
+  )
+}
+function retryPause(ms: number, signal: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    if (signal.aborted) return reject(Error("已停止"))
+    const abort = () => {
+      clearTimeout(timer)
+      reject(Error("已停止"))
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", abort)
+      resolve()
+    }, Math.max(0, ms))
+    signal.addEventListener("abort", abort, { once: true })
+  })
+}
 function field(v: unknown, limit = 200, optional = false) {
   if (optional && (v === undefined || v === "")) return ""
   if (typeof v !== "string" || !v.trim() || v.length > limit) throw Error("内容为空或超过长度限制")
@@ -61,21 +84,29 @@ export class Workbench implements AgentAdapter {
   readonly tools: Record<string, string | undefined>
   readonly workspace: string
   readonly controls: Controls
+  private readonly retryDelays: number[]
   private operations = new Map<string, { signal: AbortController; done: Promise<unknown> }>()
   private closing = false
-  private constructor(db: RoomStore, data: string, workspace: string, execute: typeof runCli) {
+  private constructor(
+    db: RoomStore,
+    data: string,
+    workspace: string,
+    execute: typeof runCli,
+    retryDelays: number[],
+  ) {
     this.controls = new Controls(db, data)
     this.data = data
     this.workspace = workspace
     this.store = db
     this.execute = execute
+    this.retryDelays = retryDelays
     this.tools = Object.fromEntries(runtimes.map((r) => [r, detect(r)]))
     this.service = new RoomService(db, this, {
       artifactsDir: join(data, "artifacts"),
       policy: { enforceBudget: true },
     })
   }
-  static async open(data: string, workspace: string, execute = runCli) {
+  static async open(data: string, workspace: string, execute = runCli, retryDelays = RETRY_DELAYS) {
     const db = await RoomStore.open(join(data, "workbench.sqlite"))
     db.exec(
       "CREATE TABLE IF NOT EXISTS links(member TEXT PRIMARY KEY REFERENCES members(id) ON DELETE CASCADE, runtime TEXT NOT NULL, session TEXT, model TEXT NOT NULL, login INTEGER NOT NULL, UNIQUE(runtime,session)); CREATE TABLE IF NOT EXISTS projects(room TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE, directory TEXT NOT NULL)",
@@ -93,7 +124,7 @@ export class Workbench implements AgentAdapter {
         if (ensureStaffingSteps(spec)) db.run("UPDATE designs SET spec=? WHERE room=?", JSON.stringify(spec), row.room)
       } catch {}
     }
-    const app = new Workbench(db, data, workspace, execute)
+    const app = new Workbench(db, data, workspace, execute, retryDelays)
     const interrupted = db.all<{ id: string; room_id: string }>(
       "SELECT id,room_id FROM deliveries WHERE state IN ('queued','admitted','unknown')",
     )
@@ -314,6 +345,7 @@ export class Workbench implements AgentAdapter {
     const restricted = runtime !== "codex" && access !== "native"
     const localOnly = !!flowId && !!rules.localOnly
     const flowDesign = design(this.store, roomId)
+    const routeChat = !!flowDesign && !e.metadata.flow && isFlowManager(this.store, roomId, member.id)
     const mcp = rules.seats[member.id]?.mcp ?? []
     const separate = (!!isolated || restricted) && !briefOnly
     const persistent = !!isolated && !restricted && !briefOnly
@@ -368,8 +400,9 @@ export class Workbench implements AgentAdapter {
         s.getActiveStage(roomId)?.id ?? null,
         purpose,
       )
-      const result = await this.execute({
+      const request: Parameters<typeof this.execute>[0] = {
         localOnly,
+        watchDirectives: routeChat && runtime === "codex",
         timeoutMs: (rules.timeout ?? 120) * 60 * 1000,
         mcp,
         access,
@@ -393,10 +426,11 @@ export class Workbench implements AgentAdapter {
               ? "本轮在独立工作树中，只操作当前工作目录。禁止提交、切换分支或操作其他工作树。请以当前工作树和所附交付材料为准。\n"
               : "") + flowPrompt(s, e)
           : flowDesign
-            ? (isFlowManager(this.store, roomId, member.id)
-                ? "你是本团队的主策。请仅回答当前消息，不触发其他会话。\n" +
-                  "当用户提出实际修改、实现、修复、优化、验证、继续开发等任务时，你必须输出 START 启动流程，把工作分给下属执行；不要自己直接调用工具修改文件，也不要在聊天里一个人把活干完。只有用户明确只问你问题、或明确只要你自己做时才直接回答。\n" +
-                  "如需管理团队，另起单独一行输出：\n" +
+            ? (routeChat
+                ? "你是本团队的主策。你只负责路由和管理，不亲自执行任务。\n" +
+                  "收到消息后，请在第一段回复里直接输出管理指令，并立即结束本轮：禁止调用任何工具或子代理，禁止修改任何文件，禁止自己把任务做完。\n" +
+                  "当用户提出实际修改、实现、修复、优化、验证、继续开发等任务时，你必须输出 START 启动流程，把工作分给下属执行。只有用户明确只问问题、或明确只要你自己做时才直接回答，不输出 START。\n" +
+                  "管理指令需单独占一行：\n" +
                   'STAFF {"name":"岗位名","duty":"职责","reason":"原因","count":1}\n' +
                   'WORKSPACE {"directory":"新的绝对路径"}\n' +
                   'WORKFLOW {"steps":[{"name":"步骤名","kind":"plan|work|summary|gate","roles":["岗位名"],"instruction":"指令","input":"goal|previous|all"}]}\n' +
@@ -409,7 +443,27 @@ export class Workbench implements AgentAdapter {
         preview: (t) => {
           job.preview = t.split("ROOMS/")[0]
         },
-      })
+      }
+      let result: Awaited<ReturnType<typeof runCli>>
+      for (let attempt = 0; ; attempt++) {
+        try {
+          result = await this.execute(request)
+          break
+        } catch (err) {
+          const delay = this.retryDelays[attempt]
+          if (delay === undefined || !retryableFailure(err) || controller.signal.aborted || !this.valid(e)) throw err
+          job.preview =
+            "请求受限，等待自动重试 " +
+            (attempt + 1) +
+            " / " +
+            this.retryDelays.length +
+            "（" +
+            Math.max(1, Math.round(delay / 1000)) +
+            " 秒后）…"
+          await retryPause(delay, controller.signal)
+          if (!this.valid(e)) throw Error("投递已取消")
+        }
+      }
       if (!this.valid(e) || controller.signal.aborted) return
       const u = result.usage,
         total = result.usageTotal

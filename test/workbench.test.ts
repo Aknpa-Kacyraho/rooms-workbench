@@ -8,9 +8,11 @@ import { Workbench } from "../src/workbench.ts"
 import { Stream, argsFor, type CliInput, type runCli } from "../src/cli.ts"
 
 const team = ["opencode", "codex", "deepseek-harness"]
-async function setup(execute: typeof runCli, leader = "") {
+async function setup(execute: typeof runCli, leader = "", retryDelays?: number[]) {
   const dir = mkdtempSync(join(tmpdir(), "rooms-test-"))
-  const app = await Workbench.open(dir, join(dir, "work"), execute)
+  const app = retryDelays
+    ? await Workbench.open(dir, join(dir, "work"), execute, retryDelays)
+    : await Workbench.open(dir, join(dir, "work"), execute)
   const created = await app.action({ op: "create", name: "协作", team, leader, directory: dir })
   if (!("detail" in created)) throw Error("创建失败")
   const room = created.detail.room.id
@@ -207,6 +209,51 @@ test("重启后使用已保存的原生会话，投递失败不吞掉队列后�
   } finally {
     await app.close()
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+test("限速失败自动退避重试，期间不发送失败提示，恢复后正常回复", async () => {
+  let calls = 0
+  const t = await setup(
+    async () => {
+      calls++
+      if (calls <= 2) throw Error("请求受限或额度不足，请检查模型账户")
+      return { text: "已恢复", session: "retry-session" }
+    },
+    "",
+    [10, 10, 10],
+  )
+  try {
+    await t.act("send", { text: "继续", target: t.members[0].id })
+    await t.idle()
+    assert.equal(calls, 3)
+    const messages = t.s.listMessages(t.room)
+    assert.ok(!messages.some((m) => m.senderKind === "system" && m.text.includes("本轮失败")))
+    assert.equal(messages.at(-1)?.text, "已恢复")
+    assert.equal(t.s.listDeliveries(t.room)[0].state, "delivered")
+  } finally {
+    await t.close()
+  }
+})
+test("限速自动重试全部失败后才报告一次，不反复提示", async () => {
+  let calls = 0
+  const t = await setup(
+    async () => {
+      calls++
+      throw Error("请求受限或额度不足，请检查模型账户")
+    },
+    "",
+    [5, 5],
+  )
+  try {
+    await t.act("send", { text: "继续", target: t.members[0].id })
+    await t.idle()
+    assert.equal(calls, 3)
+    const failures = t.s.listMessages(t.room).filter((m) => m.senderKind === "system" && m.text.includes("本轮失败"))
+    assert.equal(failures.length, 1)
+    assert.match(failures[0].text, /请求受限或额度不足/)
+    assert.equal(t.s.listDeliveries(t.room)[0].state, "failed")
+  } finally {
+    await t.close()
   }
 })
 test("达到工作台唤醒上限时拦截自动转交，手动消息仍可送达", async () => {
