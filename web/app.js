@@ -405,9 +405,6 @@ function render(next) {
       next.rooms.findIndex((r) => r.id === previous.room.id)) || 1
     enter($("#head"), 0, 5 * direction)
     enter($("#feed"), 0, 10 * direction)
-    enter($("#side"), 8, 0)
-  } else if (oldTab && oldTab !== tab) {
-    enter($("#side"), 12 * Math.sign(tabs.indexOf(tab) - tabs.indexOf(oldTab)), 0)
   }
   const prev = changed ? drafts.get(room)?.[1] : $("#target").value
   const options = `${d.lean || d.flow ? "" : '<option value="all">所有成员</option>'}${active()
@@ -1574,9 +1571,11 @@ function closeMemberInspector() {
   }
 }
 function miSyncSide() {
-  if (typeof d === "undefined" || !d?.flow) return
   const side = $("#side")
-  if (side) put("#side", sideHTML())
+  if (!side) return
+  for (const el of side.querySelectorAll("button.member")) {
+    el.classList.toggle("active", el.dataset.id === inspectorMemberId)
+  }
 }
 function openMemberInspector(id) {
   if (!member(id)) return

@@ -114,6 +114,10 @@ aside {
   flex-direction: column;
   flex-shrink: 0;
 }
+aside {
+  position: relative;
+  z-index: 10;
+}
 nav {
   width: clamp(218px, 17.3vw, 278px);
   padding: 26px 15px 17px;
@@ -813,8 +817,11 @@ aside {
   transition: translate 230ms var(--ease-out);
 }
 #side {
+  position: relative;
+  z-index: 1;
   overflow: auto;
   padding: 23px 21px;
+  overscroll-behavior: contain;
 }
 .row {
   justify-content: space-between;
@@ -1027,7 +1034,7 @@ footer button {
     position: absolute;
     right: 0;
     inset-block: 0;
-    z-index: 6;
+    z-index: 10;
     width: min(345px, 88vw);
   }
   .sideOpen aside {
@@ -1720,6 +1727,7 @@ form.dragging-file textarea[name="goal"] {
 }
 #inspector[hidden] {
   display: none !important;
+  pointer-events: none;
 }
 .mi-head {
   padding: 15px 18px 12px;
