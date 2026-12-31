@@ -10,6 +10,8 @@ import { RoomError } from "./service.ts"
 import { launchDesktop, ownsConnection } from "./desktop.ts"
 
 const desktop = process.argv.includes("--desktop")
+const webview = process.argv.includes("--webview")
+const hosted = desktop || webview
 let windowProcess: ReturnType<typeof launchDesktop> | undefined
 const root = fileURLToPath(new URL("../", import.meta.url))
 const port = 43721,
@@ -57,11 +59,13 @@ const server = createServer(async (req, res) => {
   try {
     const file = assets.get(req.url || "")
     if (req.method === "GET" && file) {
-      if (desktop && file === "index.html") {
-        const pid = windowProcess?.pid
-        if (!pid || !req.socket.remotePort || !(await ownsConnection(pid, req.socket.remotePort, port))) {
-          res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" })
-          return res.end("无法验证桌面窗口，请关闭后重试或改用网页启动器。")
+      if (hosted && file === "index.html") {
+        if (desktop) {
+          const pid = windowProcess?.pid
+          if (!pid || !req.socket.remotePort || !(await ownsConnection(pid, req.socket.remotePort, port))) {
+            res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" })
+            return res.end("无法验证桌面窗口，请关闭后重试或改用网页启动器。")
+          }
         }
         res.setHeader("Set-Cookie", "roomsDesktop=" + key + "; Path=/api; HttpOnly; SameSite=Strict")
       }
@@ -70,14 +74,14 @@ const server = createServer(async (req, res) => {
       if (file === "index.html") {
         const row = app.store.get<{ language: string }>("SELECT language FROM ui_preferences WHERE id=1")
         const language = row?.language === "en" || row?.language === "zh-CN" ? row.language : "system"
-        const culture = desktop && process.env.ROOMS_UI_CULTURE
+        const culture = hosted && process.env.ROOMS_UI_CULTURE
         const system = culture ? (culture === "zh" ? "zh" : "en") : ""
         return res.end(bytes.toString().replace('data-language="system"', `data-language="${language}" data-system="${system}"`))
       }
       return res.end(bytes)
     }
     if (req.method === "POST" && (req.url === "/api/upload" || req.url === "/upload")) {
-      const authed = desktop
+      const authed = hosted
         ? req.headers.cookie?.split(/;\s*/).includes("roomsDesktop=" + key)
         : req.headers["x-rooms"] === key
       if (!authed || req.headers.origin !== origin || req.headers["content-type"] !== "application/octet-stream")
@@ -109,7 +113,7 @@ const server = createServer(async (req, res) => {
       req.url !== "/api" ||
       req.method !== "POST" ||
       req.headers.origin !== origin ||
-      (desktop ? !req.headers.cookie?.split(/;\s*/).includes("roomsDesktop=" + key) : req.headers["x-rooms"] !== key) ||
+      (hosted ? !req.headers.cookie?.split(/;\s*/).includes("roomsDesktop=" + key) : req.headers["x-rooms"] !== key) ||
       req.headers["content-type"] !== "application/json"
     )
       return end(403, { error: "请使用启动器打开工作台" })
@@ -157,6 +161,18 @@ server.listen(port, "127.0.0.1", async () => {
   }
   process.on("SIGINT", stop)
   process.on("SIGTERM", stop)
+  if (webview) {
+    console.log(origin + "/#" + key)
+    console.error("Rooms 独立窗口模式已启动。关闭窗口会停止工作台和运行中的任务。")
+    const stopOnClose = () => {
+      void stop()
+    }
+    process.stdin.resume()
+    process.stdin.on("end", stopOnClose)
+    process.stdin.on("close", stopOnClose)
+    process.stdin.on("error", () => {})
+    return
+  }
   if (desktop) {
     try {
       windowProcess = launchDesktop(root, origin, stop)

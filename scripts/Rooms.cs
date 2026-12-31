@@ -1,17 +1,63 @@
 ﻿using System;
 using System.Diagnostics;
 using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
+using System.Drawing;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
 
 internal static class Rooms {
     static readonly string Root = AppDomain.CurrentDomain.BaseDirectory;
+    static Process service;
+    static readonly StringBuilder lastErrors = new StringBuilder();
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern IntPtr LoadLibrary(string path);
+
+    static Assembly ResolveAssembly(object sender, ResolveEventArgs args) {
+        string name = new AssemblyName(args.Name).Name;
+        string resource = null;
+        if (name == "Microsoft.Web.WebView2.Core") resource = "Rooms.WebView2.Core.dll";
+        else if (name == "Microsoft.Web.WebView2.WinForms") resource = "Rooms.WebView2.WinForms.dll";
+        if (resource == null) return null;
+        using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(resource)) {
+            if (stream == null) return null;
+            byte[] bytes = new byte[stream.Length];
+            int read = 0;
+            while (read < bytes.Length) {
+                int n = stream.Read(bytes, read, bytes.Length - read);
+                if (n <= 0) break;
+                read += n;
+            }
+            return Assembly.Load(bytes);
+        }
+    }
+
+    static byte[] ReadResource(string resource) {
+        using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(resource)) {
+            if (stream == null) return null;
+            byte[] bytes = new byte[stream.Length];
+            int read = 0;
+            while (read < bytes.Length) {
+                int n = stream.Read(bytes, read, bytes.Length - read);
+                if (n <= 0) break;
+                read += n;
+            }
+            return bytes;
+        }
+    }
 
     static ProcessStartInfo Hidden(string path, string args) {
         return new ProcessStartInfo(path, args) {
             WorkingDirectory = Root, UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardInput = true,
             RedirectStandardError = true, StandardErrorEncoding = Encoding.UTF8,
-            RedirectStandardOutput = true
+            RedirectStandardOutput = true, StandardOutputEncoding = Encoding.UTF8
         };
     }
 
@@ -40,8 +86,247 @@ internal static class Rooms {
         return 1;
     }
 
+    static void Log(string message) {
+        try {
+            string dir = Path.Combine(Root, ".tmp");
+            Directory.CreateDirectory(dir);
+            File.AppendAllText(Path.Combine(dir, "host.log"), DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + message + "\n");
+        } catch (Exception) {}
+    }
+
+    static void CleanupOldProfiles() {
+        try {
+            foreach (string dir in Directory.GetDirectories(Path.Combine(Root, ".tmp"), "webview-*"))
+                try { Directory.Delete(dir, true); } catch (Exception) {}
+        } catch (Exception) {}
+    }
+
+    static void StopService() {
+        Process current = service;
+        service = null;
+        if (current == null) return;
+        try {
+            if (!current.HasExited) {
+                try { current.StandardInput.Close(); } catch (Exception) {}
+                if (!current.WaitForExit(5000)) {
+                    try { current.Kill(); } catch (Exception) {}
+                }
+            }
+        } catch (Exception) {}
+        try { current.Dispose(); } catch (Exception) {}
+    }
+
+    static string TextFile(string path) {
+        try { return File.ReadAllText(path, Encoding.UTF8); }
+        catch (Exception) { return ""; }
+    }
+
+    static void ApplyEnv(ProcessStartInfo info, string runtime, string[] args) {
+        info.EnvironmentVariables["ROOMS_UI_CULTURE"] = System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName;
+        info.EnvironmentVariables["PATH"] = Environment.GetEnvironmentVariable("PATH") + ";" + runtime;
+    }
+
+    static Process StartService(string node, string runtime, string args) {
+        var info = Hidden(node, args);
+        ApplyEnv(info, runtime, new string[0]);
+        lastErrors.Length = 0;
+        var process = new Process { StartInfo = info, EnableRaisingEvents = true };
+        process.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e) {
+            if (e.Data == null) return;
+            lock (lastErrors) {
+                lastErrors.AppendLine(e.Data);
+                if (lastErrors.Length > 6000) lastErrors.Remove(0, lastErrors.Length - 4000);
+            }
+        };
+        process.Start();
+        process.BeginErrorReadLine();
+        return process;
+    }
+
+    static string ErrorSummary() {
+        string text;
+        lock (lastErrors) text = lastErrors.ToString();
+        if (text.Contains("43721")) return "本地端口 43721 已被占用。请切换到已打开的 Rooms，或退出网页版后重试。\n\nPort 43721 is in use. Switch to the existing window or close the web server.";
+        return text;
+    }
+
+    static bool HasWebView2Runtime() {
+        string[] keys = new string[] {
+            @"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+            @"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+        };
+        foreach (string key in keys) {
+            try {
+                using (var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(key)) {
+                    if (k != null && !String.IsNullOrEmpty(Convert.ToString(k.GetValue("pv")))) return true;
+                }
+            } catch (Exception) {}
+            try {
+                using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(key)) {
+                    if (k != null && !String.IsNullOrEmpty(Convert.ToString(k.GetValue("pv")))) return true;
+                }
+            } catch (Exception) {}
+        }
+        return false;
+    }
+
+    static bool PrepareLoader() {
+        try {
+            byte[] bytes = ReadResource("Rooms.WebView2Loader.dll");
+            if (bytes == null || bytes.Length == 0) return false;
+            string dir = Path.Combine(Root, ".tmp");
+            Directory.CreateDirectory(dir);
+            string path = Path.Combine(dir, "WebView2Loader.dll");
+            File.WriteAllBytes(path, bytes);
+            return LoadLibrary(path) != IntPtr.Zero;
+        } catch (Exception) {
+            return false;
+        }
+    }
+
+    static bool IsHttpUrl(string line) {
+        return line != null && line.StartsWith("http://127.0.0.1:", StringComparison.Ordinal);
+    }
+
+    static bool RunWebView2(string node, string runtime) {
+        string url = null;
+        string userData = Path.Combine(Root, ".tmp", "webview-" + Process.GetCurrentProcess().Id);
+        try {
+            service = StartService(node, runtime, "src/server.ts --webview");
+            Task<string> first = service.StandardOutput.ReadLineAsync();
+            if (!first.Wait(20000)) {
+                try { service.Kill(); } catch (Exception) {}
+                Fail("工作台启动超时，请检查解压目录的写入权限和磁盘空间后重试。");
+                return true;
+            }
+            url = first.Result;
+            if (!IsHttpUrl(url)) {
+                string detail = ErrorSummary();
+                StopService();
+                Fail("工作台未能启动。" + (detail.Length > 0 ? "\n\n" + detail : "") + "\n\n请检查解压目录的写入权限和剩余磁盘空间，再重新启动。");
+                return true;
+            }
+            // Drain any later stdout lines so the child never blocks on a full pipe.
+            var drain = Task.Run(async delegate {
+                try { while (await service.StandardOutput.ReadLineAsync() != null) {} } catch (Exception) {}
+            });
+        } catch (Exception) {
+            StopService();
+            Fail("无法启动工作台服务。请将完整文件夹解压到可写的本地目录后重试。");
+            return true;
+        }
+
+        bool ready = false;
+        string initError = null;
+        Form form = null;
+        WebView2 view = null;
+        try {
+            Directory.CreateDirectory(userData);
+            CoreWebView2Environment environment = CoreWebView2Environment.CreateAsync(null, userData).GetAwaiter().GetResult();
+            form = new Form();
+            form.Text = "Rooms · 本地 AI 编程协作工作台";
+            form.Width = 1440;
+            form.Height = 940;
+            form.MinimumSize = new Size(900, 620);
+            form.StartPosition = FormStartPosition.CenterScreen;
+            form.BackColor = Color.White;
+            try { form.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch (Exception) {}
+            view = new WebView2();
+            view.Dock = DockStyle.Fill;
+            view.DefaultBackgroundColor = Color.White;
+            form.Controls.Add(view);
+
+            form.Shown += async delegate(object sender, EventArgs e) {
+                try {
+                    await view.EnsureCoreWebView2Async(environment);
+                    CoreWebView2 core = view.CoreWebView2;
+                    core.Settings.IsStatusBarEnabled = false;
+                    core.Settings.AreDefaultContextMenusEnabled = true;
+                    core.Settings.IsZoomControlEnabled = false;
+                    core.Settings.IsPasswordAutosaveEnabled = false;
+                    core.Settings.IsGeneralAutofillEnabled = false;
+                    core.NewWindowRequested += delegate(object s2, CoreWebView2NewWindowRequestedEventArgs e2) {
+                        e2.Handled = true;
+                        try { Process.Start(new ProcessStartInfo(e2.Uri) { UseShellExecute = true }); } catch (Exception) {}
+                    };
+                    core.PermissionRequested += delegate(object s2, CoreWebView2PermissionRequestedEventArgs e2) {
+                        e2.State = CoreWebView2PermissionState.Deny;
+                    };
+                    core.ProcessFailed += delegate(object s2, CoreWebView2ProcessFailedEventArgs e2) {
+                        try {
+                            form.BeginInvoke(new Action(delegate {
+                                if (form.IsDisposed) return;
+                                if (e2.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited) {
+                                    MessageBox.Show(form, "窗口渲染进程已退出。工作台数据已保存，正在重新载入界面。", "Rooms", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                                    try { core.Reload(); } catch (Exception) { form.Close(); }
+                                } else {
+                                    try { core.Reload(); } catch (Exception) {}
+                                }
+                            }));
+                        } catch (Exception) {}
+                    };
+                    core.NavigationCompleted += delegate(object s2, CoreWebView2NavigationCompletedEventArgs e2) {
+                        if (!e2.IsSuccess && !ready) {
+                            initError = "独立窗口无法载入工作台界面（" + e2.WebErrorStatus + "）。";
+                            try { form.Close(); } catch (Exception) {}
+                        }
+                    };
+                    core.Navigate(url);
+                    ready = true;
+                } catch (Exception ex) {
+                    initError = ex.Message;
+                    try { form.Close(); } catch (Exception) {}
+                }
+            };
+            form.FormClosed += delegate(object sender, FormClosedEventArgs e) {
+                try { if (view != null) view.Dispose(); } catch (Exception) {}
+                StopService();
+                try {
+                    Thread.Sleep(700);
+                    if (Directory.Exists(userData)) Directory.Delete(userData, true);
+                } catch (Exception) {}
+            };
+            Application.Run(form);
+        } catch (Exception ex) {
+            initError = ex.Message;
+            try { if (form != null) form.Close(); } catch (Exception) {}
+        }
+        if (!ready) {
+            if (initError != null) Log("WebView2 初始化失败：" + initError);
+            StopService();
+            // Fall back to the classic browser launcher (Edge) if WebView2 cannot initialize.
+            return false;
+        }
+        if (initError != null) {
+            Fail(initError);
+            return true;
+        }
+        return true;
+    }
+
+    static int RunLegacy(string node, string runtime) {
+        try {
+            var info = Hidden(node, "src/server.ts --desktop");
+            ApplyEnv(info, runtime, new string[0]);
+            using (var legacy = Process.Start(info)) {
+                legacy.BeginOutputReadLine();
+                string message = "工作台意外停止。请检查解压目录的写入权限和剩余磁盘空间，再重新启动。\n\nRooms stopped unexpectedly. Check write permissions and free disk space.";
+                string line;
+                while ((line = legacy.StandardError.ReadLine()) != null) {
+                    if (line.Contains("43721")) message = "本地端口 43721 已被占用。请切换到已打开的 Rooms，或退出网页版后重试。\n\nPort 43721 is in use. Switch to the existing window or close the web server.";
+                    else if (line.Contains("Edge")) message = "无法打开桌面窗口。请确认 Microsoft Edge 已安装并可正常运行。\n\nCould not open the desktop window. Check your Microsoft Edge installation.";
+                }
+                legacy.WaitForExit();
+                return legacy.ExitCode == 0 ? 0 : Fail(message);
+            }
+        } catch (Exception) {
+            return Fail("无法启动 Rooms。请将完整文件夹解压到可写的本地目录，检查应用运行权限后重试。\n\nCould not start Rooms. Extract the entire folder to a writable location and check permissions.");
+        }
+    }
+
     [STAThread]
     static int Main() {
+        AppDomain.CurrentDomain.AssemblyResolve += ResolveAssembly;
         try {
             var runtime = Path.Combine(Root, "runtime");
             var node = Path.Combine(runtime, "node.exe");
@@ -50,21 +335,24 @@ internal static class Rooms {
             var temp = Directory.CreateDirectory(Path.Combine(Root, ".tmp")).FullName;
             Environment.SetEnvironmentVariable("TEMP", temp);
             Environment.SetEnvironmentVariable("TMP", temp);
+            Log("启动 Rooms，WebView2=" + HasWebView2Runtime());
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += delegate(object sender, ThreadExceptionEventArgs e) {
+                Log("界面线程异常：" + e.Exception);
+            };
+            AppDomain.CurrentDomain.UnhandledException += delegate(object sender, UnhandledExceptionEventArgs e) {
+                Log("未处理异常：" + e.ExceptionObject);
+            };
+            TaskScheduler.UnobservedTaskException += delegate(object sender, UnobservedTaskExceptionEventArgs e) {
+                Log("后台任务异常：" + e.Exception);
+                e.SetObserved();
+            };
             try { LocateCodex(); } catch (Exception) {}
-            var info = Hidden(node, "src/server.ts --desktop");
-            info.EnvironmentVariables["ROOMS_UI_CULTURE"] = System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName;
-            info.EnvironmentVariables["PATH"] = Environment.GetEnvironmentVariable("PATH") + ";" + runtime;
-            using (var service = Process.Start(info)) {
-                service.BeginOutputReadLine();
-                string message = "工作台意外停止。请检查解压目录的写入权限和剩余磁盘空间，再重新启动。\n\nRooms stopped unexpectedly. Check write permissions and free disk space.";
-                string line;
-                while ((line = service.StandardError.ReadLine()) != null) {
-                    if (line.Contains("43721")) message = "本地端口 43721 已被占用。请切换到已打开的 Rooms，或退出网页版后重试。\n\nPort 43721 is in use. Switch to the existing window or close the web server.";
-                    else if (line.Contains("Edge")) message = "无法打开桌面窗口。请确认 Microsoft Edge 已安装并可正常运行。\n\nCould not open the desktop window. Check your Microsoft Edge installation.";
-                }
-                service.WaitForExit();
-                return service.ExitCode == 0 ? 0 : Fail(message);
+            CleanupOldProfiles();
+            if (HasWebView2Runtime() && PrepareLoader()) {
+                if (RunWebView2(node, runtime)) return 0;
             }
+            return RunLegacy(node, runtime);
         } catch (Exception) {
             return Fail("无法启动 Rooms。请将完整文件夹解压到可写的本地目录，检查应用运行权限后重试。\n\nCould not start Rooms. Extract the entire folder to a writable location and check permissions.");
         }

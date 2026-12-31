@@ -4,7 +4,7 @@
 
 让 **Codex** 负责规划，**OpenCode** 开发界面，**DeepSeek Harness** 编写测试；也可以换用 **Claude Code**、**Gemini CLI**、**Qwen Code**、**GitHub Copilot CLI**、**Cursor CLI**、**Goose**，或通过 `data/agents/` 清单接入其他命令行 Agent。你可以在一个房间里看分工、查改动、验收结果，也可以只退回需要修改的任务。只装了一种工具，也能用两个独立会话开始协作。
 
-**[下载最新版 · Windows x64 免安装包](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/latest)** · [直接下载 v0.20.0 ZIP](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/download/v0.20.0/Rooms-0.20.0-windows-x64.zip) · [快速开始](#快速开始) · [使用手册](docs/guide.zh-CN.md)
+**[下载最新版 · Windows x64 免安装包](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/latest)** · [直接下载 v0.21.0 ZIP](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/download/v0.21.0/Rooms-0.21.0-windows-x64.zip) · [快速开始](#快速开始) · [使用手册](docs/guide.zh-CN.md)
 
 [![书签管理器示例，主策分工，前端和测试并行交付，等待人工验收](docs/images/workbench.png)](docs/images/workbench.png)
 
@@ -14,7 +14,7 @@
 
 ## 快速开始
 
-1. **准备一个工具，或直接接入 API。** 可以任选 Codex、OpenCode、DeepSeek Harness、Claude Code、Gemini CLI、Qwen Code、GitHub Copilot CLI、Cursor CLI 或 Goose，安装并登录后确认能在终端正常使用；也可以不装任何 CLI，在「设置 → API 接入」填写服务地址和 API Key，从 API 获取模型列表后直接选择模型。Windows 免安装包内置 Node.js，本机需有 Microsoft Edge。
+1. **准备一个工具，或直接接入 API。** 可以任选 Codex、OpenCode、DeepSeek Harness、Claude Code、Gemini CLI、Qwen Code、GitHub Copilot CLI、Cursor CLI 或 Goose，安装并登录后确认能在终端正常使用；也可以不装任何 CLI，在「设置 → API 接入」填写服务地址和 API Key，从 API 获取模型列表后直接选择模型。Windows 免安装包内置 Node.js，直接打开独立桌面窗口（使用系统 WebView2 运行时，Windows 11 已内置；缺失时自动回退到 Microsoft Edge）。
 2. **打开工作台。** 完整解压 ZIP 到可写目录，双击 `Rooms/Rooms.exe`。点左下角「设置 / Settings」里的「工具与连接」检查识别结果。刚装好的 CLI 刷新工作台后会自动出现；其他命令行 Agent 可按[使用手册](docs/guide.zh-CN.md) 在 `data/agents/` 放入 JSON 清单接入。
 3. **组建第一支团队。** 在「协作大厅」点「快速开始」，选择可信的项目目录，给主策和执行者分配工具，再点「创建团队」。两者可使用同一工具的独立会话。创建团队不会调用模型。
 4. **运行一个小任务。** 在「运行设置」检查权限和预算。点「启动流程」，填入目标，核对预计调用次数，再点「开始执行」。

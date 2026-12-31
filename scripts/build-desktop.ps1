@@ -51,8 +51,10 @@ function New-RoomsIcon([string]$path) {
     }
 }
 New-RoomsIcon "$tmp\Rooms.ico"
-& $compiler /nologo /target:winexe /optimize+ /reference:System.Windows.Forms.dll "/win32icon:$tmp\Rooms.ico" "/out:$out\Rooms.exe" "$PSScriptRoot\Rooms.cs"
+$webview = Join-Path $PSScriptRoot 'webview2'
+& $compiler /nologo /target:winexe /platform:x64 /optimize+ /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Core.dll "/reference:$webview\Microsoft.Web.WebView2.Core.dll" "/reference:$webview\Microsoft.Web.WebView2.WinForms.dll" "/resource:$webview\Microsoft.Web.WebView2.Core.dll,Rooms.WebView2.Core.dll" "/resource:$webview\Microsoft.Web.WebView2.WinForms.dll,Rooms.WebView2.WinForms.dll" "/resource:$webview\WebView2Loader.dll,Rooms.WebView2Loader.dll" "/win32icon:$tmp\Rooms.ico" "/out:$out\Rooms.exe" "$PSScriptRoot\Rooms.cs"
 if ($LASTEXITCODE -ne 0) { throw '编译启动器失败，请确认 Rooms 未运行。' }
+Copy-Item -LiteralPath "$webview\LICENSE.txt" -Destination "$out\WebView2-LICENSE.txt" -Force
 & $compiler /nologo /target:exe /optimize+ "/out:$out\runtime\Restricted.exe" "$PSScriptRoot\Restricted.cs"
 if ($LASTEXITCODE -ne 0) { throw '编译权限助手失败。' }
 $files = @('package.json','LICENSE','使用说明.txt')
@@ -66,7 +68,7 @@ $zip = "$root\dist\Rooms-windows-x64.zip"
 $build = "$tmp\Rooms-$([guid]::NewGuid()).zip"
 $archive = [IO.Compression.ZipFile]::Open($build,'Create')
 try {
-    foreach ($name in ($files + @('Rooms.exe','runtime/node.exe','runtime/Restricted.exe','runtime/LICENSE'))) {
+    foreach ($name in ($files + @('Rooms.exe','runtime/node.exe','runtime/Restricted.exe','runtime/LICENSE','WebView2-LICENSE.txt'))) {
         [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, "$out\$name", "Rooms/$name") | Out-Null
     }
 } finally {

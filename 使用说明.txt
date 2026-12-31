@@ -1,6 +1,6 @@
-﻿Rooms 0.20.0 · Windows x64
+﻿Rooms 0.21.0 · Windows x64
 
-Extract the entire ZIP to a writable folder, then open Rooms.exe. Microsoft Edge and a signed-in CLI are required.
+Extract the entire ZIP to a writable folder, then open Rooms.exe. Rooms opens its own desktop window using the built-in Windows WebView2 Runtime (with a Microsoft Edge fallback), and needs at least one signed-in CLI or an API provider.
 Choose Settings → Language to use English, Simplified Chinese or the system default. Open Quick start in the Lobby to create your first team.
 Back up data and projects before upgrading. Only open trusted projects. Model calls may incur charges.
 
@@ -10,7 +10,7 @@ Back up data and projects before upgrading. Only open trusted projects. Model ca
 切换房间会保留当前窗口内的草稿和附件，关闭窗口前请先发送或另行保存。
 
 完整解压到可写的本地文件夹，双击 Rooms.exe。请保留 runtime、src、web 文件夹。
-本机需安装 Microsoft Edge。工作台内置 Node.js，无需另装。
+Rooms 使用独立桌面窗口（Windows 内置 WebView2 运行时；缺失时自动回退到 Microsoft Edge）。工作台内置 Node.js，无需另装。
 
 简单本地任务可在「运行设置」开启「精简工具」，减少外部工具说明。
 外部 MCP 默认全部不加载；需要某个功能时，在「运行设置」的对应会话中勾选该 MCP。

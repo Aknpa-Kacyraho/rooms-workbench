@@ -83,6 +83,7 @@ let data,
   timer,
   loading = false,
   busy = false,
+  busyAt = 0,
   stick = true,
   unread = false
 const member = (id) => d.members.find((m) => m.id === id)
@@ -163,20 +164,50 @@ function put(id, v) {
   }
 }
 async function api(op, fields = {}) {
-  const res = await fetch("/api", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Rooms": key },
-    body: JSON.stringify({ op, room, ...fields }),
-  })
-  const result = await res.json()
-  if (!res.ok) throw Error(result.error)
-  return result
+  const timeoutMs = op === "state" ? 15000 : op === "apiFetchModels" ? 65000 : 120000
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs)
+  try {
+    const res = await fetch("/api", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Rooms": key },
+      body: JSON.stringify({ op, room, ...fields }),
+      signal: ctrl.signal,
+    })
+    const result = await res.json().catch(() => ({}))
+    if (!res.ok) throw Error(result.error || "操作失败，请重试")
+    return result
+  } catch (e) {
+    if (e?.name === "AbortError") throw Error("请求超时，已取消本次操作，请重试")
+    if (e instanceof TypeError) throw Error("无法连接本地工作台，请重新启动 Rooms")
+    throw e
+  } finally {
+    clearTimeout(timer)
+  }
 }
+function guardUi() {
+  const veil = $("#veil")
+  if (!veil) return
+  const sideOpen = document.body.classList.contains("navOpen") || document.body.classList.contains("sideOpen")
+  if (!veil.hidden && (!sideOpen || innerWidth > 1060)) veil.hidden = true
+  if (busy && busyAt && Date.now() - busyAt > 150000) {
+    busy = false
+    busyAt = 0
+    toast("操作超时，已恢复界面")
+  }
+  const modal = $("#modal")
+  if (modal?.open) {
+    const box = $("#dialog")
+    if (!box || !box.childElementCount || box.offsetHeight === 0) modal.close()
+  }
+}
+
 async function refresh() {
   if (busy || loading) return
   loading = true
   const before = data
   try {
+    guardUi()
     const next = await api("state")
     if (!busy && data === before) render(next)
     document.body.classList.remove("offline")
@@ -188,8 +219,12 @@ async function refresh() {
   }
 }
 async function act(op, p = {}) {
-  if (busy) return false
+  if (busy) {
+    toast("上一个操作仍在处理，请稍候…")
+    return false
+  }
   busy = true
+  busyAt = Date.now()
   try {
     const next = await api(op, p)
     $("#modal").close()
@@ -200,6 +235,7 @@ async function act(op, p = {}) {
     return false
   } finally {
     busy = false
+    busyAt = 0
   }
 }
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)")
@@ -718,16 +754,30 @@ function bindApiSettings() {
   form.querySelector('[data-api-action="cancel"]').onclick = () => fill(null)
   for (const b of root.querySelectorAll("[data-api-edit]"))
     b.onclick = () => fill(providers.find((p) => p.id === b.dataset.apiEdit))
+  let pendingDelete = ""
   for (const b of root.querySelectorAll("[data-api-del]"))
     b.onclick = async () => {
       const p = providers.find((x) => x.id === b.dataset.apiDel)
-      if (!p || !confirm("删除 API 接入「" + p.name + "」？")) return
+      if (!p) return
+      if (pendingDelete !== p.id) {
+        pendingDelete = p.id
+        b.dataset.label = b.textContent
+        b.textContent = "再点一次确认删除"
+        setTimeout(() => {
+          if (b.isConnected) b.textContent = b.dataset.label || "删除"
+          if (pendingDelete === p.id) pendingDelete = ""
+        }, 3500)
+        return
+      }
+      pendingDelete = ""
+      b.disabled = true
       try {
         const next = await api("apiDeleteProvider", { id: p.id })
         render(next)
         toast("已删除 API 接入")
         refreshBlock()
       } catch (err) {
+        b.disabled = false
         toast(err.message)
       }
     }
@@ -1027,7 +1077,11 @@ async function send() {
     t = $("#target").value
   const source = room
   const files = attached.slice()
-  if ((!text.trim() && !files.length) || busy || $("#send").disabled) return
+  if ((!text.trim() && !files.length) || $("#send").disabled) return
+  if (busy) {
+    toast("上一个操作仍在处理，请稍候…")
+    return
+  }
   const full = [
     text.trimEnd(),
     ...files.map((f) => `[附件] ${f.name}：${f.path}（${f.size} 字节）`),
@@ -1183,12 +1237,18 @@ document.addEventListener(
   true,
 )
 window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") closeCtxMenu()
+  if (e.key !== "Escape") return
+  closeCtxMenu()
+  if (!document.querySelector("dialog[open]")) closeSides()
 })
 window.addEventListener("blur", closeCtxMenu)
 async function manageRoom(op, id) {
-  if (busy) return
+  if (busy) {
+    toast("上一个操作仍在处理，请稍候…")
+    return
+  }
   busy = true
+  busyAt = Date.now()
   try {
     const res = await api(op, { room: id })
     const next = id === room ? res : await api("state", { room })
@@ -1196,6 +1256,7 @@ async function manageRoom(op, id) {
     render(next)
   } finally {
     busy = false
+    busyAt = 0
   }
 }
 function showRoomMenu(x, y, r) {
@@ -1671,6 +1732,7 @@ window.addEventListener("rooms-language", () => {
 })
 refresh()
 setInterval(refresh, 1800)
+setInterval(guardUi, 1200)
 
 function rChief() {
   return d.room.rootManagerMemberId
