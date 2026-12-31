@@ -14,6 +14,7 @@ using Microsoft.Web.WebView2.WinForms;
 internal static class Rooms {
     static readonly string Root = AppDomain.CurrentDomain.BaseDirectory;
     static Process service;
+    static bool shuttingDown;
     static readonly StringBuilder lastErrors = new StringBuilder();
 
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
@@ -142,12 +143,13 @@ internal static class Rooms {
         info.EnvironmentVariables["PATH"] = Environment.GetEnvironmentVariable("PATH") + ";" + runtime;
     }
 
-    static Process StartService(string node, string runtime, string args, string webviewProfile) {
+    static Process StartService(string node, string runtime, string args, string webviewProfile, string bootstrap) {
         var info = Hidden(node, args);
         ApplyEnv(info, runtime, new string[0]);
         if (!String.IsNullOrEmpty(webviewProfile)) {
             info.EnvironmentVariables["ROOMS_WEBVIEW_PROFILE"] = webviewProfile;
             info.EnvironmentVariables["ROOMS_WEBVIEW_PARENT_PID"] = Process.GetCurrentProcess().Id.ToString();
+            info.EnvironmentVariables["ROOMS_WEBVIEW_BOOTSTRAP"] = bootstrap ?? "";
         }
         lastErrors.Length = 0;
         var process = new Process { StartInfo = info, EnableRaisingEvents = true };
@@ -210,9 +212,11 @@ internal static class Rooms {
 
     static bool RunWebView2(string node, string runtime) {
         string url = null;
+        shuttingDown = false;
         string userData = Path.Combine(Root, ".tmp", "webview-" + Process.GetCurrentProcess().Id);
+        string bootstrap = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
         try {
-            service = StartService(node, runtime, "src/server.ts --webview", userData);
+            service = StartService(node, runtime, "src/server.ts --webview", userData, bootstrap);
             Task<string> first = service.StandardOutput.ReadLineAsync();
             if (!first.Wait(20000)) {
                 try { service.Kill(); } catch (Exception) {}
@@ -220,7 +224,7 @@ internal static class Rooms {
                 return true;
             }
             url = first.Result;
-            if (!IsHttpUrl(url)) {
+            if (!IsHttpUrl(url) || !url.EndsWith("/#" + bootstrap, StringComparison.OrdinalIgnoreCase)) {
                 string detail = ErrorSummary();
                 StopService();
                 Fail("工作台未能启动。" + (detail.Length > 0 ? "\n\n" + detail : "") + "\n\n请检查解压目录的写入权限和剩余磁盘空间，再重新启动。");
@@ -256,6 +260,20 @@ internal static class Rooms {
             view.DefaultBackgroundColor = Color.White;
             form.Controls.Add(view);
 
+            Process nodeService = service;
+            form.FormClosing += delegate(object sender, FormClosingEventArgs e) { shuttingDown = true; };
+            if (nodeService != null) {
+                nodeService.Exited += delegate(object sender, EventArgs e) {
+                    if (shuttingDown) return;
+                    try {
+                        form.BeginInvoke(new Action(delegate {
+                            if (shuttingDown || form.IsDisposed) return;
+                            MessageBox.Show(form, "工作台服务已意外停止（可能端口被占用或运行环境异常）。请查看 .tmp\\host.log 后重新打开 Rooms。", "Rooms", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            form.Close();
+                        }));
+                    } catch (Exception) {}
+                };
+            }
             form.Shown += async delegate(object sender, EventArgs e) {
                 try {
                     await view.EnsureCoreWebView2Async(environment);

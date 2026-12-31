@@ -78,7 +78,9 @@ export async function ownsWebviewConnection(profile: string, parentPid: number, 
   const head = rows[0]
   if (head.name !== "msedgewebview2.exe") return false
   const wanted = profile.replace(/[\\/]+$/, "").toLowerCase()
-  if (!wanted || !head.command.includes(wanted)) return false
+  if (!wanted) return false
+  const profilePattern = new RegExp('--user-data-dir="?' + wanted.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + '(?:[\\\\/"]|$)')
+  if (!profilePattern.test(head.command)) return false
   if (parentPid > 0 && !rows.some((row) => row.id === parentPid)) return false
   return true
 }

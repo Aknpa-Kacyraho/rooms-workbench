@@ -17,7 +17,9 @@ const root = fileURLToPath(new URL("../", import.meta.url))
 const port = 43721,
   host = "127.0.0.1:" + port,
   origin = "http://" + host
-const key = randomBytes(32).toString("hex")
+const bootstrapKey = (process.env.ROOMS_WEBVIEW_BOOTSTRAP || "").trim()
+const key =
+  webview && /^[a-f0-9]{48,128}$/i.test(bootstrapKey) ? bootstrapKey.toLowerCase() : randomBytes(32).toString("hex")
 const assets = new Map([
   ["/", "index.html"],
   ["/controls.js","controls.js"],

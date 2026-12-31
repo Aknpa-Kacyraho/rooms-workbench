@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs"
+import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import type { ApiProtocol } from "./api.ts"
 
@@ -95,24 +95,22 @@ const outside = (rel: string) => rel === ".." || rel.startsWith(".." + sep) || i
 function insidePath(raw: unknown): string {
   if (typeof raw !== "string" || !raw.trim()) throw Error("缺少文件路径 path")
   if (raw.length > 1024 || raw.includes("\0")) throw Error("路径格式不正确")
-  const target = isAbsolute(raw) ? resolve(raw) : resolve(cwd, raw)
-  const rel = relative(cwd, target)
+  const root = resolve(cwd)
+  const target = isAbsolute(raw) ? resolve(raw) : resolve(root, raw)
+  const rel = relative(root, target)
   if (outside(rel)) throw Error("路径超出当前项目目录：" + raw)
-  try {
-    const realRoot = realpathSync(cwd)
-    let probe = target
-    while (!existsSync(probe)) {
-      const parent = dirname(probe)
-      if (parent === probe) break
-      probe = parent
+  const parts = rel ? rel.split(sep).filter(Boolean) : []
+  let current = root
+  for (const part of parts) {
+    current = join(current, part)
+    let info
+    try {
+      info = lstatSync(current)
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") break
+      throw Error("无法验证路径，已拒绝访问：" + raw)
     }
-    if (existsSync(probe)) {
-      const realProbe = realpathSync(probe)
-      const realRel = relative(realRoot, realProbe)
-      if (outside(realRel)) throw Error("路径超出当前项目目录（符号链接）：" + raw)
-    }
-  } catch (err) {
-    if (err instanceof Error && err.message.startsWith("路径超出")) throw err
+    if (info.isSymbolicLink()) throw Error("路径包含符号链接或目录联接，已拒绝访问：" + raw)
   }
   return target
 }
@@ -204,12 +202,53 @@ function runCommandTool(args: any): Promise<string> {
   if (typeof args.command !== "string" || !args.command.trim()) throw Error("缺少要执行的命令 command")
   if (args.command.length > 8000) throw Error("命令过长")
   const timeout = clamp(Number(args.timeout_sec ?? 120), 1, 300, 120)
-  const env: Record<string, string | undefined> = { ...process.env }
-  for (const key of Object.keys(env)) {
-    if (/^ROOMS_/i.test(key) || /^(OPENAI|ANTHROPIC|DEEPSEEK|GEMINI|GOOGLE|OPENROUTER|SILICONFLOW|MOONSHOT|ZHIPU|DASHSCOPE)_?API_KEY$/i.test(key))
-      delete env[key]
-  }
-  env.PYTHONIOENCODING = env.PYTHONIOENCODING || "utf-8"
+  const allowedEnv = [
+    "PATH",
+    "PATHEXT",
+    "SystemRoot",
+    "windir",
+    "ComSpec",
+    "SystemDrive",
+    "TEMP",
+    "TMP",
+    "HOME",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "ProgramFiles",
+    "ProgramFiles(x86)",
+    "ProgramData",
+    "USERNAME",
+    "USERDOMAIN",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "OS",
+    "LANG",
+    "LC_ALL",
+    "TERM",
+    "JAVA_HOME",
+    "MAVEN_HOME",
+    "GRADLE_HOME",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "GOPATH",
+    "GOROOT",
+    "NODE_PATH",
+    "NVM_HOME",
+    "NVM_SYMLINK",
+    "VOLTA_HOME",
+    "PNPM_HOME",
+    "BUN_INSTALL",
+    "DENO_DIR",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+  ]
+  const env: Record<string, string | undefined> = {}
+  for (const key of allowedEnv) if (process.env[key] !== undefined) env[key] = process.env[key]
+  env.PYTHONIOENCODING = "utf-8"
   const win = process.platform === "win32"
   const command = win ? "chcp 65001>nul & " + args.command : args.command
   return new Promise((done) => {
@@ -226,44 +265,57 @@ function runCommandTool(args: any): Promise<string> {
     let output = ""
     let finished = false
     let timedOut = false
+    let killNote = ""
+    let settleTimer: ReturnType<typeof setTimeout> | undefined
     const append = (chunk: string) => {
       output += chunk
       if (output.length > 240000) output = output.slice(-120000)
     }
     if (child.stdout) child.stdout.setEncoding("utf8")
     if (child.stderr) child.stderr.setEncoding("utf8")
-    const killTree = () => {
-      if (!child.pid) return
-      if (win)
-        spawnSync(join(env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe"), ["/pid", String(child.pid), "/t", "/f"], {
-          windowsHide: true,
-          timeout: 5000,
-          stdio: "ignore",
-        })
-      else
+    const killTree = (): boolean => {
+      if (!child.pid) return false
+      let ok = false
+      if (win) {
+        try {
+          const result = spawnSync(
+            join(env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe"),
+            ["/pid", String(child.pid), "/t", "/f"],
+            { windowsHide: true, timeout: 5000, stdio: "ignore" },
+          )
+          ok = !result.error && result.status === 0
+        } catch {}
+      } else {
         try {
           process.kill(-child.pid, "SIGKILL")
+          ok = true
         } catch {}
+      }
       try {
         child.kill()
       } catch {}
+      return ok
     }
     const finish = (code: number | string, note = "") => {
       if (finished) return
       finished = true
       clearTimeout(timer)
+      if (settleTimer) clearTimeout(settleTimer)
       done("[exit " + code + note + "]\n" + (truncate(output.trim(), 30000) || "(无输出)"))
     }
     const timer = setTimeout(() => {
       timedOut = true
-      killTree()
-      finish("超时", "，已超时终止（" + timeout + "s）")
+      const killed = killTree()
+      killNote = killed
+        ? "，已超时并请求终止进程树（" + timeout + "s）"
+        : "，已超时；进程树终止结果未确认（" + timeout + "s）"
+      settleTimer = setTimeout(() => finish("超时", killNote), 1500)
     }, timeout * 1000)
     child.stdout?.on("data", append)
     child.stderr?.on("data", append)
     child.once("error", (err) => finish("未知", "\n[启动失败] " + err.message))
     child.once("close", (code) => {
-      if (!timedOut) finish(code ?? "未知")
+      finish(timedOut ? "超时" : (code ?? "未知"), timedOut ? killNote : "")
     })
   })
 }
@@ -284,8 +336,9 @@ function apiFailure(message: string, status: number, body: string): ApiFailure {
   failure.body = body
   failure.toolUnsupported =
     (status === 400 || status === 422) &&
-    /(tool|function)/i.test(body) &&
-    /(not support|unsupported|does not support|unknown|invalid|unrecognized|no such|不支持)/i.test(body)
+    /(tools?|function[\s_-]?calling)/i.test(body) &&
+    /(not supported|unsupported|does not support|不支持)/i.test(body) &&
+    !/(tool arguments|tool[_ ]?call|tool[_ ]?use|tool[_ ]?result|tool schema|invalid tool|messages)/i.test(body)
   return failure
 }
 function httpError(status: number, body: string, secret: string) {
@@ -296,6 +349,13 @@ function httpError(status: number, body: string, secret: string) {
   if (status === 429) return "请求受限或额度不足（429）" + suffix
   if (status >= 500) return "模型服务暂时不可用（HTTP " + status + "）"
   return "模型接口返回错误（HTTP " + status + "）" + suffix
+}
+function retryAfterMs(value: string | null): number | null {
+  if (!value) return null
+  const text = value.trim()
+  if (/^\d+(?:\.\d+)?$/.test(text)) return Math.max(0, Math.round(Number(text) * 1000))
+  const at = Date.parse(text)
+  return Number.isFinite(at) ? Math.max(0, at - Date.now()) : null
 }
 async function postJson(cfg: Config, url: string, body: unknown): Promise<any> {
   let last: ApiFailure | undefined
@@ -316,20 +376,21 @@ async function postJson(cfg: Config, url: string, body: unknown): Promise<any> {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       const timedOut = /timeout|aborted/i.test(message)
-      last = apiFailure(
+      throw apiFailure(
         timedOut
-          ? "请求模型超时（" + Math.round(cfg.timeoutMs / 1000) + " 秒），请检查网络或缩短上下文"
+          ? "请求模型超时（" + Math.round(cfg.timeoutMs / 1000) + " 秒）；结果未知，请检查服务商用量或任务状态后再重试"
           : "连接模型服务失败：" + redact(message, cfg.apiKey).slice(0, 160),
         0,
         "",
       )
-      if (attempt < 1) {
-        await sleep(1200)
-        continue
-      }
-      throw last
     }
-    const text = await response.text()
+    let text = ""
+    try {
+      text = await response.text()
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      throw apiFailure("读取模型响应中断，结果未知，请检查服务商用量或任务状态后再重试：" + redact(message, cfg.apiKey).slice(0, 120), 0, "")
+    }
     if (response.ok) {
       try {
         return JSON.parse(text)
@@ -339,7 +400,9 @@ async function postJson(cfg: Config, url: string, body: unknown): Promise<any> {
     }
     last = apiFailure(httpError(response.status, text, cfg.apiKey), response.status, text)
     if ((response.status === 429 || response.status >= 500) && attempt < 2) {
-      await sleep(1200 * (attempt + 1))
+      const hinted = retryAfterMs(response.headers.get("retry-after"))
+      const backoff = hinted !== null ? Math.min(hinted, 10000) : Math.min(800 * (attempt + 1) * (attempt + 1), 5000)
+      await sleep(backoff + Math.floor(Math.random() * 300))
       continue
     }
     throw last
@@ -529,6 +592,7 @@ async function main() {
   const system = systemPrompt(briefMode)
   const maxSteps = clamp(Number(env.ROOMS_API_MAX_STEPS ?? 40), 1, 100, 40)
   let toolsEnabled = !briefMode
+  let toolsDegraded = false
   let steps = 0
   let finalText = ""
   let sawUsage = false
@@ -545,6 +609,7 @@ async function main() {
     } catch (err) {
       if (toolsEnabled && (err as ApiFailure)?.toolUnsupported) {
         toolsEnabled = false
+        toolsDegraded = true
         steps--
         continue
       }
@@ -599,11 +664,14 @@ async function main() {
     }
   }
   if (!finalText) throw Error("已达到单轮最多 " + maxSteps + " 次模型调用的上限，未得到最终回复")
+  if (toolsDegraded)
+    finalText += "\n\n（提示：当前 API 模型不支持工具调用，本次仅返回文本，未实际执行文件修改或命令。）"
   if (!briefMode && stateDir) {
     trimHistory(history)
     saveHistory(stateDir, session, protocol, history)
   }
   const done: Record<string, unknown> = { type: "done", session, text: finalText }
+  if (toolsDegraded) done.toolsUnavailable = true
   if (sawUsage) done.usage = { input: total.input, output: total.output, cached: total.cached, written: total.written }
   emit(done)
 }

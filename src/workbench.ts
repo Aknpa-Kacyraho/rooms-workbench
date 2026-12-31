@@ -44,8 +44,10 @@ import {
   loadApiProviders,
   normalizeBaseUrl,
   normalizeProvider,
+  providersFile,
   publicProvider,
   saveApiProviders,
+  type ApiProvider,
 } from "./api.ts"
 import { position, validateTree, advance, stats, taskFor } from "./handoff.ts"
 import { captureBaseline, releaseBaseline, type Baseline } from "./diff.ts"
@@ -103,6 +105,7 @@ export class Workbench implements AgentAdapter {
   private readonly retryDelays: number[]
   private operations = new Map<string, { signal: AbortController; done: Promise<unknown> }>()
   private closing = false
+  private apiCache: { stamp: string; list: ApiProvider[] } | null = null
   private constructor(
     db: RoomStore,
     data: string,
@@ -117,7 +120,7 @@ export class Workbench implements AgentAdapter {
     this.execute = execute
     this.retryDelays = retryDelays
     configureAgents(join(data, "agents"))
-    configureApis(loadApiProviders(data), join(data, "api-sessions"))
+    configureApis(this.apiProviders(), join(data, "api-sessions"))
     this.tools = Object.fromEntries(runtimeList().map((r) => [r, detect(r)]))
     this.service = new RoomService(db, this, {
       artifactsDir: join(data, "artifacts"),
@@ -193,6 +196,17 @@ export class Workbench implements AgentAdapter {
       await app.create("协作大厅", workspace, [], "")
     }
     return app
+  }
+  private apiProviders(): ApiProvider[] {
+    let stamp = ""
+    try {
+      const info = statSync(providersFile(this.data))
+      stamp = info.mtimeMs + ":" + info.size
+    } catch {}
+    if (this.apiCache && this.apiCache.stamp === stamp) return this.apiCache.list
+    const list = loadApiProviders(this.data)
+    this.apiCache = { stamp, list }
+    return list
   }
   private link(id: string) {
     return this.store.get<Link>("SELECT session,model,login FROM links WHERE member=?", id)!
@@ -690,7 +704,7 @@ export class Workbench implements AgentAdapter {
     const members = s.listMembers(id, true).map((m) => ({ ...m, ...this.link(m.id), ...position(s, m.id) }))
     return {
       tools,
-      api: { providers: loadApiProviders(this.data).map(publicProvider) },
+      api: { providers: this.apiProviders().map(publicProvider) },
       rooms,
       activeJobs: this.jobs.size + this.operations.size,
       workspace: this.workspace,
@@ -887,7 +901,7 @@ export class Workbench implements AgentAdapter {
       return { templates: listTemplates(this.store) }
     }
     if (p.op === "apiFetchModels") {
-      const providers = loadApiProviders(this.data)
+      const providers = this.apiProviders()
       const existing = typeof p.providerId === "string" ? providers.find((x) => x.id === p.providerId) : undefined
       const protocol = p.protocol === "anthropic" ? "anthropic" : "openai"
       const baseUrl = normalizeBaseUrl(typeof p.baseUrl === "string" && p.baseUrl.trim() ? p.baseUrl : existing?.baseUrl)
@@ -899,7 +913,7 @@ export class Workbench implements AgentAdapter {
       return { models }
     }
     if (p.op === "apiSaveProvider") {
-      const providers = loadApiProviders(this.data)
+      const providers = this.apiProviders()
       const raw = p.provider && typeof p.provider === "object" && !Array.isArray(p.provider) ? p.provider : {}
       const existing = typeof raw.id === "string" && raw.id ? providers.find((x) => x.id === raw.id) : undefined
       if (typeof raw.id === "string" && raw.id && !existing) throw Error("要编辑的 API 接入不存在，请刷新后重试")
@@ -908,12 +922,13 @@ export class Workbench implements AgentAdapter {
       const provider = normalizeProvider(raw, existing, taken)
       const next = existing ? providers.map((x) => (x.id === provider.id ? provider : x)) : [...providers, provider]
       saveApiProviders(this.data, next)
-      configureApis(next, join(this.data, "api-sessions"))
+      this.apiCache = null
+      configureApis(this.apiProviders(), join(this.data, "api-sessions"))
       return this.snapshot(typeof p.room === "string" && p.room ? p.room : undefined)
     }
     if (p.op === "apiDeleteProvider") {
       const id = field(p.id, 32)
-      const providers = loadApiProviders(this.data)
+      const providers = this.apiProviders()
       const existing = providers.find((x) => x.id === id)
       if (!existing) throw Error("API 接入不存在，请刷新后重试")
       const runtime = apiRuntimeFor(id)
@@ -925,7 +940,8 @@ export class Workbench implements AgentAdapter {
       if (used) throw Error("仍有成员或团队设计在使用该 API 接入，请先移除相关成员或把设计改用其他工具")
       const next = providers.filter((x) => x.id !== id)
       saveApiProviders(this.data, next)
-      configureApis(next, join(this.data, "api-sessions"))
+      this.apiCache = null
+      configureApis(this.apiProviders(), join(this.data, "api-sessions"))
       return this.snapshot(typeof p.room === "string" && p.room ? p.room : undefined)
     }
     if (p.op === "createFlow") {

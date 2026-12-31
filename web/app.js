@@ -84,6 +84,8 @@ let data,
   loading = false,
   busy = false,
   busyAt = 0,
+  opSeq = 0,
+  activeOp = 0,
   stick = true,
   unread = false
 const member = (id) => d.members.find((m) => m.id === id)
@@ -170,40 +172,62 @@ async function api(op, fields = {}) {
       : op === "apiFetchModels"
         ? 65000
         : op === "checkProject"
-          ? 0
+          ? 30 * 60 * 1000
           : op === "startFlow" || op === "confirmFlow"
             ? 600000
             : 120000
-  const ctrl = timeoutMs > 0 ? new AbortController() : null
-  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs)
   try {
     const res = await fetch("/api", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Rooms": key },
       body: JSON.stringify({ op, room, ...fields }),
-      ...(ctrl ? { signal: ctrl.signal } : {}),
+      signal: ctrl.signal,
     })
-    const result = await res.json().catch(() => ({}))
-    if (!res.ok) throw Error(result.error || "操作失败，请重试")
+    if (!res.ok) {
+      const fail = await res.json().catch(() => ({}))
+      throw Error(fail.error || "操作失败（HTTP " + res.status + "），请重试")
+    }
+    let result
+    try {
+      result = await res.json()
+    } catch {
+      throw Error("工作台返回了无法解析的响应，请稍后重试")
+    }
+    if (!result || typeof result !== "object") throw Error("工作台返回了无效响应，请稍后重试")
     return result
   } catch (e) {
-    if (e?.name === "AbortError") throw Error("请求超时，已取消本次操作，请重试")
+    if (e?.name === "AbortError")
+      throw Error("等待响应超时，操作可能仍在执行；请先等待片刻并刷新确认状态，再决定是否重试")
     if (e instanceof TypeError) throw Error("无法连接本地工作台，请重新启动 Rooms")
     throw e
   } finally {
-    if (timer) clearTimeout(timer)
+    clearTimeout(timer)
   }
+}
+function beginOp() {
+  if (activeOp) {
+    toast("上一个操作仍在处理，请稍候…")
+    return 0
+  }
+  const token = ++opSeq
+  activeOp = token
+  busy = true
+  busyAt = Date.now()
+  return token
+}
+function endOp(token) {
+  if (activeOp !== token) return
+  activeOp = 0
+  busy = false
+  busyAt = 0
 }
 function guardUi() {
   const veil = $("#veil")
   if (!veil) return
   const sideOpen = document.body.classList.contains("navOpen") || document.body.classList.contains("sideOpen")
   if (!veil.hidden && (!sideOpen || innerWidth > 1060)) veil.hidden = true
-  if (busy && busyAt && Date.now() - busyAt > 150000) {
-    busy = false
-    busyAt = 0
-    toast("操作超时，已恢复界面")
-  }
   const modal = $("#modal")
   if (modal?.open) {
     const box = $("#dialog")
@@ -228,23 +252,19 @@ async function refresh() {
   }
 }
 async function act(op, p = {}) {
-  if (busy) {
-    toast("上一个操作仍在处理，请稍候…")
-    return false
-  }
-  busy = true
-  busyAt = Date.now()
+  const token = beginOp()
+  if (!token) return false
   try {
     const next = await api(op, p)
+    if (activeOp !== token) return false
     $("#modal").close()
     render(next)
     return true
   } catch (e) {
-    toast(e.message)
+    if (activeOp === token) toast(e.message)
     return false
   } finally {
-    busy = false
-    busyAt = 0
+    endOp(token)
   }
 }
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)")
@@ -1257,20 +1277,18 @@ window.addEventListener("keydown", (e) => {
 })
 window.addEventListener("blur", closeCtxMenu)
 async function manageRoom(op, id) {
-  if (busy) {
-    toast("上一个操作仍在处理，请稍候…")
-    return
-  }
-  busy = true
-  busyAt = Date.now()
+  const token = beginOp()
+  if (!token) return
   try {
     const res = await api(op, { room: id })
     const next = id === room ? res : await api("state", { room })
+    if (activeOp !== token) return
     $("#modal").close()
     render(next)
+  } catch (e) {
+    if (activeOp === token) toast(e.message)
   } finally {
-    busy = false
-    busyAt = 0
+    endOp(token)
   }
 }
 function showRoomMenu(x, y, r) {

@@ -134,7 +134,7 @@ Codex gpt-6.3-astra low 规划，OpenCode deepseek-v4.1-flash-free 与 Harness d
 - **OpenAI 兼容（Chat Completions）**：`POST {地址}/chat/completions`、`GET {地址}/models`，鉴权为 `Authorization: Bearer <API Key>`。适用于 OpenAI、DeepSeek（地址 `https://api.deepseek.com`）、OpenRouter、Gemini（`https://generativelanguage.googleapis.com/v1beta/openai`）、Ollama（`http://127.0.0.1:11434/v1`）及绝大多数兼容网关；兼容 DeepSeek 等模型的 `reasoning_content` 回传。
 - **Anthropic（Messages）**：`POST {地址}/messages`、`GET {地址}/models`，请求头包含 `x-api-key` 与 `anthropic-version`；`tool_use` / `tool_result` 自动转换。
 
-API 成员由 Rooms 内置代理直接运行，不依赖任何本地 CLI。它会多轮调用模型并在需要时使用五个工具：`read_file`（读取文件带行号）、`write_file`（创建/覆盖文件）、`edit_file`（精确替换文本）、`list_files`（列出目录）与 `run_command`（在当前项目目录执行 shell 命令并返回退出码和输出）。文件工具只能访问当前项目目录（或该成员的工作树/隔离目录）内的路径；命令工具继承项目目录，但会从子进程环境里移除 Rooms 配置和常见服务商 API Key 环境变量。模型不支持工具调用时会自动降级为纯文本对话；独立摘要/评议（brief）不加载工具也不保存会话历史。
+API 成员由 Rooms 内置代理直接运行，不依赖任何本地 CLI。它会多轮调用模型并在需要时使用五个工具：`read_file`（读取文件带行号）、`write_file`（创建/覆盖文件）、`edit_file`（精确替换文本）、`list_files`（列出目录）与 `run_command`（在当前项目目录执行 shell 命令并返回退出码和输出）。文件工具只能访问当前项目目录（或该成员的工作树/隔离目录）内的路径，并拒绝路径上的符号链接、目录联接与悬空链接（检查失败时直接拒绝；该限制属于文件工具自身约束，不等同于系统级沙箱）。命令工具在当前项目目录执行，只使用最小必要环境变量白名单（系统目录、用户目录、临时目录、PATH 和常见工具链变量），不继承 API Key、Token 等自定义凭据环境变量；但 native 权限下命令仍可读取当前用户有权访问的文件，不能把环境变量白名单当作完整凭据隔离。模型不支持工具调用时会自动降级为纯文本对话，并在回复末尾明确提示未执行文件修改或命令；独立摘要/评议（brief）不加载工具也不保存会话历史。
 
 - **会话与上下文**：API 模式没有原生 CLI 会话，对话历史保存在 `data/api-sessions/<会话ID>.json`，同一成员后续消息自动续接并限制历史体积；若在设置中把该接入的协议从 OpenAI 兼容改成 Anthropic（或反向），旧历史因消息格式不兼容会被自动忽略，从新一轮对话重新开始；删除该文件或更换成员也可重新开始。
 - **权限与限制**：API 成员固定使用工具原有权限，不提供强制只读/可写沙箱，团队中的权限下拉会保持「工具原有权限」；单轮最多 40 次模型调用（内部上限），单次模型请求默认超时 180 秒，超时或 429/5xx 会自动简短重试，仍失败时沿用工作台的限速退避重试。模型接口返回 401/403 会提示检查 API Key，404 提示检查地址与模型名，并自动脱敏错误信息中的密钥。

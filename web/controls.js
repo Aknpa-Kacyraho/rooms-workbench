@@ -191,27 +191,25 @@ function showControls() {
   }
 }
 async function checkProject() {
-  if (busy) return
+  const token = beginOp()
+  if (!token) return
   const r = room,
     run = d.run.id,
     version = d.flow.version
-  busy = true
-  busyAt = Date.now()
   modal("检查交付", "<p>正在检查文件与验证结果，请保留窗口。</p>" + btn("stopCheck", "停止验证", "", "line"))
   try {
     const next = await api("checkProject", { run, version })
-    if (room === r) {
+    if (room === r && activeOp === token) {
       render(next)
       await runFlowAction("gate")
     }
   } catch (e) {
-    if (room === r) {
+    if (room === r && activeOp === token) {
       await runFlowAction("gate")
       toast(e.message)
     }
   } finally {
-    busy = false
-    busyAt = 0
+    endOp(token)
   }
 }
 async function treeAction(op) {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, mkdirSync, existsSync, readFileSync, rmSync } from "node:fs"
+import { mkdtempSync, mkdirSync, existsSync, readFileSync, rmSync, symlinkSync } from "node:fs"
 import { createServer } from "node:http"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -293,7 +293,8 @@ test("OpenAI 兼容 API 成员：工具循环、文件写入、命令执行、�
 
     phase = "fallback"
     const fallback = await runCli({ ...input, prompt: "只聊天" })
-    assert.equal(fallback.text, "纯聊天回复")
+    assert.match(fallback.text, /^纯聊天回复/)
+    assert.match(fallback.text, /不支持工具调用/)
 
     phase = "auth"
     await assert.rejects(runCli({ ...input, prompt: "会失败" }), /认证失败/)
@@ -361,6 +362,72 @@ test("Anthropic Messages API 成员：tool_use / tool_result 续接与缓存用�
     assert.deepEqual(result.usage, { input: 35, output: 13, cached: 3 })
     assert.match(result.session, /^api-/)
   } finally {
+    configureApis([])
+    await server.close()
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+test("API 成员文件工具拒绝目录联接、允许 .. 文件名，命令不继承自定义凭据环境变量", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "api-sec-"))
+  const project = join(dir, "project")
+  const outside = join(dir, "outside")
+  mkdirSync(project)
+  mkdirSync(outside)
+  let junction = false
+  try {
+    symlinkSync(outside, join(project, "linkdir"), process.platform === "win32" ? "junction" : "dir")
+    junction = true
+  } catch {}
+  const server = await startServer((req) => {
+    if (req.method !== "POST" || req.url !== "/v1/chat/completions") return { status: 404, json: { error: "not found" } }
+    const body = req.body
+    if (body.messages.length === 2) {
+      return {
+        json: {
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: null,
+                tool_calls: [
+                  { id: "c1", type: "function", function: { name: "write_file", arguments: JSON.stringify({ path: "..notes.txt", content: "ok" }) } },
+                  { id: "c2", type: "function", function: { name: "write_file", arguments: JSON.stringify({ path: "linkdir/evil.txt", content: "bad" }) } },
+                  { id: "c3", type: "function", function: { name: "run_command", arguments: JSON.stringify({ command: "node -p \"process.env.GH_TOKEN || 'none'\"" }) } },
+                ],
+              },
+              finish_reason: "tool_calls",
+            },
+          ],
+          usage: { prompt_tokens: 10, completion_tokens: 5 },
+        },
+      }
+    }
+    const tools = body.messages.filter((m: any) => m.role === "tool")
+    assert.match(tools[0].content, /已写入 \.\.notes\.txt/)
+    if (junction) {
+      assert.match(tools[1].content, /错误：.*符号链接/)
+      assert.equal(existsSync(join(outside, "evil.txt")), false)
+    }
+    assert.match(tools[2].content, /none/)
+    assert.ok(!tools[2].content.includes("ghp_fake_secret_value"))
+    return {
+      json: {
+        choices: [{ message: { role: "assistant", content: "安全测试完成" }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 20, completion_tokens: 4 },
+      },
+    }
+  })
+  const original = process.env.GH_TOKEN
+  try {
+    process.env.GH_TOKEN = "ghp_fake_secret_value"
+    configureApis([{ id: "sec", name: "Sec", protocol: "openai", baseUrl: server.base + "/v1", apiKey: "sk-sec-123456789", models: ["m"] }], join(dir, "sessions"))
+    const result = await runCli({ ...base, runtime: "api-sec", cwd: project, prompt: "测试安全边界" })
+    assert.equal(result.text, "安全测试完成")
+    assert.equal(readFileSync(join(project, "..notes.txt"), "utf8"), "ok")
+  } finally {
+    if (original === undefined) delete process.env.GH_TOKEN
+    else process.env.GH_TOKEN = original
     configureApis([])
     await server.close()
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
