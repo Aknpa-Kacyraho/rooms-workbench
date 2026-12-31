@@ -6,6 +6,7 @@
 }
 :root {
   --ease-out: cubic-bezier(.2, .8, .2, 1);
+  --panel-width: clamp(294px, 22vw, 382px);
   --ink: #1b2a28;
   --sub: #72817e;
   --line: #e6eae7;
@@ -774,7 +775,6 @@ article .text {
   color: #87958f;
 }
 aside {
-  --panel-width: clamp(294px, 22vw, 382px);
   width: var(--panel-width);
   border-left: 1px solid var(--line);
   background: #fff;
@@ -2113,4 +2113,48 @@ form.dragging-file textarea[name="goal"] {
 }
 .member.active .dot {
   opacity: 1;
+}
+
+/* member inspector layout: keep the role list clickable on desktop */
+#inspector {
+  transition: right 240ms var(--ease-out);
+}
+@media (min-width: 1061px) {
+  body:not(.sideOff) #inspector {
+    right: var(--panel-width);
+  }
+}
+.mi-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  padding: 0 2px;
+}
+.mi-actions button {
+  padding: 6px 10px;
+  border: 1px solid #d7e6df;
+  border-radius: 9px;
+  background: #fff;
+  font-size: 12px;
+}
+.mi-actions button:hover {
+  background: #eff8f3;
+  border-color: #9fd2c0;
+}
+#inspector .mi-output:focus-visible {
+  outline: 2px solid #4fa98e;
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  #inspector .mi-head,
+  #inspector .mi-sec,
+  #inspector .mi-footnote {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+  #inspector {
+    transition: none !important;
+  }
 }

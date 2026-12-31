@@ -106,7 +106,16 @@ async function studio(edit = false, gallery = false, proposal = null) {
   const roomId = room
   if (edit && !initial) return
   const { templates } = await api("templates")
-  const lock = edit && !!(d.run || d.room.archivedAt || d.jobs.length)
+  const archived = !!d.room.archivedAt
+  const runActive = !!d.run
+  const jobsActive = !!d.jobs.length
+  const lock = edit && !!(runActive || archived || jobsActive)
+  const lockMessage = archived
+    ? "只读预览：房间已归档。请先恢复房间并结束本轮流程后再保存团队；也可以先「保存模板」。"
+    : jobsActive
+      ? "只读预览：有会话正在工作。请等待当前回复结束或先结束本轮流程后再保存团队；也可以先「保存模板」。"
+      : "只读预览：本轮流程尚未结束（运行中、已暂停或等待确认）。请先关闭设计器，在房间右上角「…」→「取消本轮流程」结束后再回来保存团队；也可以先「保存模板」。"
+  const lockLabel = archived ? "已归档 · 仅预览" : jobsActive ? "会话工作中 · 仅预览" : "本轮未结束 · 仅预览"
   let spec = initial ? structuredClone(initial.spec) : blankSpec(),
     current = null,
     auto = !edit || (initial.spec.steps.length > 0 && initial.spec.steps.every(isAuto)),
@@ -131,16 +140,20 @@ async function studio(edit = false, gallery = false, proposal = null) {
   const tabs = { roles: "组织架构", sessions: "会话与模型", steps: "工作流程" }
   let clean,
     clipboard = null,
-    submitting = false
+    submitting = false,
+    generating = false,
+    generatingRequest = 0,
+    closed = false
   modal(
     "团队设计器",
-    `<div id="studio">
+    `<div id="studio" class="${lock ? "st-locked" : ""}">
  <div class="st-top"><div class="st-mark">${icon("users", 20)}</div><strong>${edit ? esc(d.room.name) : "团队设计器"}</strong>
  ${!edit ? b("gallery", icon("box", 15) + " 模板库", "", "st-line") : ""}
  <div class="st-tabs">${Object.entries(tabs)
    .map(([k, v]) => b("tab", v, k))
    .join("")}</div>
- <div class="st-actions">${b("save", "保存模板", "", "st-line")}${b("apply", edit ? (lock ? "仅预览" : "保存团队") : "创建房间" + icon("arrow", 15), "", "primary")}${b("exit", icon("close"), "", "small")}</div></div>
+ <div class="st-actions">${b("save", "保存模板", "", "st-line")}${b("apply", edit ? (lock ? lockLabel : "保存团队") : "创建房间" + icon("arrow", 15), "", "primary")}${b("exit", icon("close"), "", "small")}</div></div>
+${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</span></div>` : ""}
  <div class="st-body"><div id="st-area"></div><div id="st-inspector"></div></div>
  <div class="st-foot"><span id="st-info"></span><button type="button" data-st="budget" class="plain st-budget"><span id="st-hint"></span>调用明细 ${icon("arrow", 13)}</button></div><div id="st-overlay" hidden></div></div>`,
   )
@@ -158,12 +171,21 @@ async function studio(edit = false, gallery = false, proposal = null) {
   $("#modal").addEventListener(
     "close",
     () => {
+      closed = true
+      if (generating) cancelGenerate()
       clean?.()
       $("#modal").removeEventListener("cancel", escape)
     },
     { once: true },
   )
+  function cancelGenerate() {
+    if (!generating) return
+    generating = false
+    generatingRequest++
+    api("stopCheck", { room: edit ? roomId : "new-flow" }).catch(() => {})
+  }
   const hide = () => {
+    if (generating) cancelGenerate()
     overlay.hidden = true
     overlay.innerHTML = ""
   }
@@ -201,8 +223,11 @@ async function studio(edit = false, gallery = false, proposal = null) {
     $("#st-info").textContent =
       spec.roles.length + " 个岗位　·　" + spec.sessions.length + " 个会话　·　" + spec.steps.length + " 个步骤"
     const managedFlow = !auto && spec.steps.some((step) => /^wf_/.test(step.id))
+    const flowMode = uiLanguage.translate(auto ? "自动编排" : managedFlow ? "Manager 自动生成" : "自定义流程")
     $("#st-hint").textContent =
-      (auto ? "自动编排" : managedFlow ? "Manager 自动生成" : "自定义流程") + "　/　预计 " + totalCalls() + " 次模型调用（不含重试）"
+      uiLanguage.locale === "en"
+        ? flowMode + " / about " + totalCalls() + " model calls (retries excluded)"
+        : flowMode + "　/　预计 " + totalCalls() + " 次模型调用（不含重试）"
   }
   function budget() {
     const groups = new Map()
@@ -532,7 +557,10 @@ async function studio(edit = false, gallery = false, proposal = null) {
     }
     const steps = view === "steps"
     const action = steps
-      ? b("aiWorkflow", icon("spark", 14) + " Manager 自动生成", "", "st-line") + b("newStep", icon("plus", 15) + " 添加步骤", "", "primary")
+      ? (lock
+          ? `<button type="button" class="st-line" disabled>${icon("spark", 14)} Manager 自动生成</button>`
+          : b("aiWorkflow", icon("spark", 14) + " Manager 自动生成", "", "st-line")) +
+        b("newStep", icon("plus", 15) + " 添加步骤", "", "primary")
       : b("newSession", icon("plus", 15) + " 新建会话", "", "primary")
     const old = area.querySelector(".st-list")?.scrollTop || 0
     area.innerHTML = `<div class="st-list">
@@ -759,11 +787,13 @@ async function studio(edit = false, gallery = false, proposal = null) {
         break
       }
       case "aiWorkflow": {
+        if (lock) return toast("只读预览时不能重新生成工作流程，请先结束本轮流程或先保存模板")
         if (!spec.roles.some((r) => !r.parent && assigned(r.id).some((s) => prof(s))))
           return toast("请先为顶层主策岗位绑定会话与模型")
         return pop(
           "Manager 自动生成工作流程",
-          "<p>主策会根据当前岗位分布、职责与所选项目目录的实际文件，自动设计步骤、岗位分工、并行依赖和每步指令，并替换现有工作流程。主策只读取项目，不会修改文件；生成后会追加系统自动安排的集成构建、最终复验与交付验收。</p>" +
+          "<p>主策会根据当前岗位分布、职责与所选项目目录的文件节选，自动设计步骤、岗位分工、并行依赖和每步指令，并替换现有工作流程。主策在临时规划目录中工作，不会打开或修改项目文件；生成后会追加系统自动安排的集成构建、最终复验与交付验收。</p>" +
+            "<p>将发送给主策当前模型服务：岗位与模型信息，以及所选目录中常见源码/文档文件名、README 与 package.json 等关键文件节选（跳过隐藏文件、依赖与构建目录和敏感文件）。请只选择可信项目。</p>" +
             input("项目目录", "directory", edit ? d.directory : data.workspace) +
             `<p class="st-ai-status" id="st-ai-status" role="status"></p><footer>` +
             b("hide", "取消") +
@@ -772,20 +802,36 @@ async function studio(edit = false, gallery = false, proposal = null) {
         )
       }
       case "aiWorkflowRun": {
+        if (lock) return toast("只读预览时不能重新生成工作流程，请先结束本轮流程或先保存模板")
+        if (generating) return
         const dirInput = overlay.querySelector('[name="directory"]')
         const dir = dirInput ? dirInput.value.trim() : ""
         if (!dir) return toast("请填写项目目录")
         const status = overlay.querySelector("#st-ai-status")
         const buttons = overlay.querySelectorAll("[data-st]")
         for (const el of buttons) el.disabled = true
-        if (status) status.textContent = "主策正在读取岗位分布与项目文件，生成专属工作流程…"
+        const requestId = ++generatingRequest
+        generating = true
+        const requestRoom = roomId
+        const requestRevision = initial?.revision
+        if (status) status.textContent = "主策正在读取岗位分布与项目文件，生成专属工作流程…（按 Esc 可取消）"
         try {
           const res = await api("generateWorkflow", {
             spec: { roles: spec.roles, profiles: spec.profiles, sessions: spec.sessions, steps: [] },
             directory: dir,
             logins: [...logins],
-            room: edit ? room : undefined,
+            room: edit ? roomId : "new-flow",
           })
+          if (requestId !== generatingRequest) return
+          generating = false
+          if (closed || !root.isConnected || room !== requestRoom) {
+            toast("工作流程已生成，但设计器已关闭或房间已切换，结果未应用（已发出的模型调用不会撤销）")
+            return
+          }
+          if (edit && d.flow && d.flow.revision !== requestRevision) {
+            toast("团队设计已在别处更新，生成结果未应用；请重新打开设计器后再生成")
+            return
+          }
           if (!res || !Array.isArray(res.steps) || !res.steps.length) throw Error("主策没有返回有效的工作流程")
           spec.steps = res.steps
           auto = false
@@ -796,6 +842,9 @@ async function studio(edit = false, gallery = false, proposal = null) {
           render()
           toast("主策已生成 " + res.steps.length + " 步工作流程")
         } catch (err) {
+          if (requestId !== generatingRequest) return
+          generating = false
+          if (closed) return
           if (status) status.textContent = err.message || "生成失败，请重试"
           for (const el of buttons) el.disabled = false
         }

@@ -35,23 +35,42 @@ function teamSpec(): Blueprint {
 test("Manager 工作流程：项目快照、提示词与 JSON 解析校验", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wf-ai-"))
   try {
-    writeFileSync(join(dir, "README.md"), "# 示例项目\n入口是 index.html，构建命令 npm run build。")
-    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "demo-project", version: "1.0.0", scripts: { build: "vite build" } }))
+    writeFileSync(join(dir, "README.md"), "# 示例项目\n入口是 index.html，构建命令 npm run build。\ntoken=demo-secret-value")
+    writeFileSync(
+      join(dir, "package.json"),
+      JSON.stringify({
+        name: "demo-project",
+        version: "1.0.0",
+        scripts: { build: "vite build", deploy: "tool --token demo-package-secret" },
+        dependencies: { react: "^19.0.0" },
+        publishConfig: { registry: "https://user:demo-publish-secret@npm.example" },
+      }),
+    )
     writeFileSync(join(dir, ".env"), "OPENAI_API_KEY=sk-must-not-leak")
+    writeFileSync(join(dir, ".npmrc"), "//registry.npmjs.org/:_authToken=demo-npm-token")
     writeFileSync(join(dir, "secret.txt"), "TOKEN=must-not-leak")
+    writeFileSync(join(dir, "service-account.json"), '{"private_key":"demo-service-secret"}')
     mkdirSync(join(dir, "node_modules", "pkg"), { recursive: true })
     writeFileSync(join(dir, "node_modules", "pkg", "index.js"), "hidden")
+    mkdirSync(join(dir, ".hidden"), { recursive: true })
+    writeFileSync(join(dir, ".hidden", "data.txt"), "hidden")
     const spec = teamSpec()
     const brief = await projectBrief(dir)
     assert.match(brief, /README\.md/)
     assert.match(brief, /示例项目/)
     assert.match(brief, /demo-project/)
+    assert.match(brief, /npm run build/)
+    assert.match(brief, /"dependencies":\["react"\]/)
     assert.ok(!brief.includes("sk-must-not-leak") && !brief.includes("must-not-leak"), "项目快照不得读取 .env 或敏感文件")
-    assert.ok(!brief.includes("node_modules/"))
+    assert.ok(!brief.includes("demo-secret-value") && !brief.includes("demo-npm-token"), "关键文件节选必须脱敏")
+    assert.ok(!brief.includes("demo-package-secret") && !brief.includes("demo-publish-secret"), "package.json 只保留白名单字段并脱敏")
+    assert.ok(!brief.includes("service-account") && !brief.includes("demo-service-secret"), "不在白名单的文件名与内容不得进入快照")
+    assert.ok(!brief.includes(".npmrc") && !brief.includes("node_modules/") && !brief.includes(".hidden/"))
+    assert.ok(!brief.includes(dir), "快照不得暴露绝对路径")
     const manager = workflowManager(spec)
     assert.equal(manager?.role.id, "lead")
     assert.equal(manager?.profile.id, "p-lead")
-    const prompt = buildWorkflowPrompt(spec, manager!, brief, dir)
+    const prompt = buildWorkflowPrompt(spec, manager!, brief)
     assert.match(prompt, /实现界面与交互/)
     assert.match(prompt, /示例项目/)
     assert.match(prompt, /不要套用固定模板/)
@@ -100,6 +119,21 @@ test("Manager 工作流程：项目快照、提示词与 JSON 解析校验", asy
     assert.deepEqual(normalized.steps[6].roles, ["qa"])
 
     assert.throws(() => parseManagerWorkflow("我不会输出 JSON", spec), /没有返回可解析/)
+    // 前面出现示例对象或无关 JSON 时，应继续寻找真正包含 steps 的工作流程
+    const withExample = parseManagerWorkflow(
+      '格式示例：{"ok":true}；最终流程：{"steps":[{"name":"实现","kind":"work","roles":["前端"],"instruction":"完成实现"}]}',
+      spec,
+    )
+    assert.equal(withExample.length, 1)
+    assert.equal(withExample[0].name, "实现")
+    assert.throws(
+      () =>
+        parseManagerWorkflow(
+          JSON.stringify({ steps: [{ name: "集成构建", kind: "work", roles: ["前端"], instruction: "重复系统步骤" }] }),
+          spec,
+        ),
+      /系统自动步骤/,
+    )
     assert.throws(
       () => parseManagerWorkflow(JSON.stringify({ steps: [{ name: "x", kind: "work", roles: ["不存在"], instruction: "" }] }), spec),
       /不存在的岗位/,
@@ -125,7 +159,58 @@ test("Manager 工作流程：项目快照、提示词与 JSON 解析校验", asy
     )
     assert.equal(cleaned.length, 1)
     assert.deepEqual(cleaned[0].roles, ["ui"])
+    // 多顶层岗位时仍追加系统步骤，集成构建应交给主策而不是排在最前的 QA/其他顶层岗位
+    const multi = teamSpec()
+    multi.roles.unshift({ id: "qa-root", name: "测试验收", department: "", duty: "质量验收", parent: null })
+    multi.roles.unshift({ id: "other-root", name: "技术负责人", department: "", duty: "负责技术方案", parent: null })
+    multi.profiles.push({ id: "p-extra", runtime: "opencode", model: "", effort: "" })
+    multi.sessions.push({ id: "s-qa-root", name: "测试验收", role: "qa-root", profile: "p-extra" })
+    multi.sessions.push({ id: "s-other-root", name: "技术负责人", role: "other-root", profile: "p-extra" })
+    const picked = workflowManager(multi)
+    assert.equal(picked?.role.id, "lead")
+    const multiFull = buildGeneratedFlow(
+      multi,
+      parseManagerWorkflow(JSON.stringify({ steps: [{ name: "实现", kind: "work", roles: ["前端"], instruction: "做" }] }), multi),
+      picked!.role.id,
+    )
+    assert.deepEqual(multiFull.find((step) => step.id === "auto-integrate")?.roles, ["lead"])
+    assert.deepEqual(multiFull.find((step) => step.id === "auto-final-qa")?.roles, ["qa-root", "qa"])
+    assert.equal(multiFull.at(-1)?.name, "交付验收")
   } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+test("Manager 生成纳入操作生命周期，可在关闭或停止检查时中止", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wf-abort-"))
+  const project = join(dir, "project")
+  mkdirSync(project)
+  let releaseStart!: () => void
+  const started = new Promise<void>((resolve) => (releaseStart = resolve))
+  let aborted = false
+  const app = await Workbench.open(dir, project, async (input) => {
+    releaseStart()
+    return await new Promise<never>((_, reject) => {
+      input.signal.addEventListener(
+        "abort",
+        () => {
+          aborted = true
+          reject(Object.assign(new Error("aborted"), { name: "AbortError" }))
+        },
+        { once: true },
+      )
+    })
+  })
+  try {
+    const pending = app.action({ op: "generateWorkflow", room: "room_abort", directory: project, spec: teamSpec() })
+    await started
+    assert.equal(app.snapshot().activeJobs, 1)
+    await app.action({ op: "stopCheck", room: "room_abort" })
+    await assert.rejects(pending, /工作流程生成已取消/)
+    assert.equal(aborted, true)
+    assert.equal(app.snapshot().activeJobs, 0)
+  } finally {
+    await app.close()
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })
@@ -154,7 +239,8 @@ test("工作台通过主策自动生成工作流程并可直接创建自定义�
     const result = await app.action({ op: "generateWorkflow", directory: project, spec })
     assert.equal(calls.length, 1)
     assert.equal(calls[0].briefOnly, true)
-    assert.equal(calls[0].cwd, project)
+    assert.notEqual(calls[0].cwd, project, "生成时应在独立临时目录运行，不直接打开项目目录")
+    assert.ok(calls[0].cwd.startsWith(dir), "临时规划目录应位于工作台数据目录")
     assert.equal(calls[0].session, undefined)
     assert.equal(calls[0].model, "")
     assert.equal(calls[0].runtime, "opencode")

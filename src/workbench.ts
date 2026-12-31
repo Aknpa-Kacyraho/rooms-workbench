@@ -18,7 +18,7 @@ import {
 } from "./flow.ts"
 import { randomUUID } from "node:crypto"
 import { spawn } from "node:child_process"
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs"
 import { basename, dirname, isAbsolute, join, resolve } from "node:path"
 import type { AgentAdapter, DeliveryEnvelope, DeliveryReceipt } from "./adapter.ts"
 import {
@@ -31,9 +31,9 @@ import {
   restrictedSupported,
   detect,
   runCli,
+  TurnTimeoutError,
   runtimeList,
   runtimeName,
-  TurnTimeoutError,
   selectionOptions,
   validateSelection,
   type Usage,
@@ -742,17 +742,18 @@ export class Workbench implements AgentAdapter {
       return this.snapshot(key)
     }
     if (p.op !== "state" && this.operations.has(key)) throw Error("该房间正在处理请求")
-    if (!["startFlow", "confirmFlow", "checkProject", "cleanTrees", "restoreTrees", "keepTrees"].includes(p.op))
+    if (!["startFlow", "confirmFlow", "checkProject", "cleanTrees", "restoreTrees", "keepTrees", "generateWorkflow"].includes(p.op))
       return this.perform(p)
     const signal = new AbortController()
     const done = Promise.resolve().then(() => this.perform(p, signal.signal))
     this.operations.set(key, { done, signal })
+    let result: unknown
     try {
-      await done
+      result = await done
     } finally {
       this.operations.delete(key)
     }
-    return this.snapshot(key)
+    return p.op === "generateWorkflow" ? (result as Record<string, unknown>) : this.snapshot(key)
   }
   private browseDirectory(input: string) {
     if (input.length > 2048) throw Error("路径过长")
@@ -953,14 +954,20 @@ export class Workbench implements AgentAdapter {
       const logins = Array.isArray(p.logins) ? p.logins.filter((x: unknown): x is string => typeof x === "string") : []
       const manager = workflowManager(spec, logins)
       if (!manager) throw Error("请先为顶层主策岗位绑定会话和模型，再让主策自动生成工作流程")
+      if (signal?.aborted) throw Error("工作流程生成已取消")
       const brief = await projectBrief(dir)
-      const prompt = buildWorkflowPrompt(spec, manager, brief, dir)
+      if (signal?.aborted) throw Error("工作流程生成已取消")
+      const prompt = buildWorkflowPrompt(spec, manager, brief)
       const controller = new AbortController()
+      const abort = () => controller.abort()
+      signal?.addEventListener("abort", abort, { once: true })
       let timedOut = false
       const timer = setTimeout(() => {
         timedOut = true
         controller.abort()
-      }, 240000)
+      }, 246000)
+      mkdirSync(join(this.data, "briefs"), { recursive: true })
+      const scratch = mkdtempSync(join(this.data, "briefs", "workflow-"))
       let result: Awaited<ReturnType<typeof runCli>>
       try {
         result = await this.execute({
@@ -969,7 +976,7 @@ export class Workbench implements AgentAdapter {
           mcp: [],
           access: "native",
           runtime: manager.profile.runtime,
-          cwd: dir,
+          cwd: scratch,
           briefOnly: true,
           model: manager.profile.model,
           effort: manager.profile.effort,
@@ -980,13 +987,18 @@ export class Workbench implements AgentAdapter {
           timeoutMs: 240000,
         })
       } catch (err) {
-        if (timedOut) throw Error("主策生成工作流程超时（4 分钟），请重试")
+        if (signal?.aborted) throw Error("工作流程生成已取消")
+        if (timedOut || err instanceof TurnTimeoutError) throw Error("主策生成工作流程超时（4 分钟），请重试")
         throw err
       } finally {
         clearTimeout(timer)
+        signal?.removeEventListener("abort", abort)
+        try {
+          rmSync(scratch, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+        } catch {}
       }
       const managerSteps = parseManagerWorkflow(result.text, spec)
-      const full = buildGeneratedFlow(spec, managerSteps)
+      const full = buildGeneratedFlow(spec, managerSteps, manager.role.id)
       const finalSpec = normalize({ ...spec, steps: full }, true)
       return { steps: finalSpec.steps, manager: manager.role.name }
     }
