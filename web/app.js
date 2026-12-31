@@ -36,8 +36,15 @@ const esc = (v) =>
   )
 const btn = (op, label, id = "", cls = "", title = "") =>
   `<button type="button" class="${cls}" data-do="${op}" data-id="${esc(id)}" title="${esc(title)}">${label}</button>`
-const av = (r) =>
-  `<b class="avatar ${r}">${r === "opencode" ? '<svg viewBox="0 0 24 24"><path d="M5 3h14v18H5z" fill="currentColor"/><path d="M9 7h6v10H9z" fill="#303634"/><path d="M9 13h6v4H9z" fill="#858b87"/></svg>' : r === "codex" ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"><path d="M6 18C0 16 2 8 7 8c2-7 12-5 12 1 5 3 3 9-1 9H6Z"/><path d="m8 10 3 3-3 3m5-1h3"/></svg>' : r === "deepseek-harness" ? '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M2 9q6-6 13 1 1-6 7-6-3 3-1 5l-3 2q-1 10-10 7-5-2-6-9z"/><path d="M6 10q4 6 9 4" stroke="#e3f0ff" fill="none"/><circle cx="8" cy="10" r="1" fill="white"/></svg>' : "我"}</b>`
+const runtimeMarks = {
+  opencode:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M6.4 2.8h11.2a3.6 3.6 0 0 1 3.6 3.6v11.2a3.6 3.6 0 0 1-3.6 3.6H6.4a3.6 3.6 0 0 1-3.6-3.6V6.4a3.6 3.6 0 0 1 3.6-3.6Z"/><rect x="7.2" y="7.2" width="9.6" height="9.6" rx="2" fill="var(--av-bg)"/><rect x="10.7" y="10.7" width="5.4" height="5.4" rx="1.4" fill="currentColor"/></svg>',
+  codex:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M7 3.4h10a4.6 4.6 0 0 1 4.6 4.6v5.8a4.6 4.6 0 0 1-4.6 4.6h-4.8l-4.1 3.1a1.1 1.1 0 0 1-1.7-.9v-2.4A4.6 4.6 0 0 1 2.4 13.8V8A4.6 4.6 0 0 1 7 3.4Z"/><path d="m7.5 9 3 2.6-3 2.6" fill="none" stroke="var(--av-bg)" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/><rect x="12" y="13.2" width="5.2" height="2.2" rx="1.1" fill="var(--av-bg)"/></svg>',
+  "deepseek-harness":
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M2 9q6-6 13 1 1-6 7-6-3 3-1 5l-3 2q-1 10-10 7-5-2-6-9z"/><path d="M6 10q4 6 9 4" fill="none" stroke="var(--av-bg)" stroke-width="1.8" stroke-linecap="round"/><circle cx="8" cy="10" r="1.15" fill="var(--av-bg)"/></svg>',
+}
+const av = (r) => `<b class="avatar ${r}">${runtimeMarks[r] || "我"}</b>`
 const key = location.hash.slice(1) || sessionStorage.roomsKey
 if (location.hash) {
   sessionStorage.roomsKey = key

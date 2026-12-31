@@ -355,10 +355,11 @@ header {
   width: 100%;
 }
 .avatar {
+  --av-bg: #dcece4;
   width: 37px;
   height: 37px;
   border-radius: 11px;
-  background: #dcece4;
+  background: var(--av-bg);
   color: #2b6b52;
   font-size: 13px;
 }
@@ -367,16 +368,19 @@ header {
   height: 72%;
 }
 .opencode {
-  color: white;
-  background: #303634;
+  --av-bg: #303634;
+  color: #fff;
+  background: var(--av-bg);
 }
 .codex {
+  --av-bg: #d3f1ee;
   color: #167580;
-  background: #d3f1ee;
+  background: var(--av-bg);
 }
 .deepseek-harness {
+  --av-bg: #e3eeff;
   color: #4278ea;
-  background: #e3eeff;
+  background: var(--av-bg);
 }
 .illustration .avatar {
   position: absolute;

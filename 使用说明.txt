@@ -1,4 +1,4 @@
-﻿Rooms 0.18.1 · Windows x64
+﻿Rooms 0.18.2 · Windows x64
 
 Extract the entire ZIP to a writable folder, then open Rooms.exe. Microsoft Edge and a signed-in CLI are required.
 Choose Settings → Language to use English, Simplified Chinese or the system default. Open Quick start in the Lobby to create your first team.
