@@ -523,6 +523,11 @@ export function isFlowManager(db: RoomStore, roomId: string, memberId: string) {
 }
 export const REVIEWER_DUTY =
   "独立审查官：对照用户原始需求与验收标准审查最终产品是否真正符合要求，不通过自动打回主策重做。"
+const INTEGRATE_INSTRUCTION =
+  "所有执行岗位完成后，由你检查各岗位交付是否都已进入最终产物：逐个核对源码与构建输入齐全，没有被遗漏在临时文件或未跟踪文件里；运行项目构建/打包命令重新生成最终可运行入口；把新增或改动的构建输入（源码/脚本/资源）本地 git add + commit；记录最终产物路径、大小、SHA-256 与构建命令结果；若发现需要某个岗位返工，在交付里写明需要的岗位与原因，不要自己替代他人重写整块业务。只核查最终产物与构建输入，不重读无关源码。交付说明控制在 600 字内。"
+const FINAL_QA_INSTRUCTION =
+  "针对『集成构建』之后的最终产物重新执行独立验收：核对最终产物指纹（大小/SHA-256/修改时间），与上一轮验收对象不同时必须完整重跑；覆盖可运行入口启动、核心用户流程、胜负/重置（如适用）、控制台与页面错误、关键公共接口；不要只引用上一轮报告，不要修改实现代码；只验证最终产物与必要证据，不重读全部源码、不重复其他岗位的调研；输出最终产物指纹、逐项结果（通过/失败/未验证）、缺陷与风险。报告控制在 800 字内，不重述计划与历史材料。"
+export { INTEGRATE_INSTRUCTION, FINAL_QA_INSTRUCTION }
 export const REVIEWER_INSTRUCTION =
   "你是独立的最终审查官，不代表主策或执行岗位。请对照用户原始需求（目标字段）与规划里的验收标准，实际检查最终产物本身（打开/运行入口、核对构建产物或证据、抽查关键流程），判断产品是否真正满足用户要求，不能只看报告。重点检查：用户明确提出的核心功能/玩法是否真的实现并可操作（不是只有静态页面、说明或占位）、交付入口可用、明显缺陷与偏离需求之处；不得修改任何文件。报告控制在 600 字内，只写结论、关键证据与问题。最后必须单独一行输出 VERDICT {\"pass\":true或false,\"summary\":\"一句话结论\",\"issues\":[\"具体问题\"],\"instructions\":\"给主策的下一轮具体改进要求与验收标准\"}。只要有任何一项不符合用户要求，pass 必须为 false，并在 instructions 中写清让主策安排返工的内容。"
 function isAutoSteps(steps: Blueprint["steps"]) {
@@ -599,8 +604,7 @@ export function ensureStaffingSteps(spec: Blueprint, reviewer = false) {
       name: "集成构建",
       kind: "work",
       roles: [integrator.id],
-      instruction:
-        "所有执行岗位完成后，由你检查各岗位交付是否都已进入最终产物：逐个核对源码与构建输入齐全，没有被遗漏在临时文件或未跟踪文件里；运行项目构建/打包命令重新生成最终可运行入口；把新增或改动的构建输入（源码/脚本/资源）本地 git add + commit；记录最终产物路径、大小、SHA-256 与构建命令结果；若发现需要某个岗位返工，在交付里写明需要的岗位与原因，不要自己替代他人重写整块业务。只核查最终产物与构建输入，不重读无关源码。交付说明控制在 600 字内。",
+      instruction: INTEGRATE_INSTRUCTION,
       input: "previous",
       ...(depend.length ? { dependsOn: depend } : {}),
     })
@@ -609,8 +613,7 @@ export function ensureStaffingSteps(spec: Blueprint, reviewer = false) {
       name: "最终复验",
       kind: "work",
       roles: (qa.length ? qa : [integrator]).map((role) => role.id),
-      instruction:
-        "针对『集成构建』之后的最终产物重新执行独立验收：核对最终产物指纹（大小/SHA-256/修改时间），与上一轮验收对象不同时必须完整重跑；覆盖可运行入口启动、核心用户流程、胜负/重置（如适用）、控制台与页面错误、关键公共接口；不要只引用上一轮报告，不要修改实现代码；只验证最终产物与必要证据，不重读全部源码、不重复其他岗位的调研；输出最终产物指纹、逐项结果（通过/失败/未验证）、缺陷与风险。报告控制在 800 字内，不重述计划与历史材料。",
+      instruction: FINAL_QA_INSTRUCTION,
       input: "all",
       dependsOn: ["auto-integrate"],
     })

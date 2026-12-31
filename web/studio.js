@@ -200,8 +200,9 @@ async function studio(edit = false, gallery = false, proposal = null) {
     if (auto) spec.steps = autoSteps(spec)
     $("#st-info").textContent =
       spec.roles.length + " 个岗位　·　" + spec.sessions.length + " 个会话　·　" + spec.steps.length + " 个步骤"
+    const managedFlow = !auto && spec.steps.some((step) => /^wf_/.test(step.id))
     $("#st-hint").textContent =
-      (auto ? "自动编排" : "自定义流程") + "　/　预计 " + totalCalls() + " 次模型调用（不含重试）"
+      (auto ? "自动编排" : managedFlow ? "Manager 自动生成" : "自定义流程") + "　/　预计 " + totalCalls() + " 次模型调用（不含重试）"
   }
   function budget() {
     const groups = new Map()
@@ -531,7 +532,7 @@ async function studio(edit = false, gallery = false, proposal = null) {
     }
     const steps = view === "steps"
     const action = steps
-      ? b("auto", "按层级生成", "", "st-line") + b("newStep", icon("plus", 15) + " 添加步骤", "", "primary")
+      ? b("aiWorkflow", icon("spark", 14) + " Manager 自动生成", "", "st-line") + b("newStep", icon("plus", 15) + " 添加步骤", "", "primary")
       : b("newSession", icon("plus", 15) + " 新建会话", "", "primary")
     const old = area.querySelector(".st-list")?.scrollTop || 0
     area.innerHTML = `<div class="st-list">
@@ -756,6 +757,49 @@ async function studio(edit = false, gallery = false, proposal = null) {
         change()
         hide()
         break
+      }
+      case "aiWorkflow": {
+        if (!spec.roles.some((r) => !r.parent && assigned(r.id).some((s) => prof(s))))
+          return toast("请先为顶层主策岗位绑定会话与模型")
+        return pop(
+          "Manager 自动生成工作流程",
+          "<p>主策会根据当前岗位分布、职责与所选项目目录的实际文件，自动设计步骤、岗位分工、并行依赖和每步指令，并替换现有工作流程。主策只读取项目，不会修改文件；生成后会追加系统自动安排的集成构建、最终复验与交付验收。</p>" +
+            input("项目目录", "directory", edit ? d.directory : data.workspace) +
+            `<p class="st-ai-status" id="st-ai-status" role="status"></p><footer>` +
+            b("hide", "取消") +
+            b("aiWorkflowRun", icon("spark", 14) + " 开始生成", "", "primary") +
+            "</footer>",
+        )
+      }
+      case "aiWorkflowRun": {
+        const dirInput = overlay.querySelector('[name="directory"]')
+        const dir = dirInput ? dirInput.value.trim() : ""
+        if (!dir) return toast("请填写项目目录")
+        const status = overlay.querySelector("#st-ai-status")
+        const buttons = overlay.querySelectorAll("[data-st]")
+        for (const el of buttons) el.disabled = true
+        if (status) status.textContent = "主策正在读取岗位分布与项目文件，生成专属工作流程…"
+        try {
+          const res = await api("generateWorkflow", {
+            spec: { roles: spec.roles, profiles: spec.profiles, sessions: spec.sessions, steps: [] },
+            directory: dir,
+            logins: [...logins],
+            room: edit ? room : undefined,
+          })
+          if (!res || !Array.isArray(res.steps) || !res.steps.length) throw Error("主策没有返回有效的工作流程")
+          spec.steps = res.steps
+          auto = false
+          selected.steps = res.steps[0].id
+          view = "steps"
+          dirty = true
+          hide()
+          render()
+          toast("主策已生成 " + res.steps.length + " 步工作流程")
+        } catch (err) {
+          if (status) status.textContent = err.message || "生成失败，请重试"
+          for (const el of buttons) el.disabled = false
+        }
+        return
       }
       case "auto":
         return pop(
@@ -1027,11 +1071,7 @@ function flowResult(x) {
   return `<details class="st-result"><summary>${name(x.member)}</summary><div class="text">${esc(x.body)}</div>${x.artifact ? btn("artifact", "查看 diff", x.artifact, "plain") : ""}</details>`
 }
 function flowMember(m) {
-  const j = d.jobs.find((x) => x.member === m.id)
-  modal(
-    name(m.id),
-    `<div class="line">${av(m.agent.runtime)}${tool(m.agent.runtime).name} · ${esc(m.model || "默认")} · ${esc(m.effort || "默认")}</div><strong>${esc(m.job)}</strong><p>${esc(m.duty)}</p><p>${esc(m.session || "首次工作后绑定会话")}</p>${m.agent.runtime === "deepseek-harness" && !j && !d.room.archivedAt ? btn("login", m.login ? "改用环境配置" : "使用 Harness 已保存的登录", m.id, "line") : ""}${j ? "<p>" + esc(j.preview || "工作中…") + "</p>" : ""}<footer>${btn("editStudio", "团队设计", "", "muted")}${!d.run && !d.room.archivedAt ? btn("reply", "单独联系", m.id, "primary") : ""}</footer>`,
-  )
+  return openMemberInspector(m.id)
 }
 const flowActions = [
   "gallery",

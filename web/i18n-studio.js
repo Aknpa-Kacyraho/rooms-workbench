@@ -303,4 +303,13 @@ window.roomsEnglish.push([
   ["清空","Clear"],
   ["全选","Select all"],
   ["主策","Planner"],
+  ["Manager 自动生成","Auto-build with Manager"],
+  ["Manager 自动生成工作流程","Auto-build workflow with Manager"],
+  ["开始生成","Generate"],
+  ["请先为顶层主策岗位绑定会话与模型","Bind a session and model to the top-level Manager role first"],
+  ["主策正在读取岗位分布与项目文件，生成专属工作流程…","The Manager is reading the role roster and project files to design a workflow…"],
+  ["主策没有返回有效的工作流程","The Manager did not return a valid workflow"],
+  ["主策已生成 {0} 步工作流程","Manager generated a {0}-step workflow"],
+  ["Manager 自动生成工作流程","Manager auto-builds the workflow"],
+  ["主策会根据当前岗位分布、职责与所选项目目录的实际文件，自动设计步骤、岗位分工、并行依赖和每步指令，并替换现有工作流程。主策只读取项目，不会修改文件；生成后会追加系统自动安排的集成构建、最终复验与交付验收。","The Manager designs steps, role assignments, parallel dependencies and instructions from the current roles, duties and the selected project folder, replacing the existing workflow. It only reads the project and never changes files; system steps for integration, final verification and acceptance are appended automatically."],
 ])

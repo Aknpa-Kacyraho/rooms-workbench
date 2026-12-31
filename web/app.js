@@ -173,11 +173,13 @@ async function api(op, fields = {}) {
       ? 15000
       : op === "apiFetchModels"
         ? 65000
-        : op === "checkProject"
-          ? 30 * 60 * 1000
-          : op === "startFlow" || op === "confirmFlow"
-            ? 600000
-            : 120000
+        : op === "generateWorkflow"
+          ? 300000
+          : op === "checkProject"
+            ? 30 * 60 * 1000
+            : op === "startFlow" || op === "confirmFlow"
+              ? 600000
+              : 120000
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), timeoutMs)
   try {
@@ -201,6 +203,8 @@ async function api(op, fields = {}) {
     if (!result || typeof result !== "object" || Array.isArray(result)) throw Error("工作台返回了无效响应，请稍后重试")
     if (op === "state" && !isSnapshot(result)) throw Error("工作台状态响应无效，请稍后重试")
     if (op === "apiFetchModels" && !Array.isArray(result.models)) throw Error("获取模型响应无效，请稍后重试")
+    if (op === "generateWorkflow" && (!Array.isArray(result.steps) || !result.steps.length))
+      throw Error("生成工作流程响应无效，请重试")
     if (("rooms" in result || "tools" in result || "detail" in result) && !isSnapshot(result))
       throw Error("工作台返回了无效的状态响应，请稍后重试")
     return result
@@ -440,6 +444,9 @@ function render(next) {
         : ""),
   )
   hint()
+  inspectorLastSync = Date.now()
+  if (inspectorMemberId && changed) closeMemberInspector()
+  if (inspectorMemberId) renderInspector()
 }
 function hint() {
   const t = $("#target").value,
@@ -1304,7 +1311,10 @@ document.addEventListener(
 window.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return
   closeCtxMenu()
-  if (!document.querySelector("dialog[open]")) closeSides()
+  if (!document.querySelector("dialog[open]")) {
+    if (inspectorMemberId) closeMemberInspector()
+    else closeSides()
+  }
 })
 window.addEventListener("blur", closeCtxMenu)
 async function manageRoom(op, id) {
@@ -1381,14 +1391,322 @@ document.addEventListener("contextmenu", (e) => {
     items.push({ label: "移出房间", icon: "trash", danger: true, run: () => click("remove", id) })
   if (items.length) showCtxMenu(e.clientX, e.clientY, items)
 })
+let inspectorMemberId = null,
+  inspectorPaused = false,
+  inspectorFollow = true,
+  inspectorLastSync = 0,
+  inspectorShellFor = ""
+const miPhases = { plan: "规划", work: "执行", summary: "汇总", gate: "人工确认" }
+const miReportTypes = { progress: "进展", checkpoint: "检查点", completed: "完成", blocked: "阻塞", decision_needed: "需决定", critical_incident: "异常" }
+function miElapsed(ms) {
+  const sec = Math.max(0, Math.floor(ms / 1000))
+  if (sec < 60) return sec + " 秒"
+  const min = Math.floor(sec / 60)
+  return min + " 分 " + String(sec % 60).padStart(2, "0") + " 秒"
+}
+function miFlowInfo(m) {
+  const f = d.flow
+  if (!f) return {}
+  const seat = (f.seats || []).find((x) => x.member === m.id)
+  const session = seat ? f.spec.sessions.find((s) => s.id === seat.sid) : null
+  const role =
+    (session && f.spec.roles.find((r) => r.id === session.role)) ||
+    f.spec.roles.find((r) => r.name === m.job) ||
+    f.spec.roles.find((r) => r.name === m.name) ||
+    null
+  return { f, seat, session, role }
+}
+function miStepStatus(f, i) {
+  const raw = f.progress?.[i] || ""
+  if (!d.run || !raw) return { label: "待开始", cls: "" }
+  if (raw === "已完成") return { label: "已完成", cls: "done" }
+  if (raw === "运行中") return { label: "运行中", cls: "running" }
+  if (raw === "已就绪") return { label: "待调度", cls: "" }
+  return { label: raw, cls: "waiting" }
+}
+function miWorkState(m) {
+  const info = miFlowInfo(m)
+  const f = info.f
+  const job = (d.jobs || []).find((j) => j.member === m.id) || null
+  const queue = (d.deliveries || []).filter((x) => x.memberId === m.id && ["queued", "admitted", "unknown"].includes(x.state))
+  const steps = f && info.role ? f.spec.steps.map((step, i) => ({ step, i, status: miStepStatus(f, i) })).filter((x) => x.step.roles.includes(info.role.id)) : []
+  const done = steps.filter((x) => x.status.label === "已完成")
+  const running = steps.find((x) => x.status.label === "运行中") || null
+  const idx = f?.idx ?? -1
+  let current = null,
+    next = null,
+    label = "待命",
+    tone = ""
+  if (job) {
+    current = running || steps.find((x) => x.i === idx && x.status.label !== "已完成") || null
+    label = "运行中"
+    tone = "working"
+  } else if (queue.length) {
+    label = queue.some((x) => x.state === "admitted") ? "等待回应" : "排队中"
+  } else if (d.room.archivedAt) {
+    label = "房间已归档"
+  } else if (!f) {
+    label = d.stage ? "进行中 · " + (state[d.stage.state] || d.stage.state) : d.run?.state === "paused" ? "流程已暂停" : "空闲"
+  } else if (!d.run) {
+    current = steps[0] || null
+    next = steps[0] || null
+    label = steps.length ? "尚未启动流程" : "未安排岗位步骤"
+  } else if (d.run.state === "paused") {
+    current = steps.find((x) => x.status.label !== "已完成") || null
+    next = current
+    label = "流程已暂停"
+    tone = "waiting"
+  } else if (steps.length === 0) {
+    label = "本轮未安排此岗位"
+  } else if (done.length === steps.length) {
+    current = steps[steps.length - 1] || null
+    label = "本岗位步骤已完成"
+  } else {
+    const pending = steps.find((x) => x.status.label !== "已完成")
+    current = pending || null
+    next = pending || null
+    if (pending) {
+      label = pending.status.label
+      tone = pending.status.cls
+    } else label = "空闲"
+  }
+  if (current) next = steps.find((x) => x.i > current.i && x.status.label !== "已完成") || null
+  return { info, f, job, queue, steps, done, current, next, label, tone, idx }
+}
+function miMemberTask(m, info, ws) {
+  const targets = new Set([m.name, info.session?.name, info.role?.name].filter(Boolean))
+  let flowTask = "",
+    from = ""
+  for (const r of info.f?.results || []) {
+    const step = info.f.spec.steps[r.idx]
+    if (!step || step.kind !== "plan") continue
+    for (const line of String(r.body || "").split(/\r?\n/)) {
+      const hit = line.match(/^\s*TASK\s+(\{.*\})\s*$/)
+      if (!hit) continue
+      try {
+        const item = JSON.parse(hit[1])
+        if (typeof item?.text === "string" && item.text.trim() && targets.has(String(item.to || "").trim())) {
+          flowTask = item.text.trim()
+          from = step.name
+        }
+      } catch {}
+    }
+  }
+  if (flowTask) return { text: flowTask, from: "来自「" + from + "」的 TASK", kind: "flow" }
+  const task = (d.tasks || [])
+    .filter((t) => t.assignedToMemberId === m.id && !["done", "cancelled", "failed"].includes(t.state))
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0]
+  if (task)
+    return {
+      text: task.objective + (task.acceptanceCriteria?.length ? "\n\n验收条件：\n- " + task.acceptanceCriteria.join("\n- ") : ""),
+      from: "任务单 · " + (state[task.state] || task.state),
+      kind: "task",
+    }
+  const step = ws.current?.step
+  if (step?.instruction) return { text: step.instruction, from: "本步要求 · " + step.name, kind: "step" }
+  return null
+}
+function miRecentItems(m, info) {
+  const items = []
+  for (const r of (info.f?.results || []).filter((x) => x.member === m.id).slice(-3).reverse()) {
+    const step = info.f.spec.steps[r.idx]
+    items.push({
+      title: (step?.name || "步骤输出") + " · 输出",
+      meta: "本轮第 " + ((r.idx ?? 0) + 1) + " 步",
+      text: r.body || "",
+    })
+  }
+  for (const r of (d.reports || []).filter((x) => x.workerMemberId === m.id).slice(-3).reverse()) {
+    const text = [r.summary, r.text, r.checks ? "检查：" + r.checks : "", r.risks ? "风险：" + r.risks : ""].filter(Boolean).join("\n")
+    items.push({
+      title: "工作汇报 · " + (miReportTypes[r.type] || r.type || "汇报"),
+      meta: r.createdAt ? time(r.createdAt) : "",
+      text,
+    })
+  }
+  return items.slice(0, 3)
+}
+function closeMemberInspector() {
+  inspectorMemberId = null
+  inspectorPaused = false
+  inspectorFollow = true
+  inspectorShellFor = ""
+  const el = $("#inspector")
+  if (el) {
+    el.hidden = true
+    el.innerHTML = ""
+  }
+}
+function openMemberInspector(id) {
+  if (!member(id)) return
+  closeSides()
+  inspectorMemberId = id
+  inspectorPaused = false
+  inspectorFollow = true
+  inspectorShellFor = ""
+  const el = $("#inspector")
+  if (!el) return
+  el.hidden = false
+  renderInspector()
+}
+function miSet(sel, html) {
+  const el = $(sel)
+  if (!el) return
+  if (el._miHtml === html) return
+  el._miHtml = html
+  el.innerHTML = html
+}
+function renderInspector() {
+  if (!inspectorMemberId) return
+  const el = $("#inspector")
+  if (!el || el.hidden) return
+  const m = member(inspectorMemberId)
+  if (!m) return closeMemberInspector()
+  if (inspectorShellFor !== inspectorMemberId) {
+    inspectorShellFor = inspectorMemberId
+    const r = m.agent.runtime
+    el.innerHTML = `<div class="mi-head">${av(r)}<div class="mi-head-main"><h3>${esc(m.name)}</h3><small>${esc(tool(r).name)}${m.model ? " · " + esc(m.model) : ""}${m.effort ? " · 推理 " + esc(m.effort) : ""}</small></div><div class="mi-head-side"><span id="mi-status"></span><button type="button" class="mi-close" id="mi-close" aria-label="关闭工作情况">${icon("close", 16)}</button></div></div>
+<div class="mi-body">
+ <div class="mi-sec"><h4>流程进度 <small id="mi-flow-count"></small></h4><div id="mi-progress"></div></div>
+ <div class="mi-sec"><h4>当前任务 <small id="mi-task-from"></small></h4><div id="mi-task"></div></div>
+ <div class="mi-sec" id="mi-output-sec" hidden><h4>实时输出 <small id="mi-output-meta"></small></h4><pre class="mi-output" id="mi-output"></pre><div class="mi-output-tools"><span id="mi-output-elapsed"></span><button type="button" id="mi-follow-btn" hidden>回到最新</button></div></div>
+ <div class="mi-sec"><h4>最近交付 <small>仅供参考，成功以流程状态为准</small></h4><div id="mi-recent" class="mi-list"></div></div>
+ <div class="mi-sec"><h4>运行详情 <small id="mi-sync"></small></h4><dl class="mi-kv" id="mi-meta"></dl><div class="mi-pause-row"><label class="mi-pause"><input type="checkbox" id="mi-pause"> 暂停显示刷新（后台任务继续）</label></div></div>
+ <p class="mi-footnote">此面板只读取本地工作台状态快照，不会调用模型、发送消息或消耗 Token；状态约每 2 秒更新一次。</p>
+</div>`
+    el.querySelector("#mi-close").onclick = closeMemberInspector
+    const out = el.querySelector("#mi-output")
+    out.addEventListener(
+      "scroll",
+      () => {
+        const near = out.scrollTop + out.clientHeight >= out.scrollHeight - 28
+        inspectorFollow = near
+        const btn = el.querySelector("#mi-follow-btn")
+        if (btn) btn.hidden = near
+      },
+      { passive: true },
+    )
+    el.querySelector("#mi-follow-btn").onclick = () => {
+      inspectorFollow = true
+      const o = $("#mi-output")
+      if (o) o.scrollTop = o.scrollHeight
+      const btn = $("#mi-follow-btn")
+      if (btn) btn.hidden = true
+    }
+    el.querySelector("#mi-pause").onchange = (e) => {
+      inspectorPaused = e.target.checked
+      if (!inspectorPaused) {
+        for (const node of el.querySelectorAll("[id^=mi-]")) node._miHtml = null
+        updateInspector()
+      }
+    }
+  }
+  updateInspector()
+}
+function updateInspector() {
+  if (!inspectorMemberId || inspectorPaused) return
+  const el = $("#inspector")
+  if (!el || el.hidden) return
+  const m = member(inspectorMemberId)
+  if (!m) return closeMemberInspector()
+  const ws = miWorkState(m)
+  const info = ws.info
+  const f = ws.f
+  miSet("#mi-status", `<span class="status ${ws.tone === "working" || ws.job ? "working" : ""}"><i class="dot"></i>${esc(ws.label)}</span>`)
+  const total = f?.spec.steps.length || 0
+  const curIdx = ws.idx >= 0 ? ws.idx + 1 : 0
+  miSet("#mi-flow-count", esc(ws.steps.length ? "本岗位 " + ws.done.length + " / " + ws.steps.length + " 步" : total ? "未分配步骤" : ""))
+  let progress = ""
+  if (f) {
+    const runLine = d.run
+      ? (d.run.state === "paused" ? "流程已暂停" : f.waiting ? "等待人工确认" : "流程进行中") + " · 第 " + curIdx + " / " + total + " 步"
+      : "流程尚未启动"
+    progress += `<p class="mi-overall">${esc(runLine)}${ws.steps.length === 0 && info.role ? " · 本岗位未安排步骤" : ""}</p>`
+    if (ws.steps.length) {
+      progress +=
+        '<ol class="mi-steps">' +
+        ws.steps
+          .map(
+            (x) =>
+              `<li class="mi-step ${ws.current?.i === x.i ? "current" : ""}"><span class="mi-num">${String(x.i + 1).padStart(2, "0")}</span><div><strong>${esc(x.step.name)}</strong><small>${esc(miPhases[x.step.kind] || x.step.kind)}${x.step.input === "all" ? " · 全部依赖" : x.step.input === "goal" ? " · 仅目标" : " · 前置交付"}</small></div><span class="badge ${x.status.cls}">${esc(x.status.label)}</span></li>`,
+          )
+          .join("") +
+        "</ol>"
+    } else {
+      progress += `<p class="mi-task mi-task-muted">${info.role ? "流程中没有包含该岗位的步骤。" : "未在流程设计中找到对应岗位，无法显示个人步骤进度。"}</p>`
+    }
+    if (ws.steps.length && f && ws.idx >= 0 && info.role && f.spec.steps[ws.idx] && !f.spec.steps[ws.idx].roles.includes(info.role.id)) {
+      progress += `<p class="mi-sub">当前流程正在进行第 ${ws.idx + 1} 步「${esc(f.spec.steps[ws.idx].name)}」，本岗位未参与该步。</p>`
+    }
+    if (ws.next && ws.next.i !== ws.current?.i)
+      progress += `<p class="mi-sub">下一步：第 ${ws.next.i + 1} 步「${esc(ws.next.step.name)}」 · ${esc(ws.next.status.label)}</p>`
+    if (ws.queue.length)
+      progress += `<p class="mi-sub">排队/投递：${ws.queue.length} 条（${esc(ws.queue.map((x) => x.state).join("、"))}）</p>`
+  } else if (d.stage) {
+    progress = `<p class="mi-overall">${esc(state[d.stage.state] || d.stage.state)} · ${esc(d.stage.goal)}</p><p class="mi-task mi-task-muted">经典协作模式，无自定义流程步骤；下方显示当前任务与工作汇报。</p>`
+  } else {
+    progress = `<p class="mi-task mi-task-muted">当前房间没有流程设计；${d.run?.state === "paused" ? "协作已暂停" : "可直接在房间中发消息或运行经典协作"}。</p>`
+  }
+  miSet("#mi-progress", progress)
+  const task = miMemberTask(m, info, ws)
+  miSet("#mi-task-from", esc(task?.from || ""))
+  miSet(
+    "#mi-task",
+    task
+      ? `<p class="mi-task">${esc(task.text)}</p>` +
+          (ws.current?.step?.instruction && task.kind === "flow" && task.text !== ws.current.step.instruction
+            ? `<p class="mi-sub">本步要求：${esc(ws.current.step.instruction)}</p>`
+            : "")
+      : `<p class="mi-task mi-task-muted">当前没有分配给该岗位的具体任务${!d.run ? "（流程尚未启动）" : ""}。</p>`,
+  )
+  const outSec = $("#mi-output-sec")
+  if (outSec) {
+    const job = ws.job
+    outSec.hidden = !job
+    if (job) {
+      miSet("#mi-output-meta", esc("进行中 · 开始于 " + time(job.started)))
+      miSet("#mi-output-elapsed", esc("已用时 " + miElapsed(Date.now() - job.started)))
+      const out = $("#mi-output")
+      const text = job.preview || "已发送请求，等待模型输出…"
+      if (out) {
+        out.classList.remove("empty")
+        if (out.textContent !== text) out.textContent = text
+        if (inspectorFollow) out.scrollTop = out.scrollHeight
+      }
+      const btn = $("#mi-follow-btn")
+      if (btn) btn.hidden = inspectorFollow
+    }
+  }
+  const recent = miRecentItems(m, info)
+  miSet(
+    "#mi-recent",
+    recent.length
+      ? recent
+          .map(
+            (x) =>
+              `<div class="mi-item"><strong>${esc(x.title)}</strong><small>${esc(x.meta)}</small><p>${esc(x.text || "（空）")}</p></div>`,
+          )
+          .join("")
+      : `<p class="mi-task mi-task-muted">暂无交付或汇报记录。</p>`,
+  )
+  miSet("#mi-sync", esc(inspectorLastSync ? "同步于 " + time(inspectorLastSync) : "等待同步"))
+  const pendingDeliveries = (d.deliveries || []).filter((x) => x.memberId === m.id && ["queued", "admitted", "unknown"].includes(x.state))
+  const roleLine = info.role
+    ? info.role.name + (info.role.parent ? " · 上级：" + (info.f.spec.roles.find((r) => r.id === info.role.parent)?.name || "?") : " · 顶层")
+    : m.job || m.role || "—"
+  miSet(
+    "#mi-meta",
+    `<dt>岗位</dt><dd>${esc(roleLine)}</dd><dt>职责</dt><dd>${esc(m.duty || "—")}</dd><dt>工具 / 模型</dt><dd>${esc(tool(m.agent.runtime).name + " · " + (m.model || "默认模型") + (m.effort ? " · 推理 " + m.effort : ""))}</dd><dt>会话 ID</dt><dd>${esc(m.session || "首次成功回复后生成")}</dd><dt>工作目录</dt><dd>${esc(m.agent.directory || "—")}</dd><dt>待处理投递</dt><dd>${esc(pendingDeliveries.length ? pendingDeliveries.length + " 条（" + pendingDeliveries.map((x) => x.state).join("、") + "）" : "无")}</dd>`,
+  )
+}
 function info(m) {
-  if (d.flow) return flowMember(m)
+  if (d.flow) return openMemberInspector(m.id)
   const r = m.agent.runtime,
     j = d.jobs.find((j) => j.member === m.id),
     locked = d.room.archivedAt
   modal(
     name(m.id),
-    `<div class="line">${av(r)} ${tool(r).name} · ${esc(m.model || "默认模型")}</div><p>${esc(m.job)} ${m.supervisor && d.lean ? " · 向 " + name(m.supervisor) + " 汇报" : ""} ${m.effort ? " · 推理 " + esc(m.effort) : ""}</p><p>${esc(m.duty)}</p>${!locked ? btn("configure", icon("sliders", 16) + "岗位与模型", m.id, "plain") : ""}<label>工作目录</label><p>${esc(m.agent.directory)}</p><label>原生会话 ID</label><p>${esc(m.session || "首次成功回复后生成")}</p>${j ? `<p class="text">${esc(j.preview || "请求进行中…")}</p>` + btn("stop", "停止该成员", m.id, "danger") : ""}` +
+    `<div class="line">${av(r)} ${tool(r).name} · ${esc(m.model || "默认模型")}</div><p>${esc(m.job)} ${m.supervisor && d.lean ? " · 向 " + name(m.supervisor) + " 汇报" : ""} ${m.effort ? " · 推理 " + esc(m.effort) : ""}</p><p>${esc(m.duty)}</p>${btn("workInspector", icon("spark", 14) + "查看工作情况（不消耗 Token）", m.id, "plain")}${!locked ? btn("configure", icon("sliders", 16) + "岗位与模型", m.id, "plain") : ""}<label>工作目录</label><p>${esc(m.agent.directory)}</p><label>原生会话 ID</label><p>${esc(m.session || "首次成功回复后生成")}</p>${j ? `<p class="text">${esc(j.preview || "请求进行中…")}</p>` + btn("stop", "停止该成员", m.id, "danger") : ""}` +
       (locked
         ? ""
         : `${r === "deepseek-harness" ? `<p>${m.login ? "使用 Harness 已保存的登录。" : "无界面模式默认使用环境中的 API 配置，不会自动读取桌面登录。"}</p>` + btn("login", m.login ? "改用环境配置" : "使用 Harness 已保存的登录", m.id, "muted") : ""}<footer>${btn("remove", "移出房间", m.id, "danger")}${m.role !== "manager" ? btn("manage", d.lean ? "设为主策" : "设为管理者", m.id, "muted") : ""}${btn("reply", "@ 发消息", m.id, "primary")}</footer>`),
@@ -1589,6 +1907,9 @@ async function click(op, id) {
       break
     case "member":
       return info(member(id))
+    case "workInspector":
+      $("#modal").close()
+      return openMemberInspector(id)
     case "login":
       return act(op, { member: id, login: !member(id).login })
     case "leanPicker":

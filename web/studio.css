@@ -515,3 +515,16 @@ body.st-first #feed {
   color: var(--sub);
   margin-top: 4px;
 }
+
+.st-ai-status {
+  min-height: 1.3em;
+  margin: 0;
+  font-size: 13px;
+  color: #4b6b62;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#st-overlay button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

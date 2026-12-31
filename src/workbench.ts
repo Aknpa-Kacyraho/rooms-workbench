@@ -52,6 +52,7 @@ import {
 import { position, validateTree, advance, stats, taskFor } from "./handoff.ts"
 import { captureBaseline, releaseBaseline, type Baseline } from "./diff.ts"
 import { buildPrompt, acceptReply } from "./protocol.ts"
+import { buildGeneratedFlow, buildWorkflowPrompt, parseManagerWorkflow, projectBrief, workflowManager } from "./workflow-ai.ts"
 import { RoomService } from "./service.ts"
 import { RoomStore } from "./store.ts"
 import type { RuntimeKind } from "./types.ts"
@@ -944,6 +945,50 @@ export class Workbench implements AgentAdapter {
       this.apiCache = null
       configureApis(this.apiProviders(), join(this.data, "api-sessions"))
       return this.snapshot(typeof p.room === "string" && p.room ? p.room : undefined)
+    }
+    if (p.op === "generateWorkflow") {
+      const raw = p.spec && typeof p.spec === "object" && !Array.isArray(p.spec) ? p.spec : {}
+      const spec = normalize({ ...raw, steps: [] })
+      const dir = directory(field(p.directory, 2048))
+      const logins = Array.isArray(p.logins) ? p.logins.filter((x: unknown): x is string => typeof x === "string") : []
+      const manager = workflowManager(spec, logins)
+      if (!manager) throw Error("请先为顶层主策岗位绑定会话和模型，再让主策自动生成工作流程")
+      const brief = await projectBrief(dir)
+      const prompt = buildWorkflowPrompt(spec, manager, brief, dir)
+      const controller = new AbortController()
+      let timedOut = false
+      const timer = setTimeout(() => {
+        timedOut = true
+        controller.abort()
+      }, 240000)
+      let result: Awaited<ReturnType<typeof runCli>>
+      try {
+        result = await this.execute({
+          localOnly: false,
+          watchDirectives: false,
+          mcp: [],
+          access: "native",
+          runtime: manager.profile.runtime,
+          cwd: dir,
+          briefOnly: true,
+          model: manager.profile.model,
+          effort: manager.profile.effort,
+          login: manager.login,
+          prompt,
+          signal: controller.signal,
+          preview: () => {},
+          timeoutMs: 240000,
+        })
+      } catch (err) {
+        if (timedOut) throw Error("主策生成工作流程超时（4 分钟），请重试")
+        throw err
+      } finally {
+        clearTimeout(timer)
+      }
+      const managerSteps = parseManagerWorkflow(result.text, spec)
+      const full = buildGeneratedFlow(spec, managerSteps)
+      const finalSpec = normalize({ ...spec, steps: full }, true)
+      return { steps: finalSpec.steps, manager: manager.role.name }
     }
     if (p.op === "createFlow") {
       const spec = normalize(p.spec)
