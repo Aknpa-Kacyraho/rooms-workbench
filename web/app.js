@@ -505,6 +505,10 @@ function enhanceDirectoryFields(root) {
     button.title = "浏览并选择文件夹"
     button.setAttribute("aria-label", "浏览并选择文件夹")
     button.innerHTML = icon("folder", 14) + "<span>浏览</span>"
+    if (input.disabled) {
+      button.disabled = true
+      button.title = "当前运行期间不可更改"
+    }
     button.addEventListener("click", () => openDirectoryPicker(input))
     row.appendChild(button)
   }

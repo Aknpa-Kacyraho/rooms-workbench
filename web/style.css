@@ -1526,3 +1526,10 @@ form.dragging-file textarea[name="goal"] {
   background: #f4fbf7;
   border-color: #1c8f6d;
 }
+
+.pick-dir:disabled {
+  opacity: 0.45;
+  cursor: default;
+  background: #fff;
+  border-color: #dce4df;
+}
