@@ -1989,3 +1989,128 @@ form.dragging-file textarea[name="goal"] {
 .mi-pause-row {
   margin-top: 8px;
 }
+
+/* member work inspector motion */
+#inspector {
+  will-change: transform, opacity;
+}
+#inspector .mi-head {
+  animation: miHeadIn 320ms var(--ease-out) both;
+}
+@keyframes miHeadIn {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+#inspector .mi-sec,
+#inspector .mi-footnote {
+  animation: miSecIn 300ms var(--ease-out) both;
+}
+#inspector .mi-sec:nth-child(1) { animation-delay: 20ms; }
+#inspector .mi-sec:nth-child(2) { animation-delay: 55ms; }
+#inspector .mi-sec:nth-child(3) { animation-delay: 90ms; }
+#inspector .mi-sec:nth-child(4) { animation-delay: 125ms; }
+#inspector .mi-sec:nth-child(5) { animation-delay: 160ms; }
+#inspector .mi-footnote { animation-delay: 190ms; }
+@keyframes miSecIn {
+  from { opacity: 0; transform: translateY(9px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+#mi-status .mi-pop {
+  animation: miPop 340ms var(--ease-out);
+}
+@keyframes miPop {
+  0% { opacity: 0.45; transform: scale(0.94); }
+  55% { opacity: 1; transform: scale(1.05); }
+  100% { opacity: 1; transform: scale(1); }
+}
+.mi-close {
+  transition: background 0.16s ease, color 0.16s ease, transform 0.24s var(--ease-out);
+}
+.mi-close:hover {
+  transform: rotate(90deg);
+  color: #173e34;
+}
+.mi-close:active {
+  transform: rotate(90deg) scale(0.9);
+}
+.mi-step {
+  transition: background 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease, transform 0.18s var(--ease-out);
+}
+.mi-step.current {
+  box-shadow: 0 0 0 1px #b9e3d4, inset 3px 0 0 #2ea981;
+  transform: translateX(1px);
+}
+.mi-step .badge {
+  transition: background 0.22s ease, color 0.22s ease;
+}
+.mi-step .badge.running {
+  background: linear-gradient(90deg, #def4ea, #c6f0df, #def4ea);
+  background-size: 200% 100%;
+  animation: miShimmer 1.9s linear infinite;
+}
+@keyframes miShimmer {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+.mi-live-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 4px;
+  border-radius: 50%;
+  background: #2fbf8f;
+  box-shadow: 0 0 0 0 #34c38f00;
+  animation: breatheDot 1.5s ease-in-out infinite;
+  vertical-align: 1px;
+}
+.mi-output {
+  transition: box-shadow 0.25s ease, background 0.25s ease;
+}
+.mi-output.mi-flash {
+  animation: miFlash 0.55s ease-out;
+}
+@keyframes miFlash {
+  0% { box-shadow: 0 0 0 0 #72d3aa99; }
+  100% { box-shadow: 0 0 0 8px #72d3aa00; }
+}
+#mi-follow-btn:not([hidden]) {
+  animation: miFadeUp 190ms var(--ease-out) both;
+}
+@keyframes miFadeUp {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+#mi-follow-btn {
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.16s var(--ease-out);
+}
+#mi-follow-btn:hover {
+  background: #eef8f3;
+  border-color: #9fd2c0;
+}
+.mi-pause input {
+  accent-color: #168a68;
+  transition: transform 0.18s var(--ease-out);
+}
+.mi-pause:hover input {
+  transform: scale(1.08);
+}
+.mi-pause {
+  padding: 3px 6px;
+  margin: -3px -6px;
+  border-radius: 8px;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+.mi-pause:hover {
+  background: #eef6f2;
+}
+.member.active {
+  background: #eaf5f0;
+  box-shadow: inset 3px 0 0 #2ea981;
+  border-radius: 10px;
+}
+.member.active strong {
+  color: #0f6d55;
+}
+.member.active .dot {
+  opacity: 1;
+}

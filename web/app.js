@@ -570,7 +570,7 @@ function sideHTML() {
             av(m.agent.runtime) +
               `<div><strong>${esc(m.name)} ${m.role === "manager" ? icon("crown", 15) : ""}</strong><small>${esc(m.job || (m.role === "manager" ? "管理者" : "执行者"))} · ${esc(m.model || toolInfo.name)}${m.effort ? " / " + esc(m.effort) : ""}</small></div><span class="status ${jobs.length ? "working" : ""}"><i class="dot"></i>${jobs.length ? "工作中" : toolInfo.path ? "空闲" : "未安装"}</span>`,
             m.id,
-            "member" + (d.lean && m.supervisor && m.supervisor !== rChief() ? " sub-seat" : ""),
+            "member" + (d.lean && m.supervisor && m.supervisor !== rChief() ? " sub-seat" : "") + (inspectorMemberId === m.id ? " active" : ""),
             [m.job, m.model, m.effort].filter(Boolean).join(" · "),
           )
         })
@@ -1395,7 +1395,12 @@ let inspectorMemberId = null,
   inspectorPaused = false,
   inspectorFollow = true,
   inspectorLastSync = 0,
-  inspectorShellFor = ""
+  inspectorShellFor = "",
+  inspectorLastStatus = "",
+  inspectorOutText = "",
+  inspectorOutShown = false,
+  inspectorOutJob = "",
+  inspectorCloseSeq = 0
 const miPhases = { plan: "规划", work: "执行", summary: "汇总", gate: "人工确认" }
 const miReportTypes = { progress: "进展", checkpoint: "检查点", completed: "完成", blocked: "阻塞", decision_needed: "需决定", critical_incident: "异常" }
 function miElapsed(ms) {
@@ -1527,34 +1532,78 @@ function miRecentItems(m, info) {
   return items.slice(0, 3)
 }
 function closeMemberInspector() {
+  const el = $("#inspector")
+  const seq = ++inspectorCloseSeq
   inspectorMemberId = null
   inspectorPaused = false
   inspectorFollow = true
   inspectorShellFor = ""
-  const el = $("#inspector")
-  if (el) {
+  inspectorLastStatus = ""
+  inspectorOutText = ""
+  inspectorOutShown = false
+  inspectorOutJob = ""
+  miSyncSide()
+  if (!el || el.hidden) return
+  if (reducedMotion.matches || typeof el.animate !== "function") {
     el.hidden = true
     el.innerHTML = ""
+    return
   }
+  el.getAnimations().forEach((a) => a.cancel())
+  const anim = el.animate(
+    [
+      { opacity: 1, transform: "translateX(0) scale(1)" },
+      { opacity: 0, transform: "translateX(30px) scale(0.985)" },
+    ],
+    { id: "mi-out", duration: 170, easing: "cubic-bezier(.4,0,.9,.4)", fill: "both" },
+  )
+  anim.onfinish = () => {
+    if (seq !== inspectorCloseSeq) return
+    el.hidden = true
+    el.innerHTML = ""
+    anim.cancel()
+  }
+}
+function miSyncSide() {
+  if (typeof d === "undefined" || !d?.flow) return
+  const side = $("#side")
+  if (side) put("#side", sideHTML())
 }
 function openMemberInspector(id) {
   if (!member(id)) return
   closeSides()
+  inspectorCloseSeq++
   inspectorMemberId = id
   inspectorPaused = false
   inspectorFollow = true
   inspectorShellFor = ""
+  inspectorLastStatus = ""
+  inspectorOutText = ""
+  inspectorOutShown = false
+  inspectorOutJob = ""
   const el = $("#inspector")
   if (!el) return
+  el.getAnimations().forEach((a) => a.cancel())
   el.hidden = false
+  miSyncSide()
   renderInspector()
+  if (!reducedMotion.matches && typeof el.animate === "function") {
+    el.animate(
+      [
+        { opacity: 0, transform: "translateX(34px) scale(0.985)" },
+        { opacity: 1, transform: "translateX(0) scale(1)" },
+      ],
+      { id: "mi-in", duration: 260, easing: "cubic-bezier(.2,.8,.2,1)" },
+    )
+  }
 }
 function miSet(sel, html) {
   const el = $(sel)
-  if (!el) return
-  if (el._miHtml === html) return
+  if (!el) return false
+  if (el._miHtml === html) return false
   el._miHtml = html
   el.innerHTML = html
+  return true
 }
 function renderInspector() {
   if (!inspectorMemberId) return
@@ -1569,7 +1618,7 @@ function renderInspector() {
 <div class="mi-body">
  <div class="mi-sec"><h4>流程进度 <small id="mi-flow-count"></small></h4><div id="mi-progress"></div></div>
  <div class="mi-sec"><h4>当前任务 <small id="mi-task-from"></small></h4><div id="mi-task"></div></div>
- <div class="mi-sec" id="mi-output-sec" hidden><h4>实时输出 <small id="mi-output-meta"></small></h4><pre class="mi-output" id="mi-output"></pre><div class="mi-output-tools"><span id="mi-output-elapsed"></span><button type="button" id="mi-follow-btn" hidden>回到最新</button></div></div>
+ <div class="mi-sec" id="mi-output-sec" hidden><h4><span><i class="mi-live-dot"></i>实时输出</span><small id="mi-output-meta"></small></h4><pre class="mi-output" id="mi-output"></pre><div class="mi-output-tools"><span id="mi-output-elapsed"></span><button type="button" id="mi-follow-btn" hidden>回到最新</button></div></div>
  <div class="mi-sec"><h4>最近交付 <small>仅供参考，成功以流程状态为准</small></h4><div id="mi-recent" class="mi-list"></div></div>
  <div class="mi-sec"><h4>运行详情 <small id="mi-sync"></small></h4><dl class="mi-kv" id="mi-meta"></dl><div class="mi-pause-row"><label class="mi-pause"><input type="checkbox" id="mi-pause"> 暂停显示刷新（后台任务继续）</label></div></div>
  <p class="mi-footnote">此面板只读取本地工作台状态快照，不会调用模型、发送消息或消耗 Token；状态约每 2 秒更新一次。</p>
@@ -1612,7 +1661,17 @@ function updateInspector() {
   const ws = miWorkState(m)
   const info = ws.info
   const f = ws.f
-  miSet("#mi-status", `<span class="status ${ws.tone === "working" || ws.job ? "working" : ""}"><i class="dot"></i>${esc(ws.label)}</span>`)
+  if (miSet("#mi-status", `<span class="status ${ws.tone === "working" || ws.job ? "working" : ""}"><i class="dot"></i>${esc(ws.label)}</span>`)) {
+    if (inspectorLastStatus && inspectorLastStatus !== ws.label && !reducedMotion.matches) {
+      const badge = el.querySelector("#mi-status .status")
+      if (badge) {
+        badge.classList.remove("mi-pop")
+        void badge.offsetWidth
+        badge.classList.add("mi-pop")
+      }
+    }
+    inspectorLastStatus = ws.label
+  }
   const total = f?.spec.steps.length || 0
   const curIdx = ws.idx >= 0 ? ws.idx + 1 : 0
   miSet("#mi-flow-count", esc(ws.steps.length ? "本岗位 " + ws.done.length + " / " + ws.steps.length + " 步" : total ? "未分配步骤" : ""))
@@ -1662,16 +1721,45 @@ function updateInspector() {
   const outSec = $("#mi-output-sec")
   if (outSec) {
     const job = ws.job
-    outSec.hidden = !job
+    const showOut = !!job
+    if (showOut !== inspectorOutShown) {
+      inspectorOutShown = showOut
+      outSec.hidden = !showOut
+      if (showOut && !reducedMotion.matches && typeof outSec.animate === "function") {
+        outSec.animate(
+          [
+            { opacity: 0, transform: "translateY(-5px)" },
+            { opacity: 1, transform: "translateY(0)" },
+          ],
+          { id: "mi-outsec-in", duration: 230, easing: "cubic-bezier(.2,.8,.2,1)" },
+        )
+      }
+    }
     if (job) {
       miSet("#mi-output-meta", esc("进行中 · 开始于 " + time(job.started)))
       miSet("#mi-output-elapsed", esc("已用时 " + miElapsed(Date.now() - job.started)))
       const out = $("#mi-output")
       const text = job.preview || "已发送请求，等待模型输出…"
+      const jobKey = String(job.member) + ":" + String(job.started || "")
+      if (inspectorOutJob !== jobKey) {
+        inspectorOutJob = jobKey
+        inspectorOutText = ""
+      }
       if (out) {
         out.classList.remove("empty")
-        if (out.textContent !== text) out.textContent = text
-        if (inspectorFollow) out.scrollTop = out.scrollHeight
+        if (inspectorOutText !== text) {
+          const firstPaint = !inspectorOutText
+          inspectorOutText = text
+          out.textContent = text
+          if (!firstPaint && !reducedMotion.matches) {
+            out.classList.remove("mi-flash")
+            void out.offsetWidth
+            out.classList.add("mi-flash")
+          }
+        }
+        if (inspectorFollow) {
+          out.scrollTo({ top: out.scrollHeight, behavior: reducedMotion.matches ? "auto" : "smooth" })
+        }
       }
       const btn = $("#mi-follow-btn")
       if (btn) btn.hidden = inspectorFollow

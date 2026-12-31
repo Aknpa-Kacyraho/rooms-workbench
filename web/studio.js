@@ -1061,7 +1061,7 @@ function flowSide() {
        av(m.agent.runtime) +
          `<div><strong>${name(m.id)}</strong><small>${m.job && m.job !== m.name ? esc(m.job) + " · " : ""}${esc(m.model || tool(m.agent.runtime).name)}</small></div>${d.jobs.some((j) => j.member === m.id) ? '<i class="dot"></i>' : ""}`,
        m.id,
-       "member",
+       "member" + (inspectorMemberId === m.id ? " active" : ""),
      ),
    )
    .join("")}
