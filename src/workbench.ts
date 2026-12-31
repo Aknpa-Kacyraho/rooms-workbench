@@ -19,7 +19,7 @@ import {
 import { randomUUID } from "node:crypto"
 import { spawn } from "node:child_process"
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs"
-import { basename, isAbsolute, join } from "node:path"
+import { basename, dirname, isAbsolute, join, resolve } from "node:path"
 import type { AgentAdapter, DeliveryEnvelope, DeliveryReceipt } from "./adapter.ts"
 import {
   availableMcp,
@@ -714,6 +714,43 @@ export class Workbench implements AgentAdapter {
     }
     return this.snapshot(key)
   }
+  private browseDirectory(input: string) {
+    if (input.length > 2048) throw Error("路径过长")
+    let current = input && isAbsolute(input) ? resolve(input) : this.workspace
+    try {
+      while (!(existsSync(current) && statSync(current).isDirectory())) {
+        const parent = dirname(current)
+        if (parent === current) break
+        current = parent
+      }
+    } catch {}
+    if (!existsSync(current) || !statSync(current).isDirectory()) current = this.workspace
+    let entries
+    try {
+      entries = readdirSync(current, { withFileTypes: true })
+    } catch {
+      throw Error("无法读取此目录，请检查访问权限")
+    }
+    const dirs = entries
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => ({ name: entry.name, path: join(current, entry.name) }))
+      .sort((a, b) => a.name.localeCompare(b.name, "zh-CN", { numeric: true }))
+    const parentPath = dirname(current)
+    const drives =
+      process.platform === "win32"
+        ? "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+            .split("")
+            .filter((letter) => existsSync(letter + ":\\"))
+            .map((letter) => ({ name: letter + ":\\", path: letter + ":\\" }))
+        : [{ name: "/", path: "/" }]
+    return {
+      path: current,
+      parent: parentPath && parentPath !== current ? parentPath : null,
+      dirs: dirs.slice(0, 500),
+      hidden: Math.max(0, dirs.length - 500),
+      drives,
+    }
+  }
   private deliverables(id: string) {
     const root = this.project(id)
     const skip = new Set([".git", "node_modules", ".tmp", "__pycache__", ".venv", "assets"])
@@ -817,6 +854,7 @@ export class Workbench implements AgentAdapter {
   }
   private async perform(p: Record<string, any>, signal?: AbortSignal) {
     const s = this.service
+    if (p.op === "browseDirectory") return this.browseDirectory(typeof p.path === "string" ? p.path : "")
     if (p.op === "templates") return { templates: listTemplates(this.store) }
     if (p.op === "saveTemplate")
       return { template: saveTemplate(this.store, { id: p.id, name: p.name, spec: p.spec, revision: p.revision }) }

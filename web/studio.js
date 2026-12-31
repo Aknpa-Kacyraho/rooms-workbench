@@ -170,6 +170,7 @@ async function studio(edit = false, gallery = false, proposal = null) {
   function pop(title, content) {
     overlay.hidden = false
     overlay.innerHTML = `<section>${section(esc(title), b("hide", icon("close"), "", "small"))}${content}</section>`
+    enhanceDirectoryFields(overlay)
     overlay.querySelector("input")?.focus()
   }
   function quit() {
@@ -1078,7 +1079,7 @@ async function runFlowAction(op, id) {
         "请检查参与会话",
         `<p>${esc(missing.name)} 尚未绑定可用的本机工具。</p>${btn("editStudio", "去配置", "", "primary")}`,
       )
-    return modal(
+    modal(
       "启动工作流程",
       form(
         "startFlow",
@@ -1088,6 +1089,11 @@ async function runFlowAction(op, id) {
         "开始执行",
       ),
     )
+    {
+      const startForm = $("#dialog form[data-op=startFlow]")
+      if (startForm) attachGoalDrop(startForm, startForm.querySelector("textarea[name=goal]"))
+    }
+    return
   }
   if (op === "gate") {
     const step = f.spec.steps[f.idx]

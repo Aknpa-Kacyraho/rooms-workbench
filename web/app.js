@@ -220,7 +220,7 @@ function render(next) {
     foot.dataset.idle ??= foot.innerHTML.replace("Local workspace", "本地工作台")
     put(
       "nav .foot",
-      data.activeJobs ? '<span class="dot"></span>' + data.activeJobs + " 项任务 · 关窗将停止" : foot.dataset.idle,
+      data.activeJobs ? '<span class="dot live"></span>' + data.activeJobs + " 项任务 · 关窗将停止" : foot.dataset.idle,
     )
   }
   put(
@@ -487,6 +487,197 @@ function modal(title, html) {
   if (!el.open) el.showModal()
   else enter($("#dialog"), 0, 6)
   el.scrollTop = 0
+  enhanceDirectoryFields($("#dialog"))
+}
+function enhanceDirectoryFields(root) {
+  if (!root) return
+  for (const input of root.querySelectorAll('input[name="directory"]')) {
+    if (input.dataset.pickdir) continue
+    input.dataset.pickdir = "1"
+    if (input.closest(".dir-row")) continue
+    const row = document.createElement("span")
+    row.className = "dir-row"
+    input.parentNode.insertBefore(row, input)
+    row.appendChild(input)
+    const button = document.createElement("button")
+    button.type = "button"
+    button.className = "pick-dir"
+    button.title = "浏览并选择文件夹"
+    button.setAttribute("aria-label", "浏览并选择文件夹")
+    button.innerHTML = icon("folder", 14) + "<span>浏览</span>"
+    button.addEventListener("click", () => openDirectoryPicker(input))
+    row.appendChild(button)
+  }
+}
+function openDirectoryPicker(target) {
+  const existing = document.getElementById("dirpicker")
+  if (existing) existing.remove()
+  const dlg = document.createElement("dialog")
+  dlg.id = "dirpicker"
+  dlg.innerHTML = `<div class="dir-body">
+    <div class="row"><h2>选择文件夹</h2><button type="button" class="small" data-dirclose aria-label="关闭">${icon("close")}</button></div>
+    <div class="dir-nav"><button type="button" data-dirup title="上一级" aria-label="上一级">${icon("up", 14)}</button><input class="dir-path" aria-label="文件夹路径" spellcheck="false" autocomplete="off"><button type="button" data-dirgo>前往</button></div>
+    <div class="dir-drives"></div>
+    <div class="dir-list" role="listbox" aria-label="文件夹"></div>
+    <div class="dir-status"></div>
+    <footer><button type="button" class="muted" data-dirclose>取消</button><button type="button" class="primary" data-dirpick>选择此文件夹</button></footer>
+  </div>`
+  document.body.appendChild(dlg)
+  const part = (sel) => dlg.querySelector(sel)
+  const listEl = part(".dir-list"),
+    pathEl = part(".dir-path"),
+    drivesEl = part(".dir-drives"),
+    statusEl = part(".dir-status"),
+    upButton = part("[data-dirup]")
+  let current = (target?.value || "").trim() || (d?.directory || data?.workspace || "")
+  let parent = null
+  dlg.showModal()
+  const close = () => dlg.close()
+  part("[data-dirpick]").onclick = () => {
+    if (!current) return
+    if (target) {
+      target.value = current
+      target.dispatchEvent(new Event("input", { bubbles: true }))
+      target.dispatchEvent(new Event("change", { bubbles: true }))
+    }
+    close()
+  }
+  for (const b of dlg.querySelectorAll("[data-dirclose]")) b.onclick = close
+  upButton.onclick = () => parent && load(parent)
+  const go = () => load(pathEl.value.trim())
+  part("[data-dirgo]").onclick = go
+  pathEl.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault()
+      go()
+    }
+  })
+  dlg.addEventListener("cancel", (e) => {
+    e.preventDefault()
+    close()
+  })
+  dlg.addEventListener("close", () => dlg.remove())
+  dlg.addEventListener("click", (e) => {
+    if (e.target === dlg) close()
+  })
+  async function load(path) {
+    statusEl.textContent = "读取中…"
+    try {
+      const res = await api("browseDirectory", { path })
+      if (!dlg.isConnected) return
+      current = res.path
+      parent = res.parent
+      pathEl.value = res.path
+      upButton.disabled = !res.parent
+      drivesEl.innerHTML = ""
+      for (const drive of res.drives || []) {
+        const b = document.createElement("button")
+        b.type = "button"
+        b.className = "dir-drive"
+        b.textContent = drive.name
+        b.title = drive.path
+        b.onclick = () => load(drive.path)
+        drivesEl.appendChild(b)
+      }
+      drivesEl.hidden = !drivesEl.childElementCount
+      listEl.innerHTML = ""
+      if (!res.dirs.length) listEl.innerHTML = `<div class="dir-empty">此文件夹下没有子文件夹</div>`
+      for (const entry of res.dirs) {
+        const b = document.createElement("button")
+        b.type = "button"
+        b.className = "dir-item"
+        b.title = entry.path
+        b.setAttribute("role", "option")
+        b.innerHTML = `${icon("folder", 16)}<span></span>`
+        b.querySelector("span").textContent = entry.name
+        b.onclick = () => load(entry.path)
+        listEl.appendChild(b)
+      }
+      statusEl.textContent =
+        (res.dirs.length ? `共 ${res.dirs.length} 个子文件夹` : "没有子文件夹") +
+        (res.hidden ? `（另有 ${res.hidden} 个未显示）` : "") +
+        " · 单击文件夹进入"
+    } catch (err) {
+      if (!dlg.isConnected) return
+      statusEl.textContent = err.message || "无法读取此目录"
+    }
+  }
+  load(current)
+}
+function attachGoalDrop(form, textarea) {
+  if (!form || !textarea || form.dataset.dropfiles) return
+  form.dataset.dropfiles = "1"
+  const tip = document.createElement("div")
+  tip.className = "goal-drop-tip"
+  tip.textContent = "也可以把参考文件拖到这里，上传后自动把文件路径写入目标"
+  textarea.insertAdjacentElement("afterend", tip)
+  let depth = 0,
+    uploading = false
+  const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files")
+  form.addEventListener("dragenter", (e) => {
+    if (!hasFiles(e)) return
+    e.preventDefault()
+    depth++
+    form.classList.add("dragging-file")
+  })
+  form.addEventListener("dragover", (e) => {
+    if (!hasFiles(e)) return
+    e.preventDefault()
+    e.dataTransfer.dropEffect = "copy"
+    form.classList.add("dragging-file")
+  })
+  form.addEventListener("dragleave", () => {
+    if (--depth <= 0) {
+      depth = 0
+      form.classList.remove("dragging-file")
+    }
+  })
+  form.addEventListener("drop", async (e) => {
+    const files = [...(e.dataTransfer?.files || [])]
+    if (!files.length) return
+    e.preventDefault()
+    e.stopPropagation()
+    depth = 0
+    form.classList.remove("dragging-file")
+    if (!d || d.room.archivedAt) return toast("房间已归档，无法上传附件")
+    if (uploading) return toast("正在上传，请稍候")
+    uploading = true
+    const list = []
+    const submit = form.querySelector('button[type="submit"]')
+    if (submit) submit.disabled = true
+    tip.classList.add("uploading")
+    tip.textContent = `正在上传 ${files.length} 个文件…`
+    try {
+      await uploadFiles(files, room, list)
+    } finally {
+      uploading = false
+      if (submit && form.isConnected) submit.disabled = false
+      tip.classList.remove("uploading")
+    }
+    if (!form.isConnected) return
+    if (!list.length) {
+      tip.textContent = "没有文件上传成功，请重试"
+      return
+    }
+    const lines = list.map((f) => `[附件] ${f.name}：${f.path}（${f.size} 字节）`)
+    const currentText = textarea.value.trimEnd()
+    let next = [currentText, lines.join("\n")].filter(Boolean).join("\n\n")
+    const max = textarea.maxLength > 0 ? textarea.maxLength : 64000
+    if (next.length > max) {
+      const allowed = max - currentText.length - 2
+      if (allowed < 16) {
+        toast("当前目标已接近长度上限，无法附加文件路径")
+        tip.textContent = "目标过长，未写入附件路径"
+        return
+      }
+      next = [currentText, lines.join("\n").slice(0, allowed)].filter(Boolean).join("\n\n")
+    }
+    textarea.value = next
+    textarea.dispatchEvent(new Event("input", { bubbles: true }))
+    textarea.scrollTop = textarea.scrollHeight
+    tip.classList.add("done")
+    tip.textContent = `已附加 ${list.length} 个文件：${list.map((f) => f.name).join("、")}（路径已写入目标）`
+  })
 }
 const input = (label, n, value = "", placeholder = "", required = true) =>
   `<label>${label}<input name="${n}" value="${esc(value)}" placeholder="${esc(placeholder)}" ${required ? "required" : ""}></label>`
@@ -1144,6 +1335,10 @@ async function click(op, id) {
           "启动阶段",
         ),
       )
+      {
+        const stageForm = $("#dialog form[data-op=stage]")
+        if (stageForm) attachGoalDrop(stageForm, stageForm.querySelector("textarea[name=goal]"))
+      }
       break
     case "decision":
       decision(id)

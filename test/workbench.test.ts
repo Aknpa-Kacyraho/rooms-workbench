@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "./temp.ts"
 import { setTimeout as wait } from "node:timers/promises"
@@ -252,6 +252,30 @@ test("限速自动重试全部失败后才报告一次，不反复提示", async
     assert.equal(failures.length, 1)
     assert.match(failures[0].text, /请求受限或额度不足/)
     assert.equal(t.s.listDeliveries(t.room)[0].state, "failed")
+  } finally {
+    await t.close()
+  }
+})
+test("目录浏览接口只列出子目录并支持无效路径回退到最近存在的上级", async () => {
+  const t = await setup(async (input) => ({ text: "答复", session: input.runtime }))
+  try {
+    mkdirSync(join(t.app.data, "dir-root", "b-child"), { recursive: true })
+    mkdirSync(join(t.app.data, "dir-root", "a-child"), { recursive: true })
+    writeFileSync(join(t.app.data, "dir-root", "file.txt"), "x")
+    const root = join(t.app.data, "dir-root")
+    const listed = (await t.app.action({ op: "browseDirectory", room: t.room, path: root })) as any
+    assert.equal(listed.path, root)
+    assert.deepEqual(
+      listed.dirs.map((x: any) => x.name),
+      ["a-child", "b-child"],
+    )
+    assert.equal(listed.parent, t.app.data)
+    assert.ok(listed.drives.length >= 1)
+    const fallback = (await t.app.action({ op: "browseDirectory", room: t.room, path: join(root, "missing", "sub") })) as any
+    assert.equal(fallback.path, root)
+    const relative = (await t.app.action({ op: "browseDirectory", room: t.room, path: "not-absolute" })) as any
+    assert.ok(relative.path)
+    assert.equal(relative.dirs.some((x: any) => x.name === "file.txt"), false)
   } finally {
     await t.close()
   }
