@@ -1,4 +1,4 @@
-﻿Rooms 0.22.3 · Windows x64
+﻿Rooms 0.23.0 · Windows x64
 
 Extract the entire ZIP to a writable folder, then open Rooms.exe. Rooms opens its own desktop window using the built-in Windows WebView2 Runtime (with a Microsoft Edge fallback), and needs at least one signed-in CLI or an API provider.
 Choose Settings → Language to use English, Simplified Chinese or the system default. Open Quick start in the Lobby to create your first team.
@@ -22,7 +22,7 @@ Rooms 使用独立桌面窗口（Windows 内置 WebView2 运行时；缺失时�
 隔离模式下自动同步前置交付代码，冲突会暂停。受限模式可限制文件写入，不限制联网及读取。验证命令以当前账户执行，请先检查脚本。
 1. 从左下角「设置 / Settings」中的「工具与连接」检查本机工具。只需安装和登录你准备使用的工具；不想装命令行工具时，可在同一页面的「API 接入」填写服务地址和 API Key，点「保存并获取模型」直接使用模型 API。
 2. 空白创建或从模板开始。先设置主策的工具、模型和推理强度，再从岗位下方添加执行者。
-3. 在「工作流程」点「Manager 自动生成」，主策会根据当前岗位分布与项目文件节选，自动生成专属步骤、分工与依赖（不是套固定模板）；核对参与者后点「调用明细」检查预计调用。只配置团队不会调用模型。流程未结束（运行中/已暂停/等待确认）或房间已归档时设计器只读：先在房间右上角「…」→「取消本轮流程」结束本轮再保存团队，或先保存模板。
+3. 在「工作流程」点「Manager 生成主骨架」，主策只根据当前岗位、职责与上下级关系，生成可长期复用的工作流程主骨架（不读取项目文件）；之后项目变化无需重做主骨架。每轮点「启动流程」后，主策第一步会读取最新项目现状与本轮目标，自动生成本轮执行计划并为各岗位分配具体 TASK，执行计划不会写回主骨架。核对参与者后点「调用明细」检查预计调用。只配置团队不会调用模型。流程未结束（运行中/已暂停/等待确认）或房间已归档时设计器只读：先在房间右上角「…」→「取消本轮流程」结束本轮再保存团队，或先保存模板。
    运行中左键点击右侧任意岗位可打开「工作情况」抽屉，查看当前阶段、分配到的任务、实时输出与最近交付；只读本地状态，不消耗 Token。
    模型和推理强度从各工具实际可用列表中选择，模型来源会标明；组织画布中右键可新建、编辑、移动、复制、剪切或删除岗位。
 4. 创建房间时选择可信项目目录。首次建议在测试项目里用一名主策和一名执行者试跑。

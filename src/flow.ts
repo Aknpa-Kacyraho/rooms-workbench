@@ -178,10 +178,15 @@ function selectiveBrief(text: string, name: string) {
   const { shared, tasks } = splitBrief(text)
   return [...shared, ...(tasks.get(name) ?? [])].join("\n")
 }
+const systemStepIds = new Set(["auto-integrate", "auto-final-qa", "auto-review"])
 function nextWorkers(spec: Blueprint, idx: number) {
   const steps = spec.steps.filter(
     (t, i) =>
-      i > idx && t.id !== "auto-review" && t.kind === "work" && t.input !== "goal" && dependencies(spec, i).includes(idx),
+      i > idx &&
+      !systemStepIds.has(t.id) &&
+      t.kind === "work" &&
+      t.input !== "goal" &&
+      dependencies(spec, i).includes(idx),
   )
   return spec.sessions.filter((m) => m.role && steps.some((t) => t.roles.includes(m.role!)))
 }
@@ -660,19 +665,19 @@ export function addStaffingWorkers(
   let target = -1
   if (actor.idx !== undefined) {
     const range = spec.steps.map((step, i) => ({ step, i })).filter(({ i }) => i > actor.idx!)
+    const rangeWork = range.filter(({ step }) => !systemStepIds.has(step.id))
     const hit =
-      range.find(
+      rangeWork.find(
         ({ step, i }) => step.kind === "work" && step.input !== "goal" && dependencies(spec, i).includes(actor.idx!),
       ) ||
-      range.find(({ step }) => step.kind === "work" && step.input !== "goal") ||
-      range.find(({ step }) => step.kind === "work")
+      rangeWork.find(({ step }) => step.kind === "work" && step.input !== "goal") ||
+      rangeWork.find(({ step }) => step.kind === "work")
     if (hit) target = hit.i
   } else {
+    const workSteps = spec.steps.map((step, i) => ({ step, i })).filter(({ step }) => !systemStepIds.has(step.id))
     const hit =
-      spec.steps
-        .map((step, i) => ({ step, i }))
-        .find(({ step }) => step.kind === "work" && step.input !== "goal" && step.roles.length) ||
-      spec.steps.map((step, i) => ({ step, i })).find(({ step }) => step.kind === "work")
+      workSteps.find(({ step }) => step.kind === "work" && step.input !== "goal" && step.roles.length) ||
+      workSteps.find(({ step }) => step.kind === "work")
     if (hit) target = hit.i
   }
   const roleNames = new Set(spec.roles.map((r) => r.name))

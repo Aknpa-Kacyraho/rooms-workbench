@@ -52,7 +52,7 @@ import {
 import { position, validateTree, advance, stats, taskFor } from "./handoff.ts"
 import { captureBaseline, releaseBaseline, type Baseline } from "./diff.ts"
 import { buildPrompt, acceptReply } from "./protocol.ts"
-import { buildGeneratedFlow, buildWorkflowPrompt, parseManagerWorkflow, projectBrief, workflowManager } from "./workflow-ai.ts"
+import { buildGeneratedFlow, buildWorkflowPrompt, parseManagerWorkflow, workflowManager } from "./workflow-ai.ts"
 import { RoomService } from "./service.ts"
 import { RoomStore } from "./store.ts"
 import type { RuntimeKind } from "./types.ts"
@@ -950,14 +950,11 @@ export class Workbench implements AgentAdapter {
     if (p.op === "generateWorkflow") {
       const raw = p.spec && typeof p.spec === "object" && !Array.isArray(p.spec) ? p.spec : {}
       const spec = normalize({ ...raw, steps: [] })
-      const dir = directory(field(p.directory, 2048))
       const logins = Array.isArray(p.logins) ? p.logins.filter((x: unknown): x is string => typeof x === "string") : []
       const manager = workflowManager(spec, logins)
-      if (!manager) throw Error("请先为顶层主策岗位绑定会话和模型，再让主策自动生成工作流程")
+      if (!manager) throw Error("请先为顶层主策岗位绑定会话和模型，再生成工作流程主骨架")
       if (signal?.aborted) throw Error("工作流程生成已取消")
-      const brief = await projectBrief(dir)
-      if (signal?.aborted) throw Error("工作流程生成已取消")
-      const prompt = buildWorkflowPrompt(spec, manager, brief)
+      const prompt = buildWorkflowPrompt(spec, manager)
       const controller = new AbortController()
       const abort = () => controller.abort()
       signal?.addEventListener("abort", abort, { once: true })
@@ -988,7 +985,7 @@ export class Workbench implements AgentAdapter {
         })
       } catch (err) {
         if (signal?.aborted) throw Error("工作流程生成已取消")
-        if (timedOut || err instanceof TurnTimeoutError) throw Error("主策生成工作流程超时（4 分钟），请重试")
+        if (timedOut || err instanceof TurnTimeoutError) throw Error("主策生成工作流程主骨架超时（4 分钟），请重试")
         throw err
       } finally {
         clearTimeout(timer)

@@ -223,7 +223,7 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
     $("#st-info").textContent =
       spec.roles.length + " 个岗位　·　" + spec.sessions.length + " 个会话　·　" + spec.steps.length + " 个步骤"
     const managedFlow = !auto && spec.steps.some((step) => /^wf_/.test(step.id))
-    const flowMode = uiLanguage.translate(auto ? "自动编排" : managedFlow ? "Manager 自动生成" : "自定义流程")
+    const flowMode = uiLanguage.translate(auto ? "自动编排" : managedFlow ? "Manager 生成主骨架" : "自定义流程")
     $("#st-hint").textContent =
       uiLanguage.locale === "en"
         ? flowMode + " / about " + totalCalls() + " model calls (retries excluded)"
@@ -558,14 +558,14 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
     const steps = view === "steps"
     const action = steps
       ? (lock
-          ? `<button type="button" class="st-line" disabled>${icon("spark", 14)} Manager 自动生成</button>`
-          : b("aiWorkflow", icon("spark", 14) + " Manager 自动生成", "", "st-line")) +
+          ? `<button type="button" class="st-line" disabled>${icon("spark", 14)} Manager 生成主骨架</button>`
+          : b("aiWorkflow", icon("spark", 14) + " Manager 生成主骨架", "", "st-line")) +
         b("newStep", icon("plus", 15) + " 添加步骤", "", "primary")
       : b("newSession", icon("plus", 15) + " 新建会话", "", "primary")
     const old = area.querySelector(".st-list")?.scrollTop || 0
     area.innerHTML = `<div class="st-list">
  ${section(tabs[view], `<div>${action}</div>`)}
- <p>${steps ? "默认顺序执行。选择步骤可指定依赖，独立分支并行，人工确认会暂停整个流程。" : "一个岗位可以绑定多个会话。各会话保留自己的模型、强度与历史。"}</p>
+ <p>${steps ? "主骨架长期复用；每轮启动后主策会读取最新项目，自动生成本轮执行计划与各岗位 TASK，不会改动主骨架。默认顺序执行；选择步骤可指定依赖，独立分支并行，人工确认会暂停整个流程。" : "一个岗位可以绑定多个会话。各会话保留自己的模型、强度与历史。"}</p>
  ${spec[view]
    .map((item, i) => {
      let title, sub, tag, mark
@@ -580,7 +580,7 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
          sub += item.dependsOn.length
            ? "　← " + item.dependsOn.map((id) => uid("steps", id)?.name).join("、")
            : "　· 独立启动"
-       tag = phaseNames[item.kind]
+       tag = item.kind === "plan" ? "执行计划" : phaseNames[item.kind]
      } else {
        const p = prof(item)
        mark = p ? av(p.runtime) : icon("users")
@@ -787,14 +787,13 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
         break
       }
       case "aiWorkflow": {
-        if (lock) return toast("只读预览时不能重新生成工作流程，请先结束本轮流程或先保存模板")
+        if (lock) return toast("只读预览时不能重新生成主骨架，请先结束本轮流程或先保存模板")
         if (!spec.roles.some((r) => !r.parent && assigned(r.id).some((s) => prof(s))))
           return toast("请先为顶层主策岗位绑定会话与模型")
         return pop(
-          "Manager 自动生成工作流程",
-          "<p>主策会根据当前岗位分布、职责与所选项目目录的文件节选，自动设计步骤、岗位分工、并行依赖和每步指令，并替换现有工作流程。主策在临时规划目录中工作，不会打开或修改项目文件；生成后会追加系统自动安排的集成构建、最终复验与交付验收。</p>" +
-            "<p>将发送给主策当前模型服务：岗位与模型信息，以及所选目录中常见源码/文档文件名、README 与 package.json 等关键文件节选（跳过隐藏文件、依赖与构建目录和敏感文件）。请只选择可信项目。</p>" +
-            input("项目目录", "directory", edit ? d.directory : data.workspace) +
+          "Manager 生成主骨架",
+          "<p>主策将根据当前岗位、职责与上下级关系，设计一套可长期复用的工作流程主骨架：第一步是每轮生成执行计划的步骤，其余是按职责划分的实施步骤。之后项目状态变化不需要重做主骨架，每轮启动后主策会读取最新项目并自动生成本轮执行计划与各岗位 TASK。</p>" +
+            "<p>此操作只把岗位、职责、会话与模型信息发送给主策当前使用的模型服务，不读取项目文件。生成会替换当前步骤（仍可手工修改），并自动追加系统安排的集成构建、最终复验与交付验收。</p>" +
             `<p class="st-ai-status" id="st-ai-status" role="status"></p><footer>` +
             b("hide", "取消") +
             b("aiWorkflowRun", icon("spark", 14) + " 开始生成", "", "primary") +
@@ -802,11 +801,8 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
         )
       }
       case "aiWorkflowRun": {
-        if (lock) return toast("只读预览时不能重新生成工作流程，请先结束本轮流程或先保存模板")
+        if (lock) return toast("只读预览时不能重新生成主骨架，请先结束本轮流程或先保存模板")
         if (generating) return
-        const dirInput = overlay.querySelector('[name="directory"]')
-        const dir = dirInput ? dirInput.value.trim() : ""
-        if (!dir) return toast("请填写项目目录")
         const status = overlay.querySelector("#st-ai-status")
         const buttons = overlay.querySelectorAll("[data-st]")
         for (const el of buttons) el.disabled = true
@@ -814,25 +810,24 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
         generating = true
         const requestRoom = roomId
         const requestRevision = initial?.revision
-        if (status) status.textContent = "主策正在读取岗位分布与项目文件，生成专属工作流程…（按 Esc 可取消）"
+        if (status) status.textContent = "主策正在根据岗位职责设计可复用的工作流程主骨架…（按 Esc 可取消）"
         try {
           const res = await api("generateWorkflow", {
             spec: { roles: spec.roles, profiles: spec.profiles, sessions: spec.sessions, steps: [] },
-            directory: dir,
             logins: [...logins],
             room: edit ? roomId : "new-flow",
           })
           if (requestId !== generatingRequest) return
           generating = false
           if (closed || !root.isConnected || room !== requestRoom) {
-            toast("工作流程已生成，但设计器已关闭或房间已切换，结果未应用（已发出的模型调用不会撤销）")
+            toast("主骨架已生成，但设计器已关闭或房间已切换，结果未应用（已发出的模型调用不会撤销）")
             return
           }
           if (edit && d.flow && d.flow.revision !== requestRevision) {
             toast("团队设计已在别处更新，生成结果未应用；请重新打开设计器后再生成")
             return
           }
-          if (!res || !Array.isArray(res.steps) || !res.steps.length) throw Error("主策没有返回有效的工作流程")
+          if (!res || !Array.isArray(res.steps) || !res.steps.length) throw Error("主策没有返回有效的工作流程主骨架")
           spec.steps = res.steps
           auto = false
           selected.steps = res.steps[0].id
@@ -840,7 +835,7 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
           dirty = true
           hide()
           render()
-          toast("主策已生成 " + res.steps.length + " 步工作流程")
+          toast("主策已生成 " + res.steps.length + " 步工作流程主骨架")
         } catch (err) {
           if (requestId !== generatingRequest) return
           generating = false
@@ -1096,9 +1091,9 @@ function flowSide() {
     return `<div class="row"><h3>工作流程</h3>${edit}</div>${status}${gate}${f.spec.steps
       .map(
         (step, i) =>
-          `<div class="card"><small>${i + 1} · ${phaseNames[step.kind]} ${t ? (f.progress[i] ? " · " + f.progress[i] : "") : ""}</small><strong>${esc(step.name)}</strong><p>${esc(step.instruction)}</p>${f.results
+          `<div class="card"><small>${i + 1} · ${step.kind === "plan" ? "执行计划" : phaseNames[step.kind]} ${t ? (f.progress[i] ? " · " + f.progress[i] : "") : ""}</small><strong>${esc(step.name)}</strong><p>${esc(step.instruction)}</p>${f.results
             .filter((x) => x.idx === i)
-            .map(flowResult)
+            .map((x) => flowResult(x, step.kind === "plan"))
             .join("")}</div>`,
       )
       .join("")}`
@@ -1116,8 +1111,8 @@ function flowSide() {
    .join("")}
  <hr>${btn("tab", icon("arrow", 16) + " 查看 " + f.spec.steps.length + " 步流程", "任务", "line")}`
 }
-function flowResult(x) {
-  return `<details class="st-result"><summary>${name(x.member)}</summary><div class="text">${esc(x.body)}</div>${x.artifact ? btn("artifact", "查看 diff", x.artifact, "plain") : ""}</details>`
+function flowResult(x, plan = false) {
+  return `<details class="st-result"><summary>${plan ? "查看本轮执行计划 · " : ""}${name(x.member)}</summary><div class="text">${esc(x.body)}</div>${x.artifact ? btn("artifact", "查看 diff", x.artifact, "plain") : ""}</details>`
 }
 function flowMember(m) {
   return openMemberInspector(m.id)
@@ -1174,6 +1169,7 @@ async function runFlowAction(op, id) {
         "startFlow",
         `<input type="hidden" name="revision" value="${f.revision}">${flowPath(f.spec.steps)}
  <label>本轮目标<textarea name="goal" rows="5" placeholder="说明要交付什么、允许修改的范围和验收标准" required maxlength="5000"></textarea></label>
+ <p>启动后主策会先读取最新项目现状与本轮目标，自动生成本轮执行计划并给各岗位分配 TASK；执行计划不会改动主骨架。</p>
  ${launchBanner()}<p>预计 ${f.calls} 次会话调用，最多 ${f.parallel} 个并行。使用本机账户，可能产生费用。</p>`,
         "开始执行",
       ),

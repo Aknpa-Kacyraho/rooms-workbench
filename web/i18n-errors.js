@@ -356,5 +356,10 @@ window.roomsEnglish.push([
   ["主策生成的工作流程步骤过多（不含系统步骤最多 20 步），请重试","The generated workflow has too many steps (max 20 excluding system steps). Try again."],
   ["该房间正在处理请求","This room is already processing a request"],
   ["只读预览时不能重新生成工作流程，请先结束本轮流程或先保存模板","Read-only preview cannot regenerate the workflow. End the current run first, or save it as a template."],
-  ["运行中或已归档的团队可另存模板，结束后才能修改","Active or archived teams can be saved as templates; finish the run before editing."]
+  ["运行中或已归档的团队可另存模板，结束后才能修改","Active or archived teams can be saved as templates; finish the run before editing."],
+  ["请先为顶层主策岗位绑定会话和模型，再生成工作流程主骨架","Bind a session and model to the top-level Manager role before generating a workflow skeleton"],
+  ["主策生成工作流程主骨架超时（4 分钟），请重试","Workflow skeleton generation timed out after 4 minutes. Try again."],
+  ["工作流程主骨架只能包含第一步「执行计划」这一个规划步骤","The workflow skeleton may contain only the first “Execution plan” planning step"],
+  ["主策没有返回有效的工作流程主骨架","The Manager did not return a valid workflow skeleton"],
+  ["只读预览时不能重新生成主骨架，请先结束本轮流程或先保存模板","Read-only preview cannot regenerate the skeleton. End the current run first, or save it as a template."]
 ])

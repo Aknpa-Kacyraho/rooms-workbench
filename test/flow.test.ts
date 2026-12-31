@@ -6,6 +6,7 @@ import { test, type TestContext } from "node:test"
 import { setTimeout as delay } from "node:timers/promises"
 import type { Blueprint } from "../src/blueprint.ts"
 import { TurnTimeoutError, type CliInput } from "../src/cli.ts"
+import { buildGeneratedFlow } from "../src/workflow-ai.ts"
 import { Workbench } from "../src/workbench.ts"
 import { tmpdir } from "./temp.ts"
 
@@ -772,3 +773,38 @@ for (const manual of [false, true]) {
     assert.equal(f.calls.length, 1)
   })
 }
+
+test("主骨架与执行计划分离：每轮由主策生成计划与 TASK，不改动主骨架", async (t) => {
+  const base = { ...team(2), steps: [] }
+  const skeleton = buildGeneratedFlow(
+    base,
+    [
+      { id: "wf_1111111111111111", name: "制定方案", kind: "plan", roles: ["lead"], instruction: "旧的定制指令", input: "goal" },
+      { id: "wf_2222222222222222", name: "并行实施", kind: "work", roles: ["dev"], instruction: "按本轮执行计划实施", input: "all", dependsOn: ["wf_1111111111111111"] },
+    ],
+    "lead",
+  )
+  const spec = { ...base, steps: skeleton }
+  const f = await setup(t, spec, async ({ context }) => {
+    if (context.环节 === "制定方案")
+      return '共用约定：先读最新项目，再并行完成。\nTASK {"to":"开发0","text":"负责 A"}\nTASK {"to":"开发1","text":"负责 B"}'
+    if (context.环节 === "并行实施") return "已完成对应任务"
+    if (context.环节 === "集成构建") return "已完成集成构建"
+    if (context.环节 === "最终复验") return "复验通过"
+    return "完成"
+  })
+  const before = JSON.stringify(f.flow().spec.steps)
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "waiting_decision")
+  assert.equal(f.flow().idx, 4)
+  assert.equal(f.calls.length, 5)
+  assert.equal(f.calls[0].context.环节, "制定方案")
+  const workCalls = f.calls.filter((call) => call.context.环节 === "并行实施")
+  assert.equal(workCalls.length, 2)
+  const planTexts = new Map(workCalls.map((call) => [call.context.会话, call.context.材料[0]?.摘要 || ""]))
+  assert.match(planTexts.get("开发0") || "", /负责 A/)
+  assert.match(planTexts.get("开发1") || "", /负责 B/)
+  assert.ok(!/负责 B/.test(planTexts.get("开发0") || ""), "执行岗位只应收到分给自己的计划任务")
+  assert.equal(JSON.stringify(f.flow().spec.steps), before, "本轮执行计划不得改动持久主骨架")
+})
