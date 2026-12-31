@@ -2,13 +2,21 @@
 
 [返回中文首页](../README.zh-CN.md) · [全部版本](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases)
 
+## 0.21.1 更新
+
+- **独立窗口异步启动状态机（修复第二轮独立评审 F-016/F-017/F-018/F-019/F-020）**：`Rooms.exe` 不再在 STA 主线程同步等待 `CoreWebView2Environment.CreateAsync(...).GetAwaiter().GetResult()`；改为创建 Form 后进入消息循环，在 `Shown` 异步事件中依次创建 WebView2 环境、初始化控件并导航，环境创建/控件初始化/整页就绪各自有 30 秒超时。页面在首次成功渲染工作台状态后通过 `window.chrome.webview.postMessage("rooms-ready")` 向宿主报告就绪，宿主只有收到该消息才视为 Ready；初始化/加载失败或超时会清理 Node 服务并回退到 Edge 启动方式（或关闭并返回非零退出码）。
+- 桌面生命周期：Node 服务在启动时即注册 `Exited` 监听并记录线程安全状态，`Shown` 再次检查；服务提前退出/端口冲突会提示并关闭窗口，不再静默空白。浏览器主进程退出时不再假定 `Reload` 可恢复，提示用户重新打开；渲染/GPU 子进程异常最多自动重载 3 次，超出后提示并关闭。`RunWebView2` 返回明确结果（成功 0 / 失败 1 / 可回退 2），失败分支统一经过 `StopService` 并返回非零；强制终止后等待有限时间；增加一次性 64 位十六进制引导令牌 `ROOMS_WEBVIEW_BOOTSTRAP`，profile 命令行参数改为解析 `--user-data-dir` 后精确路径比较（允许 `EBWebView` 子目录）且要求合法宿主 PID 与祖先进程链。
+- **前端操作令牌与响应契约加固（F-001/F-002/F-010/F-024/F-025）**：`act/manageRoom/checkProject` 统一使用 `beginOp()/endOp()` 操作令牌，旧请求不能清除新操作的锁；移除 `guardUi()` 对业务 `busy` 的强制复位；操作记录发起时的 `dialogRevision`，仅当当前弹窗仍属于该操作时才自动关闭；API 超时提示改为「等待响应超时，操作可能仍在执行；请先等待片刻并刷新确认状态，再决定是否重试」；网络错误/超时不再在 API 代理内自动重发，HTTP 429/5xx 重试遵守 `Retry-After`（上限 10 秒）并使用指数退避+抖动；API 成员整轮不再由工作台自动重放（避免重复执行已有副作用的工具）。成功响应必须为合法 JSON 对象；`state` 与快照类操作校验 `rooms/tools/detail` 最低结构，`apiFetchModels` 校验 `models` 数组；响应体读取阶段的超时仍按超时语义提示。
+- **API 文件工具与命令安全（F-003/F-004/F-005/F-007/F-021/F-023）**：文件工具 `insidePath()` 对项目根到目标的每一级组件执行 `lstatSync`，拒绝符号链接与 Windows 目录联接，非 ENOENT 错误一律失败关闭；命令工具改用最小必要环境变量白名单（系统/用户/临时目录、PATH 与常见工具链变量），不继承 `GH_TOKEN` 等自定义凭据；`taskkill /t /f` 结果参与「已请求终止进程树 / 终止结果未确认」提示并等待最多 1.5 秒关闭；工具不支持降级仅匹配明确的 tools/function calling not supported 错误，降级回复末尾追加未执行文件/命令提示并携带 `toolsUnavailable`；历史超 500,000 字符时明确报错提示拆分任务或新开会话，不再静默超限保存；新增目录联接/`..notes.txt`/敏感环境变量测试。
+- **其他**：`Workbench` 为 `api-providers.json` 增加 mtime+size 缓存；工作台级自动重试仅用于 CLI 适配器，API 成员由代理内重试与用户确认处理。同步修正使用手册与更新记录中过时的「150 秒自动复位」「所有操作 120 秒」「超时或 429/5xx 自动简短重试」「流式用量」等描述。全量自动化测试 128 项通过。
+
 ## 0.21.0 更新
 
 - **独立桌面窗口（不再依赖打开 Edge 浏览器窗口）**：`Rooms.exe` 改为内置 WebView2 窗口宿主（WinForms + WebView2 SDK，SDK 程序集与 `WebView2Loader.dll` 已嵌入单文件 exe），启动时自动启动并托管工作台服务，关闭窗口即优雅停止服务并清理临时配置目录。使用系统 Microsoft Edge WebView2 Runtime（Windows 11 已内置），不再需要单独的 `msedge.exe --app` 窗口和临时浏览器配置；若 WebView2 不可用则自动回退到原 Microsoft Edge 启动方式。
 - 独立窗口增加异常兜底：渲染/浏览器进程崩溃或未响应时自动重新载入界面；`Rooms.exe` 记录未处理异常到 `dist\Rooms\.tmp\host.log`；关闭时等待并回收本地服务与临时目录（下次启动也会清理残留的 `webview-*` 配置目录）。
 - **界面“全部点不动”防护**：
-  - 浏览器端 API 请求全部加超时与取消（状态轮询 15 秒、获取模型 65 秒、其他操作 120 秒），超时后按钮锁定（`busy`）与弹窗立即恢复，不再因某个请求悬挂而让整个界面长期无响应；操作仍处理中时再次点击会提示「上一个操作仍在处理，请稍候…」而不是静默忽略。
-  - 新增界面守护 `guardUi()`（每 1.2 秒检查）：自动隐藏失去对应侧栏/导航状态的遮罩 `#veil`，自动关闭内容为空或不可见的残留模态框，`busy` 超过 150 秒自动复位并提示；按 `Esc` 可关闭菜单并复位侧栏遮罩。
+  - 浏览器端 API 请求增加分级超时与取消（状态轮询 15 秒、获取模型 65 秒、检查交付 30 分钟、启动/确认流程 10 分钟、其他操作 120 秒），超时后由拥有该操作的请求释放按钮锁定并提示「等待响应超时，操作可能仍在执行；请先等待片刻并刷新确认状态」（0.21.1 起使用操作令牌与弹窗版本，不让旧请求清除新操作或误关新弹窗）；操作仍处理中时再次点击会提示「上一个操作仍在处理，请稍候…」而不是静默忽略。
+  - 新增界面守护 `guardUi()`（每 1.2 秒检查）：自动隐藏失去对应侧栏/导航状态的遮罩 `#veil`，自动关闭内容为空或不可见的残留模态框（不再强制复位业务 `busy`）；按 `Esc` 可关闭菜单并复位侧栏遮罩。
   - 移除 API 接入删除时的原生 `confirm()` 弹窗，改为按钮二次点击确认，避免浏览器级原生对话框遮挡导致界面看似不可点击。
 - 打包脚本同步编译 WebView2 窗口宿主并附带 `WebView2-LICENSE.txt`；`Rooms.cs` 继续保留 Codex 应用包探测与端口占用/文件缺失等中文错误提示。
 
@@ -16,7 +24,7 @@
 
 - 新增 **API 直接接入**（与 CLI 工具模式并存）：在「设置 → API 接入」填写服务商地址与 API Key，点「保存并获取模型」即可从服务端 `/models` 拉取模型列表（也可搜索/筛选失败时「仅保存」并手动填写模型 ID）。保存后工具列表会出现「名称 · API」，可像其他工具一样在新建房间、快速开始、团队设计中指派给主策或执行者，并在模型下拉中直接选择从 API 获取的模型。
 - 支持两种协议：**OpenAI 兼容（Chat Completions）** 与 **Anthropic（Messages）**；内置预设包括 OpenAI、DeepSeek、OpenRouter、硅基流动、Kimi/Moonshot、智谱 BigModel、Google Gemini（OpenAI 兼容端点）、Anthropic Claude、Ollama（本地）与自定义地址。API 地址自动规范化（去掉末尾斜杠、误粘贴的 `/chat/completions`、`/messages`、`/models` 后缀），`https`/`http` 本地地址可用，不允许把账号密码写进地址。
-- API 成员由 Rooms 内置代理（`src/api-agent.ts`）直接调用模型：支持工具调用循环、流式用量统计、原生会话续接（对话历史保存在 `data/api-sessions/<会话ID>.json`）、按提供商格式兼容（OpenAI `tool_calls` / `tool` 消息、Anthropic `tool_use` / `tool_result` 块、DeepSeek 思考模式的 `reasoning_content` 回传）；提供 `read_file`、`write_file`、`edit_file`、`list_files`、`run_command` 五个工具，文件工具限制在当前项目目录内，命令工具使用当前目录并在子进程环境中剔除 API 密钥等敏感环境变量。模型不支持工具（400/422）时自动降级为纯文本对话；独立摘要/评议调用不加载工具且不写入历史。
+- API 成员由 Rooms 内置代理（`src/api-agent.ts`）直接调用模型：支持非流式模型响应与汇总用量统计、工具调用循环、原生会话续接（对话历史保存在 `data/api-sessions/<会话ID>.json`）、按提供商格式兼容（OpenAI `tool_calls` / `tool` 消息、Anthropic `tool_use` / `tool_result` 块、DeepSeek 思考模式的 `reasoning_content` 回传）；提供 `read_file`、`write_file`、`edit_file`、`list_files`、`run_command` 五个工具，文件工具限制在当前项目目录内并拒绝符号链接/目录联接（0.21.1 起），命令工具使用当前目录与最小环境变量白名单（0.21.1 起）。模型不支持工具（400/422）时自动降级为纯文本对话并提示未执行文件/命令；独立摘要/评议调用不加载工具且不写入历史。
 - API 成员使用工具原有权限（`native`），UI 不提供强制只读/可写沙箱；若历史配置了受限权限会明确拒绝。API 密钥只保存在本机 `data/api-providers.json`，快照与页面均不回显明文（仅显示尾号），编辑时留空密钥表示保留原密钥；仍被活跃成员或团队设计/模板引用时禁止删除该接入，避免界面或流程缺失工具。
 - 网络请求沿用系统代理（Node `--use-env-proxy`）且自动将 `localhost`、`127.0.0.1`、`::1` 加入 `NO_PROXY`；获取模型列表通过独立辅助进程执行，避免阻塞主服务且保持代理行为一致。
 - 修复与加固（含独立审查发现并复验）：`edit_file` 单次替换不再丢失匹配后的剩余文本；删除已移除成员后不再被误判为占用；自定义/外部工具失效时前端 `tool()` 提供兜底对象避免界面崩溃；新建房间模板在无 Codex 时主策默认使用可用工具；「工具与连接」与大厅连接数显示全部内置、自定义与 API 工具。

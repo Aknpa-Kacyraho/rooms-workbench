@@ -87,7 +87,9 @@ let data,
   opSeq = 0,
   activeOp = 0,
   stick = true,
-  unread = false
+  unread = false,
+  hostReadySent = false,
+  dialogRevision = 0
 const member = (id) => d.members.find((m) => m.id === id)
 const active = () => d.members.filter((m) => !m.leftAt)
 const name = (id) => esc(member(id)?.name || "已离开成员")
@@ -192,10 +194,15 @@ async function api(op, fields = {}) {
     let result
     try {
       result = await res.json()
-    } catch {
+    } catch (e) {
+      if (e?.name === "AbortError" || ctrl.signal.aborted) throw e
       throw Error("工作台返回了无法解析的响应，请稍后重试")
     }
-    if (!result || typeof result !== "object") throw Error("工作台返回了无效响应，请稍后重试")
+    if (!result || typeof result !== "object" || Array.isArray(result)) throw Error("工作台返回了无效响应，请稍后重试")
+    if (op === "state" && !isSnapshot(result)) throw Error("工作台状态响应无效，请稍后重试")
+    if (op === "apiFetchModels" && !Array.isArray(result.models)) throw Error("获取模型响应无效，请稍后重试")
+    if (("rooms" in result || "tools" in result || "detail" in result) && !isSnapshot(result))
+      throw Error("工作台返回了无效的状态响应，请稍后重试")
     return result
   } catch (e) {
     if (e?.name === "AbortError")
@@ -205,6 +212,27 @@ async function api(op, fields = {}) {
   } finally {
     clearTimeout(timer)
   }
+}
+function isSnapshot(x) {
+  return !!(
+    x &&
+    typeof x === "object" &&
+    !Array.isArray(x) &&
+    Array.isArray(x.rooms) &&
+    Array.isArray(x.tools) &&
+    x.detail &&
+    typeof x.detail === "object" &&
+    x.detail.room &&
+    typeof x.detail.room.id === "string" &&
+    Array.isArray(x.detail.members)
+  )
+}
+function notifyHostReady() {
+  if (hostReadySent) return
+  hostReadySent = true
+  try {
+    window.chrome?.webview?.postMessage("rooms-ready")
+  } catch {}
 }
 function beginOp() {
   if (activeOp) {
@@ -243,6 +271,7 @@ async function refresh() {
     guardUi()
     const next = await api("state")
     if (!busy && data === before) render(next)
+    notifyHostReady()
     document.body.classList.remove("offline")
   } catch (e) {
     if (!data) put("#feed", `<div class="empty">${esc(e.message)}<br>请重新启动 Rooms。</div>`)
@@ -254,10 +283,11 @@ async function refresh() {
 async function act(op, p = {}) {
   const token = beginOp()
   if (!token) return false
+  const originDialog = dialogRevision
   try {
     const next = await api(op, p)
     if (activeOp !== token) return false
-    $("#modal").close()
+    if (dialogRevision === originDialog) $("#modal").close()
     render(next)
     return true
   } catch (e) {
@@ -591,6 +621,7 @@ const stageCard = (s) =>
   `<div class="card"><small>${state[s.state]} · 第 ${s.iteration} / ${s.maxIterations} 轮</small><strong>${esc(s.goal)}</strong>${s.criteria.map((c) => `<p>· ${esc(c.description)}</p>`).join("")}${s.autoPaused ? btn("resumeStage", "继续自动推进", "", "plain") : ""}</div>`
 function modal(title, html) {
   if ($("#toast")) document.body.append($("#toast"))
+  dialogRevision++
   const el = $("#modal")
   $("#dialog").innerHTML =
     `<div class="row"><h2>${title}</h2>${btn("dismiss", icon("close"), "", "small", "关闭")}</div>${html}`
@@ -1279,11 +1310,12 @@ window.addEventListener("blur", closeCtxMenu)
 async function manageRoom(op, id) {
   const token = beginOp()
   if (!token) return
+  const originDialog = dialogRevision
   try {
     const res = await api(op, { room: id })
     const next = id === room ? res : await api("state", { room })
     if (activeOp !== token) return
-    $("#modal").close()
+    if (dialogRevision === originDialog) $("#modal").close()
     render(next)
   } catch (e) {
     if (activeOp === token) toast(e.message)

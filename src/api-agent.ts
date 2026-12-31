@@ -512,7 +512,11 @@ function isTurnStart(message: any) {
   if (typeof message.content === "string") return true
   return Array.isArray(message.content) && message.content.every((block: any) => block?.type !== "tool_result")
 }
-function trimHistory(messages: any[], maxChars = 500000) {
+const HISTORY_LIMIT = 500000
+function historySize(messages: any[]) {
+  return JSON.stringify(messages).length
+}
+function trimHistory(messages: any[], maxChars = HISTORY_LIMIT) {
   let size = JSON.stringify(messages).length
   while (size > maxChars && messages.length > 2) {
     let cut = -1
@@ -599,6 +603,8 @@ async function main() {
   const total = { input: 0, output: 0, cached: 0, written: 0 }
 
   while (steps < maxSteps) {
+    if (historySize(history) > HISTORY_LIMIT)
+      throw Error("对话历史超过 " + HISTORY_LIMIT + " 字符上限，请拆分任务或新开会话后重试")
     steps++
     let reply: Awaited<ReturnType<typeof callOpenAI>>
     try {
@@ -668,6 +674,8 @@ async function main() {
     finalText += "\n\n（提示：当前 API 模型不支持工具调用，本次仅返回文本，未实际执行文件修改或命令。）"
   if (!briefMode && stateDir) {
     trimHistory(history)
+    if (historySize(history) > HISTORY_LIMIT)
+      throw Error("对话历史超过 " + HISTORY_LIMIT + " 字符上限，请拆分任务或新开会话后重试")
     saveHistory(stateDir, session, protocol, history)
   }
   const done: Record<string, unknown> = { type: "done", session, text: finalText }

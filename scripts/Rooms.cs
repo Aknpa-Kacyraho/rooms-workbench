@@ -14,7 +14,13 @@ using Microsoft.Web.WebView2.WinForms;
 internal static class Rooms {
     static readonly string Root = AppDomain.CurrentDomain.BaseDirectory;
     static Process service;
-    static bool shuttingDown;
+    static Form activeForm;
+    static volatile bool shuttingDown;
+    static volatile bool nodeExited;
+    static volatile bool suppressNodeExit;
+    static volatile bool nodeExitNoticeShown;
+    static int nodeExitCode;
+    static readonly object stateLock = new object();
     static readonly StringBuilder lastErrors = new StringBuilder();
 
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
@@ -26,17 +32,8 @@ internal static class Rooms {
         if (name == "Microsoft.Web.WebView2.Core") resource = "Rooms.WebView2.Core.dll";
         else if (name == "Microsoft.Web.WebView2.WinForms") resource = "Rooms.WebView2.WinForms.dll";
         if (resource == null) return null;
-        using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(resource)) {
-            if (stream == null) return null;
-            byte[] bytes = new byte[stream.Length];
-            int read = 0;
-            while (read < bytes.Length) {
-                int n = stream.Read(bytes, read, bytes.Length - read);
-                if (n <= 0) break;
-                read += n;
-            }
-            return Assembly.Load(bytes);
-        }
+        byte[] bytes = ReadResource(resource);
+        return bytes == null ? null : Assembly.Load(bytes);
     }
 
     static byte[] ReadResource(string resource) {
@@ -70,7 +67,6 @@ internal static class Rooms {
         var shell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
         var args = "-NoProfile -NonInteractive -Command \"[Console]::OutputEncoding=[Text.Encoding]::UTF8; (Get-AppxPackage OpenAI.Codex | Select-Object -First 1).InstallLocation\"";
         var info = Hidden(shell, args);
-        info.StandardOutputEncoding = Encoding.UTF8;
         using (var probe = Process.Start(info)) {
             var location = probe.StandardOutput.ReadToEndAsync();
             probe.BeginErrorReadLine();
@@ -121,37 +117,55 @@ internal static class Rooms {
     static void StopService() {
         Process current = service;
         service = null;
+        suppressNodeExit = true;
         if (current == null) return;
         try {
             if (!current.HasExited) {
                 try { current.StandardInput.Close(); } catch (Exception) {}
                 if (!current.WaitForExit(5000)) {
                     try { current.Kill(); } catch (Exception) {}
+                    try { current.WaitForExit(1500); } catch (Exception) {}
                 }
             }
         } catch (Exception) {}
         try { current.Dispose(); } catch (Exception) {}
     }
 
-    static string TextFile(string path) {
-        try { return File.ReadAllText(path, Encoding.UTF8); }
-        catch (Exception) { return ""; }
-    }
-
-    static void ApplyEnv(ProcessStartInfo info, string runtime, string[] args) {
+    static void ApplyEnv(ProcessStartInfo info, string runtime) {
         info.EnvironmentVariables["ROOMS_UI_CULTURE"] = System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName;
         info.EnvironmentVariables["PATH"] = Environment.GetEnvironmentVariable("PATH") + ";" + runtime;
     }
 
+    static void ShowNodeExitNotice() {
+        if (shuttingDown || suppressNodeExit) return;
+        Form form = activeForm;
+        if (form == null || form.IsDisposed) return;
+        bool exited;
+        lock (stateLock) exited = nodeExited;
+        if (!exited) return;
+        nodeExitNoticeShown = true;
+        shuttingDown = true;
+        try {
+            MessageBox.Show(form, "工作台服务已意外停止（可能端口被占用或运行环境异常）。请查看 .tmp\\host.log 后重新打开 Rooms。", "Rooms", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        } catch (Exception) {}
+        try { form.Close(); } catch (Exception) {}
+    }
+
     static Process StartService(string node, string runtime, string args, string webviewProfile, string bootstrap) {
         var info = Hidden(node, args);
-        ApplyEnv(info, runtime, new string[0]);
+        ApplyEnv(info, runtime);
         if (!String.IsNullOrEmpty(webviewProfile)) {
             info.EnvironmentVariables["ROOMS_WEBVIEW_PROFILE"] = webviewProfile;
             info.EnvironmentVariables["ROOMS_WEBVIEW_PARENT_PID"] = Process.GetCurrentProcess().Id.ToString();
             info.EnvironmentVariables["ROOMS_WEBVIEW_BOOTSTRAP"] = bootstrap ?? "";
         }
         lastErrors.Length = 0;
+        suppressNodeExit = false;
+        nodeExitNoticeShown = false;
+        lock (stateLock) {
+            nodeExited = false;
+            nodeExitCode = 0;
+        }
         var process = new Process { StartInfo = info, EnableRaisingEvents = true };
         process.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e) {
             if (e.Data == null) return;
@@ -159,6 +173,18 @@ internal static class Rooms {
                 lastErrors.AppendLine(e.Data);
                 if (lastErrors.Length > 6000) lastErrors.Remove(0, lastErrors.Length - 4000);
             }
+        };
+        process.Exited += delegate(object sender, EventArgs e) {
+            lock (stateLock) {
+                nodeExited = true;
+                try { nodeExitCode = process.ExitCode; } catch (Exception) {}
+            }
+            if (suppressNodeExit) return;
+            Form form = activeForm;
+            if (form == null || form.IsDisposed) return;
+            try {
+                if (form.IsHandleCreated) form.BeginInvoke(new Action(ShowNodeExitNotice));
+            } catch (Exception) {}
         };
         process.Start();
         process.BeginErrorReadLine();
@@ -210,7 +236,8 @@ internal static class Rooms {
         return line != null && line.StartsWith("http://127.0.0.1:", StringComparison.Ordinal);
     }
 
-    static bool RunWebView2(string node, string runtime) {
+    // 0 = normal exit, 1 = failed (message already shown, do not fallback), 2 = fallback to Edge allowed
+    static int RunWebView2(string node, string runtime) {
         string url = null;
         shuttingDown = false;
         string userData = Path.Combine(Root, ".tmp", "webview-" + Process.GetCurrentProcess().Id);
@@ -219,34 +246,37 @@ internal static class Rooms {
             service = StartService(node, runtime, "src/server.ts --webview", userData, bootstrap);
             Task<string> first = service.StandardOutput.ReadLineAsync();
             if (!first.Wait(20000)) {
-                try { service.Kill(); } catch (Exception) {}
+                StopService();
                 Fail("工作台启动超时，请检查解压目录的写入权限和磁盘空间后重试。");
-                return true;
+                return 1;
             }
             url = first.Result;
             if (!IsHttpUrl(url) || !url.EndsWith("/#" + bootstrap, StringComparison.OrdinalIgnoreCase)) {
                 string detail = ErrorSummary();
                 StopService();
                 Fail("工作台未能启动。" + (detail.Length > 0 ? "\n\n" + detail : "") + "\n\n请检查解压目录的写入权限和剩余磁盘空间，再重新启动。");
-                return true;
+                return 1;
             }
-            // Drain any later stdout lines so the child never blocks on a full pipe.
             var drain = Task.Run(async delegate {
-                try { while (await service.StandardOutput.ReadLineAsync() != null) {} } catch (Exception) {}
+                try {
+                    Process child = service;
+                    if (child != null) while (await child.StandardOutput.ReadLineAsync() != null) {}
+                } catch (Exception) {}
             });
         } catch (Exception) {
             StopService();
             Fail("无法启动工作台服务。请将完整文件夹解压到可写的本地目录后重试。");
-            return true;
+            return 1;
         }
 
         bool ready = false;
+        bool initFailedFromWebview = false;
         string initError = null;
         Form form = null;
         WebView2 view = null;
+        int reloadAttempts = 0;
         try {
             Directory.CreateDirectory(userData);
-            CoreWebView2Environment environment = CoreWebView2Environment.CreateAsync(null, userData).GetAwaiter().GetResult();
             form = new Form();
             form.Text = "Rooms · 本地 AI 编程协作工作台";
             form.Width = 1440;
@@ -259,24 +289,55 @@ internal static class Rooms {
             view.Dock = DockStyle.Fill;
             view.DefaultBackgroundColor = Color.White;
             form.Controls.Add(view);
+            activeForm = form;
 
-            Process nodeService = service;
             form.FormClosing += delegate(object sender, FormClosingEventArgs e) { shuttingDown = true; };
-            if (nodeService != null) {
-                nodeService.Exited += delegate(object sender, EventArgs e) {
-                    if (shuttingDown) return;
-                    try {
-                        form.BeginInvoke(new Action(delegate {
-                            if (shuttingDown || form.IsDisposed) return;
-                            MessageBox.Show(form, "工作台服务已意外停止（可能端口被占用或运行环境异常）。请查看 .tmp\\host.log 后重新打开 Rooms。", "Rooms", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                            form.Close();
-                        }));
-                    } catch (Exception) {}
-                };
-            }
-            form.Shown += async delegate(object sender, EventArgs e) {
+            form.FormClosed += delegate(object sender, FormClosedEventArgs e) {
+                shuttingDown = true;
+                if (Object.ReferenceEquals(activeForm, form)) activeForm = null;
+                try { if (view != null) view.Dispose(); } catch (Exception) {}
+                suppressNodeExit = true;
+                StopService();
                 try {
-                    await view.EnsureCoreWebView2Async(environment);
+                    Thread.Sleep(500);
+                    if (Directory.Exists(userData)) Directory.Delete(userData, true);
+                } catch (Exception) {}
+            };
+
+            form.Shown += async delegate(object sender, EventArgs e) {
+                System.Windows.Forms.Timer watchdog = new System.Windows.Forms.Timer();
+                watchdog.Interval = 30000;
+                watchdog.Tick += delegate(object s3, EventArgs e3) {
+                    watchdog.Stop();
+                    if (ready || shuttingDown) return;
+                    initFailedFromWebview = true;
+                    initError = "独立窗口初始化或加载超时（30 秒）。";
+                    try { form.Close(); } catch (Exception) {}
+                };
+                try {
+                    bool exited;
+                    lock (stateLock) exited = nodeExited;
+                    if (exited) {
+                        ShowNodeExitNotice();
+                        return;
+                    }
+                    watchdog.Start();
+                    Task<CoreWebView2Environment> envTask = CoreWebView2Environment.CreateAsync(null, userData);
+                    if (await Task.WhenAny(envTask, Task.Delay(30000)) != envTask) {
+                        initFailedFromWebview = true;
+                        initError = "创建 WebView2 环境超时（30 秒）。";
+                        try { form.Close(); } catch (Exception) {}
+                        return;
+                    }
+                    CoreWebView2Environment environment = await envTask;
+                    Task ensureTask = view.EnsureCoreWebView2Async(environment);
+                    if (await Task.WhenAny(ensureTask, Task.Delay(30000)) != ensureTask) {
+                        initFailedFromWebview = true;
+                        initError = "初始化 WebView2 控件超时（30 秒）。";
+                        try { form.Close(); } catch (Exception) {}
+                        return;
+                    }
+                    await ensureTask;
                     CoreWebView2 core = view.CoreWebView2;
                     core.Settings.IsStatusBarEnabled = false;
                     core.Settings.AreDefaultContextMenusEnabled = true;
@@ -293,59 +354,87 @@ internal static class Rooms {
                     core.ProcessFailed += delegate(object s2, CoreWebView2ProcessFailedEventArgs e2) {
                         try {
                             form.BeginInvoke(new Action(delegate {
-                                if (form.IsDisposed) return;
+                                if (form.IsDisposed || shuttingDown) return;
                                 if (e2.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited) {
-                                    MessageBox.Show(form, "窗口渲染进程已退出。工作台数据已保存，正在重新载入界面。", "Rooms", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                                    try { core.Reload(); } catch (Exception) { form.Close(); }
+                                    shuttingDown = true;
+                                    try {
+                                        MessageBox.Show(form, "界面内核进程已退出。工作台数据已保存，请重新打开 Rooms。", "Rooms", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                                    } catch (Exception) {}
+                                    try { form.Close(); } catch (Exception) {}
+                                    return;
+                                }
+                                reloadAttempts++;
+                                if (reloadAttempts <= 3) {
+                                    try { core.Reload(); } catch (Exception) { try { form.Close(); } catch (Exception) {} }
                                 } else {
-                                    try { core.Reload(); } catch (Exception) {}
+                                    shuttingDown = true;
+                                    try {
+                                        MessageBox.Show(form, "界面多次异常退出，请重新打开 Rooms。", "Rooms", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                                    } catch (Exception) {}
+                                    try { form.Close(); } catch (Exception) {}
                                 }
                             }));
                         } catch (Exception) {}
                     };
                     core.NavigationCompleted += delegate(object s2, CoreWebView2NavigationCompletedEventArgs e2) {
-                        if (!e2.IsSuccess && !ready) {
+                        if (ready) return;
+                        if (!e2.IsSuccess) {
+                            initFailedFromWebview = true;
                             initError = "独立窗口无法载入工作台界面（" + e2.WebErrorStatus + "）。";
                             try { form.Close(); } catch (Exception) {}
                         }
                     };
+                    core.WebMessageReceived += delegate(object s2, CoreWebView2WebMessageReceivedEventArgs e2) {
+                        try {
+                            if (ready) return;
+                            string msg = e2.TryGetWebMessageAsString();
+                            string source = e2.Source ?? "";
+                            if (msg == "rooms-ready" && source.StartsWith("http://127.0.0.1:", StringComparison.OrdinalIgnoreCase)) {
+                                ready = true;
+                                watchdog.Stop();
+                            }
+                        } catch (Exception) {}
+                    };
                     core.Navigate(url);
-                    ready = true;
                 } catch (Exception ex) {
+                    initFailedFromWebview = true;
                     initError = ex.Message;
                     try { form.Close(); } catch (Exception) {}
                 }
             };
-            form.FormClosed += delegate(object sender, FormClosedEventArgs e) {
-                try { if (view != null) view.Dispose(); } catch (Exception) {}
-                StopService();
-                try {
-                    Thread.Sleep(700);
-                    if (Directory.Exists(userData)) Directory.Delete(userData, true);
-                } catch (Exception) {}
-            };
             Application.Run(form);
         } catch (Exception ex) {
+            initFailedFromWebview = true;
             initError = ex.Message;
             try { if (form != null) form.Close(); } catch (Exception) {}
-        }
-        if (!ready) {
-            if (initError != null) Log("WebView2 初始化失败：" + initError);
+        } finally {
+            if (Object.ReferenceEquals(activeForm, form)) activeForm = null;
+            try { if (form != null) form.Dispose(); } catch (Exception) {}
+            suppressNodeExit = true;
             StopService();
-            // Fall back to the classic browser launcher (Edge) if WebView2 cannot initialize.
-            return false;
+            try {
+                if (Directory.Exists(userData)) {
+                    Thread.Sleep(300);
+                    Directory.Delete(userData, true);
+                }
+            } catch (Exception) {}
         }
+        if (initFailedFromWebview) {
+            Log("WebView2 初始化或加载失败：" + (initError ?? ""));
+            return 2;
+        }
+        if (nodeExitNoticeShown) return 1;
         if (initError != null) {
             Fail(initError);
-            return true;
+            return 2;
         }
-        return true;
+        return 0;
     }
 
     static int RunLegacy(string node, string runtime) {
         try {
             var info = Hidden(node, "src/server.ts --desktop");
-            ApplyEnv(info, runtime, new string[0]);
+            ApplyEnv(info, runtime);
             using (var legacy = Process.Start(info)) {
                 legacy.BeginOutputReadLine();
                 string message = "工作台意外停止。请检查解压目录的写入权限和剩余磁盘空间，再重新启动。\n\nRooms stopped unexpectedly. Check write permissions and free disk space.";
@@ -388,7 +477,9 @@ internal static class Rooms {
             try { LocateCodex(); } catch (Exception) {}
             CleanupOldProfiles();
             if (HasWebView2Runtime() && PrepareLoader()) {
-                if (RunWebView2(node, runtime)) return 0;
+                int result = RunWebView2(node, runtime);
+                if (result == 0) return 0;
+                if (result == 1) return 1;
             }
             return RunLegacy(node, runtime);
         } catch (Exception) {

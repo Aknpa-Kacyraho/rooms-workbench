@@ -33,10 +33,16 @@ export async function ownsConnection(pid: number, clientPort: number, port: numb
 }
 
 export async function ownsWebviewConnection(profile: string, parentPid: number, clientPort: number, port: number) {
-  if (!profile) return false
+  if (!profile || !Number.isSafeInteger(parentPid) || parentPid <= 0) return false
   const system = join(process.env.SystemRoot!, "System32")
   const opts = { windowsHide: true, timeout: 6000, maxBuffer: 4194304 }
-  const { stdout } = await run(join(system, "netstat.exe"), ["-ano", "-p", "tcp"], opts)
+  let stdout = ""
+  try {
+    const result = await run(join(system, "netstat.exe"), ["-ano", "-p", "tcp"], opts)
+    stdout = result.stdout || ""
+  } catch {
+    return false
+  }
   const connection = stdout
     .split("\n")
     .map((line) => line.trim().split(/\s+/))
@@ -79,9 +85,10 @@ export async function ownsWebviewConnection(profile: string, parentPid: number, 
   if (head.name !== "msedgewebview2.exe") return false
   const wanted = profile.replace(/[\\/]+$/, "").toLowerCase()
   if (!wanted) return false
-  const profilePattern = new RegExp('--user-data-dir="?' + wanted.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + '(?:[\\\\/"]|$)')
-  if (!profilePattern.test(head.command)) return false
-  if (parentPid > 0 && !rows.some((row) => row.id === parentPid)) return false
+  const match = head.command.match(/--user-data-dir=(?:"([^"]+)"|(\S+))/)
+  const actual = (match?.[1] || match?.[2] || "").replace(/[\\/]+$/, "").toLowerCase()
+  if (actual !== wanted && actual !== wanted + "\\ebwebview" && actual !== wanted + "/ebwebview") return false
+  if (!rows.some((row) => row.id === parentPid)) return false
   return true
 }
 

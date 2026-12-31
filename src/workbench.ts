@@ -489,7 +489,8 @@ export class Workbench implements AgentAdapter {
           break
         } catch (err) {
           const delay = this.retryDelays[attempt]
-          if (delay === undefined || !retryableFailure(err) || controller.signal.aborted || !this.valid(e)) throw err
+          const retryable = retryableFailure(err) && !String(runtime).startsWith("api-")
+          if (delay === undefined || !retryable || controller.signal.aborted || !this.valid(e)) throw err
           job.preview =
             "请求受限，等待自动重试 " +
             (attempt + 1) +
