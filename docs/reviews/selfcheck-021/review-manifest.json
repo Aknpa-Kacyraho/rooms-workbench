@@ -1,0 +1,64 @@
+{
+  "schema_version": "1.0",
+  "generated_at": "2026-12-31T08:55:11.603Z",
+  "repo_root": "D:/Works/Rcodex/Rooms",
+  "base_sha": "b862eaef7248404a768b5d16867dac151efb60bc",
+  "candidate_sha": "fb60a18068cc1b5959d228d7f4e319c40ec60bd3",
+  "base_subject": "Rooms 0.18.2：统一 Codex / DeepSeek Harness / OpenCode 图标画风",
+  "candidate_subject": "Rooms 0.21.1：WebView2 异步启动状态机、操作令牌与响应契约加固",
+  "worktree_status": [
+    "?? docs/reviews/"
+  ],
+  "diff": {
+    "sha256": "3c11038db62b515f088ebdbb74c5ac5cd0356a896a128d52c64ba9097cd1a2b4",
+    "bytes": 643192,
+    "stat": "README.md                                          |   8 +-\n README.zh-CN.md                                    |   8 +-\n docs/changelog.zh-CN.md                            |  37 +\n docs/guide.zh-CN.md                                |  55 +-\n package.json                                       |   2 +-\n scripts/Rooms.cs                                   | 447 ++++++++++-\n scripts/build-desktop.ps1                          |   8 +-\n scripts/webview2/LICENSE.txt                       |  27 +\n scripts/webview2/Microsoft.Web.WebView2.Core.dll   | Bin 0 -> 703840 bytes\n .../webview2/Microsoft.Web.WebView2.WinForms.dll   | Bin 0 -> 38792 bytes\n scripts/webview2/NOTICE.txt                        |  85 +++\n scripts/webview2/WebView2Loader.dll                | Bin 0 -> 195424 bytes\n src/api-agent.ts                                   | 690 +++++++++++++++++\n src/api-fetch.ts                                   |  22 +\n src/api.ts                                         | 293 ++++++++\n src/blueprint.ts                                   |   4 +-\n src/cli.ts                                         | 827 +++++++++++++++++++--\n src/desktop.ts                                     |  60 ++\n src/flow.ts                                        |   8 +-\n src/protocol.ts                                    |   4 +-\n src/server.ts                                      |  49 +-\n src/types.ts                                       |   2 +-\n src/workbench.ts                                   | 117 ++-\n test/agents.test.ts                                | 461 ++++++++++++\n test/api.test.ts                                   | 549 ++++++++++++++\n web/app.js                                         | 426 ++++++++++-\n web/controls.js                                    |  12 +-\n web/i18n-controls.js                               |   2 +-\n web/i18n-main.js                                   |  35 +-\n web/index.html                                     |   2 +-\n web/style.css                                      | 165 ++++\n web/team.js                                        |  58 +-\n ...75\\277\\347\\224\\250\\350\\257\\264\\346\\230\\216.txt\" |   8 +-\n 33 files changed, 4278 insertions(+), 193 deletions(-)",
+    "changed_files": [
+      "README.md",
+      "README.zh-CN.md",
+      "docs/changelog.zh-CN.md",
+      "docs/guide.zh-CN.md",
+      "package.json",
+      "scripts/Rooms.cs",
+      "scripts/build-desktop.ps1",
+      "scripts/webview2/LICENSE.txt",
+      "scripts/webview2/Microsoft.Web.WebView2.Core.dll",
+      "scripts/webview2/Microsoft.Web.WebView2.WinForms.dll",
+      "scripts/webview2/NOTICE.txt",
+      "scripts/webview2/WebView2Loader.dll",
+      "src/api-agent.ts",
+      "src/api-fetch.ts",
+      "src/api.ts",
+      "src/blueprint.ts",
+      "src/cli.ts",
+      "src/desktop.ts",
+      "src/flow.ts",
+      "src/protocol.ts",
+      "src/server.ts",
+      "src/types.ts",
+      "src/workbench.ts",
+      "test/agents.test.ts",
+      "test/api.test.ts",
+      "web/app.js",
+      "web/controls.js",
+      "web/i18n-controls.js",
+      "web/i18n-main.js",
+      "web/index.html",
+      "web/style.css",
+      "web/team.js",
+      "\"\\344\\275\\277\\347\\224\\250\\350\\257\\264\\346\\230\\216.txt\""
+    ]
+  },
+  "tests": [
+    {
+      "path": "D:\\Works\\Rcodex\\Rooms\\docs\\reviews\\selfcheck-021\\test-full-r3.log",
+      "bytes": 13433,
+      "sha256": "54a2be9e6d64841c6544b551537be6dbfd94d0c2abf4d737474ff73a0c60cc99"
+    }
+  ],
+  "packet": {
+    "path": "D:\\Works\\Rcodex\\Rooms\\docs\\reviews\\selfcheck-021\\packet-round3.md",
+    "bytes": 10889,
+    "sha256": "48c53efa83ab9768b59320c9fb97ee30d4659297f20e3ace617068d61d5c7e83"
+  }
+}

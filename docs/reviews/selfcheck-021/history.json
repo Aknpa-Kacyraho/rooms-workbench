@@ -1,0 +1,268 @@
+{
+  "directory": "D:\\Works\\Rcodex\\Rooms\\docs\\reviews\\selfcheck-021",
+  "rounds": [
+    {
+      "round": 1,
+      "file": "round-1-response.md",
+      "decision": "CHANGES_REQUESTED",
+      "source": "json",
+      "json_status": "VALID_REVIEW",
+      "run_id": "ARL-eb25d3c6-b2a8-486a-a978-7f0a9008470d",
+      "candidate_sha": "8a33e854a62215a6094a5905d6741a5d907765da",
+      "findings": [
+        {
+          "id": "F-001",
+          "severity": "P1",
+          "blocking": true
+        },
+        {
+          "id": "F-002",
+          "severity": "P1",
+          "blocking": true
+        },
+        {
+          "id": "F-003",
+          "severity": "P1",
+          "blocking": true
+        },
+        {
+          "id": "F-004",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-005",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-006",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-007",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-008",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-009",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-010",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-011",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-012",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-013",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-014",
+          "severity": "P3",
+          "blocking": false
+        },
+        {
+          "id": "F-015",
+          "severity": "P2",
+          "blocking": false
+        }
+      ],
+      "chars": 16351
+    },
+    {
+      "round": 2,
+      "file": "round-2-response.md",
+      "decision": "CHANGES_REQUESTED",
+      "source": "json",
+      "json_status": "VALID_REVIEW",
+      "run_id": "ARL-84778c6f-00ce-459a-8beb-8efabb306e9c",
+      "candidate_sha": "9081487f64848c3a8b7b0eafbb04800b9f1c0c30",
+      "findings": [
+        {
+          "id": "F-016",
+          "severity": "P1",
+          "blocking": true
+        },
+        {
+          "id": "F-017",
+          "severity": "P1",
+          "blocking": true
+        },
+        {
+          "id": "F-018",
+          "severity": "P1",
+          "blocking": true
+        },
+        {
+          "id": "F-019",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-020",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-021",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-022",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-023",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-024",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-025",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-026",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-027",
+          "severity": "P3",
+          "blocking": false
+        },
+        {
+          "id": "F-028",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-029",
+          "severity": "P2",
+          "blocking": false
+        }
+      ],
+      "chars": 17169
+    },
+    {
+      "round": 3,
+      "file": "round-3-response.md",
+      "decision": "APPROVE",
+      "source": "json",
+      "json_status": "VALID_REVIEW",
+      "run_id": "ARL-e5acf665-ce19-42a7-b866-17597e54a459",
+      "candidate_sha": "fb60a18068cc1b5959d228d7f4e319c40ec60bd3",
+      "findings": [
+        {
+          "id": "F-030",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-031",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-032",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-033",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-034",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-035",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-036",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-037",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-038",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-039",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-040",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-041",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-042",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-043",
+          "severity": "P2",
+          "blocking": false
+        },
+        {
+          "id": "F-044",
+          "severity": "P3",
+          "blocking": false
+        },
+        {
+          "id": "F-045",
+          "severity": "P3",
+          "blocking": false
+        }
+      ],
+      "chars": 18260
+    }
+  ],
+  "finalDecision": "APPROVE",
+  "generatedAt": "2026-12-31T08:58:32.444Z"
+}

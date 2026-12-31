@@ -1,0 +1,163 @@
+{
+  "schema_version": "1.0",
+  "review_run_id": "ARL-eb25d3c6-b2a8-486a-a978-7f0a9008470d",
+  "candidate_sha": "8a33e854a62215a6094a5905d6741a5d907765da",
+  "repo": "D:\\Works\\Rcodex\\Rooms",
+  "findings": [
+    {
+      "id": "F-001",
+      "severity": "P1",
+      "file": "web/app.js",
+      "location": "guardUi(), api(), act()",
+      "status": "NEEDS_EVIDENCE",
+      "reason": "LOCATION_NOT_FOUND",
+      "line_excerpt": "",
+      "evidence_matches": []
+    },
+    {
+      "id": "F-002",
+      "severity": "P1",
+      "file": "web/app.js",
+      "location": "api() AbortController 超时处理",
+      "status": "NEEDS_EVIDENCE",
+      "reason": "LOCATION_NOT_FOUND",
+      "line_excerpt": "",
+      "evidence_matches": []
+    },
+    {
+      "id": "F-003",
+      "severity": "P1",
+      "file": "src/api-agent.ts",
+      "location": "insidePath(), writeFileTool(), editFileTool()",
+      "status": "NEEDS_EVIDENCE",
+      "reason": "LOCATION_NOT_FOUND",
+      "line_excerpt": "",
+      "evidence_matches": []
+    },
+    {
+      "id": "F-004",
+      "severity": "P2",
+      "file": "src/api-agent.ts",
+      "location": "runCommandTool()",
+      "status": "NEEDS_EVIDENCE",
+      "reason": "LOCATION_NOT_FOUND",
+      "line_excerpt": "",
+      "evidence_matches": []
+    },
+    {
+      "id": "F-005",
+      "severity": "P2",
+      "file": "src/api-agent.ts",
+      "location": "runCommandTool(), killTree()",
+      "status": "NEEDS_EVIDENCE",
+      "reason": "LOCATION_NOT_FOUND",
+      "line_excerpt": "",
+      "evidence_matches": []
+    },
+    {
+      "id": "F-006",
+      "severity": "P2",
+      "file": "src/api-agent.ts",
+      "location": "postJson()",
+      "status": "NEEDS_EVIDENCE",
+      "reason": "LOCATION_NOT_FOUND",
+      "line_excerpt": "",
+      "evidence_matches": []
+    },
+    {
+      "id": "F-007",
+      "severity": "P2",
+      "file": "src/api-agent.ts",
+      "location": "apiFailure(), 工具不支持降级判定",
+      "status": "NEEDS_EVIDENCE",
+      "reason": "LOCATION_NOT_FOUND",
+      "line_excerpt": "",
+      "evidence_matches": []
+    },
+    {
+      "id": "F-008",
+      "severity": "P2",
+      "file": "src/desktop.ts",
+      "location": "ownsWebviewConnection()",
+      "status": "NEEDS_EVIDENCE",
+      "reason": "LOCATION_NOT_FOUND",
+      "line_excerpt": "",
+      "evidence_matches": []
+    },
+    {
+      "id": "F-009",
+      "severity": "P2",
+      "file": "scripts/Rooms.cs",
+      "location": "WebView2 宿主启动、退出、CleanupOldProfiles()",
+      "status": "NEEDS_EVIDENCE",
+      "reason": "LOCATION_NOT_FOUND",
+      "line_excerpt": "",
+      "evidence_matches": []
+    },
+    {
+      "id": "F-010",
+      "severity": "P2",
+      "file": "web/app.js",
+      "location": "api() 响应解析",
+      "status": "NEEDS_EVIDENCE",
+      "reason": "LOCATION_NOT_FOUND",
+      "line_excerpt": "",
+      "evidence_matches": []
+    },
+    {
+      "id": "F-011",
+      "severity": "P2",
+      "file": "src/api-agent.ts",
+      "location": "API 会话历史与协议适配",
+      "status": "NEEDS_EVIDENCE",
+      "reason": "LOCATION_NOT_FOUND",
+      "line_excerpt": "",
+      "evidence_matches": []
+    },
+    {
+      "id": "F-012",
+      "severity": "P2",
+      "file": "src/workbench.ts",
+      "location": "运行时注册表、API provider 配置、snapshot",
+      "status": "NEEDS_EVIDENCE",
+      "reason": "LOCATION_NOT_FOUND",
+      "line_excerpt": "",
+      "evidence_matches": []
+    },
+    {
+      "id": "F-013",
+      "severity": "P2",
+      "file": "src/workbench.ts",
+      "location": "apiSaveProvider, apiDeleteProvider",
+      "status": "NEEDS_EVIDENCE",
+      "reason": "LOCATION_NOT_FOUND",
+      "line_excerpt": "",
+      "evidence_matches": []
+    },
+    {
+      "id": "F-014",
+      "severity": "P3",
+      "file": "src/cli.ts",
+      "location": "自定义 Agent manifest 与适配器契约",
+      "status": "NEEDS_EVIDENCE",
+      "reason": "LOCATION_NOT_FOUND",
+      "line_excerpt": "",
+      "evidence_matches": []
+    },
+    {
+      "id": "F-015",
+      "severity": "P2",
+      "file": "src/api.ts",
+      "location": "API provider 凭据存储与诊断边界",
+      "status": "NEEDS_EVIDENCE",
+      "reason": "LOCATION_NOT_FOUND",
+      "line_excerpt": "",
+      "evidence_matches": []
+    }
+  ],
+  "summary": {
+    "verified": 0,
+    "needs_evidence": 15,
+    "rejected": 0
+  }
+}
