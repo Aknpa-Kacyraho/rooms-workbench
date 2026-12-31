@@ -226,10 +226,12 @@ function runCommandTool(args: any): Promise<string> {
     let output = ""
     let finished = false
     let timedOut = false
-    const append = (chunk: Buffer | string) => {
-      output += chunk.toString()
+    const append = (chunk: string) => {
+      output += chunk
       if (output.length > 240000) output = output.slice(-120000)
     }
+    if (child.stdout) child.stdout.setEncoding("utf8")
+    if (child.stderr) child.stderr.setEncoding("utf8")
     const killTree = () => {
       if (!child.pid) return
       if (win)

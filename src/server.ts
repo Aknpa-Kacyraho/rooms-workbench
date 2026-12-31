@@ -7,7 +7,7 @@ import { spawn } from "node:child_process"
 import { Workbench } from "./workbench.ts"
 import { RoomError } from "./service.ts"
 
-import { launchDesktop, ownsConnection } from "./desktop.ts"
+import { launchDesktop, ownsConnection, ownsWebviewConnection } from "./desktop.ts"
 
 const desktop = process.argv.includes("--desktop")
 const webview = process.argv.includes("--webview")
@@ -65,6 +65,17 @@ const server = createServer(async (req, res) => {
           if (!pid || !req.socket.remotePort || !(await ownsConnection(pid, req.socket.remotePort, port))) {
             res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" })
             return res.end("无法验证桌面窗口，请关闭后重试或改用网页启动器。")
+          }
+        } else {
+          const profile = process.env.ROOMS_WEBVIEW_PROFILE || ""
+          const parentPid = Number(process.env.ROOMS_WEBVIEW_PARENT_PID || 0)
+          if (
+            !profile ||
+            !req.socket.remotePort ||
+            !(await ownsWebviewConnection(profile, parentPid, req.socket.remotePort, port).catch(() => false))
+          ) {
+            res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" })
+            return res.end("无法验证独立窗口，请关闭后重新打开 Rooms。")
           }
         }
         res.setHeader("Set-Cookie", "roomsDesktop=" + key + "; Path=/api; HttpOnly; SameSite=Strict")

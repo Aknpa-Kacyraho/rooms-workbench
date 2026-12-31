@@ -196,6 +196,7 @@ async function checkProject() {
     run = d.run.id,
     version = d.flow.version
   busy = true
+  busyAt = Date.now()
   modal("检查交付", "<p>正在检查文件与验证结果，请保留窗口。</p>" + btn("stopCheck", "停止验证", "", "line"))
   try {
     const next = await api("checkProject", { run, version })
@@ -210,6 +211,7 @@ async function checkProject() {
     }
   } finally {
     busy = false
+    busyAt = 0
   }
 }
 async function treeAction(op) {

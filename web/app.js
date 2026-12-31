@@ -164,15 +164,24 @@ function put(id, v) {
   }
 }
 async function api(op, fields = {}) {
-  const timeoutMs = op === "state" ? 15000 : op === "apiFetchModels" ? 65000 : 120000
-  const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs)
+  const timeoutMs =
+    op === "state"
+      ? 15000
+      : op === "apiFetchModels"
+        ? 65000
+        : op === "checkProject"
+          ? 0
+          : op === "startFlow" || op === "confirmFlow"
+            ? 600000
+            : 120000
+  const ctrl = timeoutMs > 0 ? new AbortController() : null
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null
   try {
     const res = await fetch("/api", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Rooms": key },
       body: JSON.stringify({ op, room, ...fields }),
-      signal: ctrl.signal,
+      ...(ctrl ? { signal: ctrl.signal } : {}),
     })
     const result = await res.json().catch(() => ({}))
     if (!res.ok) throw Error(result.error || "操作失败，请重试")
@@ -182,7 +191,7 @@ async function api(op, fields = {}) {
     if (e instanceof TypeError) throw Error("无法连接本地工作台，请重新启动 Rooms")
     throw e
   } finally {
-    clearTimeout(timer)
+    if (timer) clearTimeout(timer)
   }
 }
 function guardUi() {
@@ -1138,6 +1147,8 @@ async function uploadFiles(files, source, list) {
       toast(file.name + " 超过 20 MiB")
       continue
     }
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => ctrl.abort(), 120000)
     try {
       const res = await fetch("/api/upload", {
         method: "POST",
@@ -1148,12 +1159,15 @@ async function uploadFiles(files, source, list) {
           "x-name": encodeURIComponent(file.name),
         },
         body: file,
+        signal: ctrl.signal,
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw Error(data.error || "上传失败")
       list.push({ name: data.name || file.name, path: data.path, size: data.size ?? file.size })
     } catch (err) {
-      toast(file.name + "：" + err.message)
+      toast(file.name + "：" + (err?.name === "AbortError" ? "上传超时，请重试" : err.message))
+    } finally {
+      clearTimeout(timer)
     }
   }
 }

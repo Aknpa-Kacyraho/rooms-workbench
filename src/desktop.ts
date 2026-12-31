@@ -32,6 +32,57 @@ export async function ownsConnection(pid: number, clientPort: number, port: numb
   return Number(parent.trim()) === pid
 }
 
+export async function ownsWebviewConnection(profile: string, parentPid: number, clientPort: number, port: number) {
+  if (!profile) return false
+  const system = join(process.env.SystemRoot!, "System32")
+  const opts = { windowsHide: true, timeout: 6000, maxBuffer: 4194304 }
+  const { stdout } = await run(join(system, "netstat.exe"), ["-ano", "-p", "tcp"], opts)
+  const connection = stdout
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/))
+    .find(
+      ([protocol, local, remote]) =>
+        protocol === "TCP" && local === "127.0.0.1:" + clientPort && remote === "127.0.0.1:" + port,
+    )
+  const owner = Number(connection?.[4])
+  if (!Number.isSafeInteger(owner) || owner <= 0) return false
+  const script =
+    "$out=@(); $id=" +
+    owner +
+    '; for($i=0;$i -lt 6 -and $id -gt 0;$i++){ $p=Get-CimInstance Win32_Process -Filter "ProcessId=$id"; if(!$p){break}; $cmd=[string]$p.CommandLine; $cmd=$cmd.Replace("|"," "); $out += "$($p.ProcessId)|$($p.Name)|$($p.ParentProcessId)|$cmd"; $id=[int]$p.ParentProcessId }; $out -join "`n"'
+  let text = ""
+  try {
+    const result = await run(
+      join(system, "WindowsPowerShell", "v1.0", "powershell.exe"),
+      ["-NoProfile", "-NonInteractive", "-Command", script],
+      opts,
+    )
+    text = result.stdout || ""
+  } catch {
+    return false
+  }
+  const rows = text
+    .trim()
+    .split(/\r?\n/)
+    .map((line) => {
+      const parts = line.split("|")
+      return {
+        id: Number(parts[0]),
+        name: (parts[1] || "").toLowerCase(),
+        parent: Number(parts[2]),
+        command: parts.slice(3).join("|").toLowerCase(),
+      }
+    })
+    .filter((row) => Number.isFinite(row.id))
+  if (!rows.length) return false
+  const head = rows[0]
+  if (head.name !== "msedgewebview2.exe") return false
+  const wanted = profile.replace(/[\\/]+$/, "").toLowerCase()
+  if (!wanted || !head.command.includes(wanted)) return false
+  if (parentPid > 0 && !rows.some((row) => row.id === parentPid)) return false
+  return true
+}
+
 export function launchDesktop(root: string, origin: string, stop: () => void) {
   const exe = [process.env["ProgramFiles(x86)"], process.env.ProgramFiles, process.env.LOCALAPPDATA]
     .filter(Boolean)

@@ -90,14 +90,30 @@ internal static class Rooms {
         try {
             string dir = Path.Combine(Root, ".tmp");
             Directory.CreateDirectory(dir);
-            File.AppendAllText(Path.Combine(dir, "host.log"), DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + message + "\n");
+            string file = Path.Combine(dir, "host.log");
+            try {
+                var info = new FileInfo(file);
+                if (info.Exists && info.Length > 65536) File.Delete(file);
+            } catch (Exception) {}
+            File.AppendAllText(file, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + message + "\n");
         } catch (Exception) {}
     }
 
     static void CleanupOldProfiles() {
         try {
-            foreach (string dir in Directory.GetDirectories(Path.Combine(Root, ".tmp"), "webview-*"))
+            foreach (string dir in Directory.GetDirectories(Path.Combine(Root, ".tmp"), "webview-*")) {
+                string name = Path.GetFileName(dir);
+                int pid = 0;
+                if (name.StartsWith("webview-", StringComparison.OrdinalIgnoreCase)) int.TryParse(name.Substring(8), out pid);
+                if (pid > 0) {
+                    try {
+                        using (var running = Process.GetProcessById(pid)) {
+                            if (running != null && String.Equals(running.ProcessName, "Rooms", StringComparison.OrdinalIgnoreCase)) continue;
+                        }
+                    } catch (Exception) {}
+                }
                 try { Directory.Delete(dir, true); } catch (Exception) {}
+            }
         } catch (Exception) {}
     }
 
@@ -126,9 +142,13 @@ internal static class Rooms {
         info.EnvironmentVariables["PATH"] = Environment.GetEnvironmentVariable("PATH") + ";" + runtime;
     }
 
-    static Process StartService(string node, string runtime, string args) {
+    static Process StartService(string node, string runtime, string args, string webviewProfile) {
         var info = Hidden(node, args);
         ApplyEnv(info, runtime, new string[0]);
+        if (!String.IsNullOrEmpty(webviewProfile)) {
+            info.EnvironmentVariables["ROOMS_WEBVIEW_PROFILE"] = webviewProfile;
+            info.EnvironmentVariables["ROOMS_WEBVIEW_PARENT_PID"] = Process.GetCurrentProcess().Id.ToString();
+        }
         lastErrors.Length = 0;
         var process = new Process { StartInfo = info, EnableRaisingEvents = true };
         process.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e) {
@@ -192,7 +212,7 @@ internal static class Rooms {
         string url = null;
         string userData = Path.Combine(Root, ".tmp", "webview-" + Process.GetCurrentProcess().Id);
         try {
-            service = StartService(node, runtime, "src/server.ts --webview");
+            service = StartService(node, runtime, "src/server.ts --webview", userData);
             Task<string> first = service.StandardOutput.ReadLineAsync();
             if (!first.Wait(20000)) {
                 try { service.Kill(); } catch (Exception) {}
