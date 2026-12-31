@@ -23,15 +23,30 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path"
 import type { AgentAdapter, DeliveryEnvelope, DeliveryReceipt } from "./adapter.ts"
 import {
   availableMcp,
-  restrictedAvailable,
+  apiProxyEnv,
+  apiRuntimeInfo,
+  configureAgents,
+  configureApis,
+  isRuntime,
+  restrictedSupported,
   detect,
-  names,
   runCli,
+  runtimeList,
+  runtimeName,
   TurnTimeoutError,
   selectionOptions,
   validateSelection,
   type Usage,
 } from "./cli.ts"
+import {
+  apiRuntimeFor,
+  fetchModelsRemote,
+  loadApiProviders,
+  normalizeBaseUrl,
+  normalizeProvider,
+  publicProvider,
+  saveApiProviders,
+} from "./api.ts"
 import { position, validateTree, advance, stats, taskFor } from "./handoff.ts"
 import { captureBaseline, releaseBaseline, type Baseline } from "./diff.ts"
 import { buildPrompt, acceptReply } from "./protocol.ts"
@@ -39,7 +54,6 @@ import { RoomService } from "./service.ts"
 import { RoomStore } from "./store.ts"
 import type { RuntimeKind } from "./types.ts"
 
-const runtimes = Object.keys(names) as RuntimeKind[]
 const RETRY_DELAYS = [15000, 30000, 60000, 120000, 300000]
 type Link = { session: string | null; model: string; login: number }
 type Job = { e: DeliveryEnvelope; controller: AbortController; preview: string; started: number; done: Promise<void> }
@@ -48,6 +62,7 @@ function retryableFailure(err: unknown) {
   return (
     message === "请求受限或额度不足，请检查模型账户" ||
     message === "连接模型服务失败，请检查网络及服务地址" ||
+    message.startsWith("模型服务暂时不可用（HTTP") ||
     /rate.?limit|too many requests|overloaded|temporarily unavailable/i.test(message)
   )
 }
@@ -101,7 +116,9 @@ export class Workbench implements AgentAdapter {
     this.store = db
     this.execute = execute
     this.retryDelays = retryDelays
-    this.tools = Object.fromEntries(runtimes.map((r) => [r, detect(r)]))
+    configureAgents(join(data, "agents"))
+    configureApis(loadApiProviders(data), join(data, "api-sessions"))
+    this.tools = Object.fromEntries(runtimeList().map((r) => [r, detect(r)]))
     this.service = new RoomService(db, this, {
       artifactsDir: join(data, "artifacts"),
       policy: { enforceBudget: true },
@@ -187,7 +204,7 @@ export class Workbench implements AgentAdapter {
     if (
       !Array.isArray(team) ||
       new Set(team).size !== team.length ||
-      team.some((id) => !runtimes.includes(id)) ||
+      team.some((id) => !isRuntime(id)) ||
       (leader && !team.includes(leader as RuntimeKind))
     )
       throw Error("请检查成员与管理者选择")
@@ -223,7 +240,7 @@ export class Workbench implements AgentAdapter {
       )
     const names = new Set<string>()
     for (const m of roster) {
-      if (!runtimes.includes(m.runtime)) throw Error("请选择有效的工具")
+      if (!isRuntime(m.runtime)) throw Error("请选择有效的工具")
       const label = field(m.name, 48)
       if (names.has(label)) throw Error("成员名称不能重复")
       names.add(label)
@@ -245,7 +262,7 @@ export class Workbench implements AgentAdapter {
   }
   private async add(id: string, p: Record<string, any>) {
     const runtime = p.runtime as RuntimeKind
-    if (!runtimes.includes(runtime)) throw Error("请选择有效的工具")
+    if (!isRuntime(runtime)) throw Error("请选择有效的工具")
     const session = field(p.session, 160, true)
     const model = field(p.model, 160, true)
     const effort = field(p.effort, 40, true)
@@ -265,7 +282,7 @@ export class Workbench implements AgentAdapter {
     const member = await this.service.addMember(
       id,
       { runtime, directory: cwd, sessionId: randomUUID() },
-      { name: field(p.name, 48, true) || names[runtime] },
+      { name: field(p.name, 48, true) || runtimeName(runtime) },
     )
     this.store.run(
       "INSERT INTO links VALUES (?,?,?,?,?)",
@@ -653,20 +670,27 @@ export class Workbench implements AgentAdapter {
     const id = rooms.find((r) => r.id === selected)?.id ?? rooms[0]?.id
     const card = pending.find((d) => d.roomId === id && d.category === "stage_acceptance")
     const reviewed = card && this.reviewed(card.stageId!, card.createdAt) ? card.id : null
-    const tools = runtimes.map((runtime) => ({
-      runtime,
-      name: names[runtime],
-      path: this.tools[runtime] || null,
-      restricted: runtime === "codex" || restrictedAvailable(),
-      mcp: availableMcp(runtime),
-      ...selectionOptions(runtime),
-    }))
+    const tools = runtimeList().map((runtime) => {
+      const api = apiRuntimeInfo(runtime)
+      const detected = detect(runtime) || null
+      this.tools[runtime] = detected || undefined
+      return {
+        runtime,
+        name: runtimeName(runtime),
+        path: api ? "内置 API 客户端 · " + api.protocolName : detected,
+        restricted: restrictedSupported(runtime),
+        mcp: availableMcp(runtime),
+        ...(api ? { api: true } : {}),
+        ...selectionOptions(runtime),
+      }
+    })
     const jobs = [...this.jobs.values()]
       .filter((j) => j.e.roomId === id)
       .map((j) => ({ member: j.e.member.id, started: j.started, preview: j.preview }))
     const members = s.listMembers(id, true).map((m) => ({ ...m, ...this.link(m.id), ...position(s, m.id) }))
     return {
       tools,
+      api: { providers: loadApiProviders(this.data).map(publicProvider) },
       rooms,
       activeJobs: this.jobs.size + this.operations.size,
       workspace: this.workspace,
@@ -861,6 +885,48 @@ export class Workbench implements AgentAdapter {
     if (p.op === "deleteTemplate") {
       deleteTemplate(this.store, p.id, p.revision)
       return { templates: listTemplates(this.store) }
+    }
+    if (p.op === "apiFetchModels") {
+      const providers = loadApiProviders(this.data)
+      const existing = typeof p.providerId === "string" ? providers.find((x) => x.id === p.providerId) : undefined
+      const protocol = p.protocol === "anthropic" ? "anthropic" : "openai"
+      const baseUrl = normalizeBaseUrl(typeof p.baseUrl === "string" && p.baseUrl.trim() ? p.baseUrl : existing?.baseUrl)
+      const key = typeof p.apiKey === "string" && p.apiKey.trim() ? p.apiKey.trim() : existing?.apiKey || ""
+      if (key.length > 500 || /[\r\n]/.test(key)) throw Error("API Key 格式不正确")
+      const env: Record<string, string | undefined> = { ...process.env }
+      apiProxyEnv(env)
+      const models = await fetchModelsRemote({ protocol, baseUrl, apiKey: key }, env)
+      return { models }
+    }
+    if (p.op === "apiSaveProvider") {
+      const providers = loadApiProviders(this.data)
+      const raw = p.provider && typeof p.provider === "object" && !Array.isArray(p.provider) ? p.provider : {}
+      const existing = typeof raw.id === "string" && raw.id ? providers.find((x) => x.id === raw.id) : undefined
+      if (typeof raw.id === "string" && raw.id && !existing) throw Error("要编辑的 API 接入不存在，请刷新后重试")
+      if (!existing && providers.length >= 20) throw Error("最多保存 20 个 API 接入")
+      const taken = new Set(providers.filter((x) => x.id !== existing?.id).map((x) => x.id))
+      const provider = normalizeProvider(raw, existing, taken)
+      const next = existing ? providers.map((x) => (x.id === provider.id ? provider : x)) : [...providers, provider]
+      saveApiProviders(this.data, next)
+      configureApis(next, join(this.data, "api-sessions"))
+      return this.snapshot(typeof p.room === "string" && p.room ? p.room : undefined)
+    }
+    if (p.op === "apiDeleteProvider") {
+      const id = field(p.id, 32)
+      const providers = loadApiProviders(this.data)
+      const existing = providers.find((x) => x.id === id)
+      if (!existing) throw Error("API 接入不存在，请刷新后重试")
+      const runtime = apiRuntimeFor(id)
+      const marker = '"runtime":"' + runtime + '"'
+      const used =
+        this.store.get("SELECT id FROM members WHERE runtime=? AND left_at IS NULL LIMIT 1", runtime) ||
+        this.store.get("SELECT room FROM designs WHERE instr(spec, ?) > 0 LIMIT 1", marker) ||
+        this.store.get("SELECT id FROM team_templates WHERE instr(spec, ?) > 0 LIMIT 1", marker)
+      if (used) throw Error("仍有成员或团队设计在使用该 API 接入，请先移除相关成员或把设计改用其他工具")
+      const next = providers.filter((x) => x.id !== id)
+      saveApiProviders(this.data, next)
+      configureApis(next, join(this.data, "api-sessions"))
+      return this.snapshot(typeof p.room === "string" && p.room ? p.room : undefined)
     }
     if (p.op === "createFlow") {
       const spec = normalize(p.spec)

@@ -43,8 +43,34 @@ const runtimeMarks = {
     '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M7 3.4h10a4.6 4.6 0 0 1 4.6 4.6v5.8a4.6 4.6 0 0 1-4.6 4.6h-4.8l-4.1 3.1a1.1 1.1 0 0 1-1.7-.9v-2.4A4.6 4.6 0 0 1 2.4 13.8V8A4.6 4.6 0 0 1 7 3.4Z"/><path d="m7.5 9 3 2.6-3 2.6" fill="none" stroke="var(--av-bg)" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/><rect x="12" y="13.2" width="5.2" height="2.2" rx="1.1" fill="var(--av-bg)"/></svg>',
   "deepseek-harness":
     '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M2 9q6-6 13 1 1-6 7-6-3 3-1 5l-3 2q-1 10-10 7-5-2-6-9z"/><path d="M6 10q4 6 9 4" fill="none" stroke="var(--av-bg)" stroke-width="1.8" stroke-linecap="round"/><circle cx="8" cy="10" r="1.15" fill="var(--av-bg)"/></svg>',
+  "claude-code":
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.8" y="2.8" width="18.4" height="18.4" rx="4.8" fill="currentColor"/><g fill="none" stroke="var(--av-bg)" stroke-width="2.1" stroke-linecap="round"><path d="M12 6.4v11.2M6.4 12h11.2M8.1 8.1l7.8 7.8M15.9 8.1l-7.8 7.8"/></g></svg>',
+  "gemini-cli":
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2.4c.7 5.4 4 8.7 9.4 9.4v.4c-5.5.7-8.7 4-9.4 9.4h-.4c-.7-5.4-4-8.7-9.4-9.4v-.4c5.4-.7 8.7-4 9.4-9.4z"/><path fill="currentColor" d="M18.6 15.8c.2 1.8 1.3 2.9 3.1 3.1v.2c-1.8.2-2.9 1.3-3.1 3.1h-.2c-.2-1.8-1.3-2.9-3.1-3.1v-.2c1.8-.2 2.9-1.3 3.1-3.1z"/></svg>',
+  "qwen-code":
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.8" y="2.8" width="18.4" height="18.4" rx="5.2" fill="currentColor"/><circle cx="11.6" cy="11.4" r="4.5" fill="none" stroke="var(--av-bg)" stroke-width="2.2"/><path d="M14.5 14.3l3.2 3.2" fill="none" stroke="var(--av-bg)" stroke-width="2.2" stroke-linecap="round"/></svg>',
+  "copilot-cli":
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M4.2 10.4c0-4.6 3.6-7.6 7.8-7.6s7.8 3 7.8 7.6c0 6.2-2 9.2-4.4 9.2-1.4 0-2-1.2-2.3-2.6-.2-1-.6-1.6-1.1-1.6s-.9.6-1.1 1.6c-.3 1.4-.9 2.6-2.3 2.6-2.4 0-4.4-3-4.4-9.2Z"/><circle cx="8.8" cy="10.2" r="2.2" fill="var(--av-bg)"/><circle cx="15.2" cy="10.2" r="2.2" fill="var(--av-bg)"/></svg>',
+  "cursor-cli":
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2.3l8.2 4.6v9.8L12 21.7l-8.2-5V6.9z"/><path d="M4.2 7.1 12 11.7l7.8-4.6M12 11.7v9.6" fill="none" stroke="var(--av-bg)" stroke-width="1.8" stroke-linejoin="round"/></svg>',
+  goose:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M17.4 3.4a3.4 3.4 0 0 1 3.2 2.9l.5.2a.8.8 0 0 1 0 1.5l-1.7.5a3.4 3.4 0 0 1-3.3 2.5h-.8v2.6c1.9.9 3.1 2.8 3.1 5 0 2.1-1.6 3.6-3.7 3.6H6.4C4.5 22.2 3 20.7 3 18.7c0-2.7 1.9-4.8 4.6-5.2v-1.8a1 1 0 0 1 1-1h2.2V8.5c0-2.8 2.2-5.1 5-5.1h1.6Z"/><circle cx="17.5" cy="6" r="1.05" fill="var(--av-bg)"/></svg>',
+  _custom:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.6 2.8v4M15.4 2.8v4" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"/><path d="M6.2 6.8h11.6v3.6a5.8 5.8 0 0 1-11.6 0z" fill="currentColor"/><path d="M12 16v5.2" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"/></svg>',
+  _api:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.8" y="2.8" width="18.4" height="18.4" rx="5" fill="currentColor"/><path d="M8 16.4a2.7 2.7 0 0 1-.3-5.38 3.68 3.68 0 0 1 7.16.74 2.42 2.42 0 0 1 .54 4.64z" fill="var(--av-bg)"/></svg>',
 }
-const av = (r) => `<b class="avatar ${r}">${runtimeMarks[r] || "我"}</b>`
+const isApiRuntime = (r) => typeof r === "string" && r.startsWith("api-")
+const av = (r) => {
+  const mark =
+    (Object.hasOwn(runtimeMarks, r) ? runtimeMarks[r] : undefined) ||
+    (isApiRuntime(r)
+      ? runtimeMarks._api
+      : typeof data !== "undefined" && data?.tools?.some((t) => t.runtime === r)
+        ? runtimeMarks._custom
+        : "我")
+  return `<b class="avatar ${esc(r)}${isApiRuntime(r) ? " api" : ""}">${mark}</b>`
+}
 const key = location.hash.slice(1) || sessionStorage.roomsKey
 if (location.hash) {
   sessionStorage.roomsKey = key
@@ -62,7 +88,19 @@ let data,
 const member = (id) => d.members.find((m) => m.id === id)
 const active = () => d.members.filter((m) => !m.leftAt)
 const name = (id) => esc(member(id)?.name || "已离开成员")
-const tool = (r) => data.tools.find((t) => t.runtime === r)
+const tool = (r) =>
+  data.tools.find((t) => t.runtime === r) || {
+    runtime: r,
+    name: r,
+    path: "",
+    restricted: false,
+    mcp: [],
+    models: [],
+    efforts: [],
+    catalog: [],
+    hint: "",
+    freeModel: true,
+  }
 const state = {
   assigned: "已指派",
   paused: "已暂停",
@@ -221,7 +259,7 @@ function render(next) {
   )
   put("#count", String(list.length))
   put("#pending", String(data.rooms.reduce((n, r) => n + r.pending, 0) || ""))
-  put("#connected", data.tools.filter((t) => t.path).length + "/3")
+  put("#connected", data.tools.filter((t) => t.path).length + "/" + data.tools.length)
   if (!key) {
     const foot = $("nav .foot")
     foot.dataset.idle ??= foot.innerHTML.replace("Local workspace", "本地工作台")
@@ -495,6 +533,204 @@ function modal(title, html) {
   else enter($("#dialog"), 0, 6)
   el.scrollTop = 0
   enhanceDirectoryFields($("#dialog"))
+}
+const apiPresets = [
+  { key: "custom", label: "自定义", name: "", protocol: "openai", baseUrl: "" },
+  { key: "openai", label: "OpenAI", name: "OpenAI", protocol: "openai", baseUrl: "https://api.openai.com/v1" },
+  { key: "deepseek", label: "DeepSeek", name: "DeepSeek", protocol: "openai", baseUrl: "https://api.deepseek.com" },
+  { key: "openrouter", label: "OpenRouter", name: "OpenRouter", protocol: "openai", baseUrl: "https://openrouter.ai/api/v1" },
+  { key: "siliconflow", label: "硅基流动 SiliconFlow", name: "SiliconFlow", protocol: "openai", baseUrl: "https://api.siliconflow.cn/v1" },
+  { key: "moonshot", label: "Kimi / Moonshot", name: "Moonshot", protocol: "openai", baseUrl: "https://api.moonshot.cn/v1" },
+  { key: "zhipu", label: "智谱 BigModel", name: "BigModel", protocol: "openai", baseUrl: "https://open.bigmodel.cn/api/paas/v4" },
+  { key: "gemini", label: "Google Gemini（OpenAI 兼容）", name: "Gemini", protocol: "openai", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai" },
+  { key: "anthropic", label: "Anthropic Claude", name: "Anthropic", protocol: "anthropic", baseUrl: "https://api.anthropic.com/v1" },
+  { key: "ollama", label: "Ollama（本地）", name: "Ollama", protocol: "openai", baseUrl: "http://127.0.0.1:11434/v1" },
+]
+function apiSettingsHTML() {
+  const providers = data.api?.providers || []
+  const list = providers.length
+    ? providers
+        .map(
+          (p) =>
+            `<div class="api-row">${av(p.runtime)}<div class="api-meta"><strong>${esc(p.name)} · API</strong><small>${esc(p.protocol === "anthropic" ? "Anthropic" : "OpenAI 兼容")} · ${esc(p.baseUrl)} · ${p.models.length ? p.models.length + " 个模型" : "未获取模型（可手动填写模型）"} · ${p.hasKey ? "密钥已保存（" + esc(p.keyHint) + "）" : "无密钥"}</small></div><span class="api-actions"><button type="button" data-api-edit="${esc(p.id)}">编辑</button><button type="button" data-api-del="${esc(p.id)}">删除</button></span></div>`,
+        )
+        .join("")
+    : `<p class="api-empty">还没有 API 接入。填写服务地址和 API Key，点「保存并获取模型」即可创建第一个。</p>`
+  return `<h3>API 接入（直接调用模型）</h3>
+  <p class="api-intro">不想安装命令行工具时，可以在这里直连模型 API：填写服务地址和 API Key，获取模型列表后保存。保存后工具列表会出现「名称 · API」，在新建房间、快速开始或团队设计中就能像其他工具一样选择模型并指派成员；API 成员由 Rooms 内置代理直接调用模型，使用读写文件、编辑、列目录和执行命令等工具完成任务。</p>
+  <div class="api-list" id="api-list">${list}</div>
+  <form id="api-form" class="api-form" autocomplete="off">
+    <input type="hidden" name="id" value="">
+    <div class="api-form-grid">
+      <label>预设<select name="preset" id="api-preset">${apiPresets.map((p) => `<option value="${p.key}">${esc(p.label)}</option>`).join("")}</select></label>
+      <label>名称<input name="name" maxlength="40" placeholder="例如：DeepSeek" required></label>
+      <label>协议<select name="protocol"><option value="openai">OpenAI 兼容（Chat Completions）</option><option value="anthropic">Anthropic（Messages）</option></select></label>
+      <label>API 地址<input name="baseUrl" maxlength="300" placeholder="https://api.openai.com/v1" required></label>
+      <label>API Key<input name="apiKey" type="password" maxlength="500" placeholder="sk-...（本地服务可留空）" autocomplete="new-password"></label>
+    </div>
+    <label class="choice" id="api-clear-row" hidden><input type="checkbox" name="clearKey"> <span>清除已保存的密钥（改用无密钥的本地服务时勾选）</span></label>
+    <p class="api-hint">密钥只保存在本机 data/api-providers.json，不会回显到页面（仅较长密钥显示尾号）；访问网络时自动沿用系统代理（本地地址直连）。模型列表也可留空后手动填写模型 ID。</p>
+    <div class="api-form-actions">
+      <button type="submit" class="primary" data-api-action="fetch">保存并获取模型</button>
+      <button type="button" data-api-action="save">仅保存</button>
+      <button type="button" data-api-action="cancel" hidden>取消编辑</button>
+      <span id="api-status" role="status"></span>
+    </div>
+    <div id="api-models" class="api-models" hidden></div>
+  </form>`
+}
+function settingsToolsHTML() {
+  return (
+    data.tools
+      .map(
+        (t) =>
+          `<div class="line">${av(t.runtime)}<div>${esc(t.name)}<small>${esc(t.path || "未找到，请配置启动路径")}</small></div></div>`,
+      )
+      .join("") +
+    "<p>已登录 DeepSeek 桌面版时，可在成员详情中选择使用已保存的登录。CLI 工具的登录与密钥由原工具管理；API 接入的密钥只保存在本机，不显示在页面。</p>"
+  )
+}
+function openSettings() {
+  modal(
+    "设置与连接",
+    `<label class="language-setting">界面语言 / Language<select id="ui-language">
+          <option value="system">跟随系统 / System</option>
+          <option value="zh-CN">简体中文</option><option value="en">English</option>
+        </select></label><h3>工具与连接</h3><p>使用本机安装的工具或下方直接接入的 API。检测到程序仅表示可启动，账户和模型连接在实际发消息时验证。</p><div id="settings-tools">` +
+      settingsToolsHTML() +
+      `</div><div id="api-settings">` +
+      apiSettingsHTML() +
+      "</div>",
+  )
+  $("#ui-language").value = uiLanguage.preference
+  bindApiSettings()
+}
+function bindApiSettings() {
+  const root = $("#api-settings")
+  const form = $("#api-form")
+  if (!root || !form) return
+  const providers = data.api?.providers || []
+  const status = $("#api-status")
+  const modelsBox = $("#api-models")
+  let fetchedModels = null
+  const setStatus = (text, kind = "") => {
+    status.textContent = text
+    status.className = kind
+  }
+  const showModels = (models) => {
+    fetchedModels = Array.isArray(models) && models.length ? models : null
+    modelsBox.hidden = !fetchedModels
+    modelsBox.innerHTML = fetchedModels
+      ? `<strong>已获取 ${fetchedModels.length} 个模型（保存后在成员模型下拉中选择）</strong><div class="api-model-tags">${fetchedModels
+          .slice(0, 80)
+          .map((m) => `<span>${esc(m)}</span>`)
+          .join("")}${fetchedModels.length > 80 ? `<span>…等 ${fetchedModels.length} 个</span>` : ""}</div>`
+      : ""
+  }
+  const busy = (on) => {
+    for (const b of form.querySelectorAll("button")) b.disabled = on
+  }
+  const refreshBlock = () => {
+    const toolsBox = $("#settings-tools")
+    if (toolsBox) toolsBox.innerHTML = settingsToolsHTML()
+    root.innerHTML = apiSettingsHTML()
+    bindApiSettings()
+  }
+  const fill = (p) => {
+    form.elements.id.value = p?.id || ""
+    form.elements.preset.value = "custom"
+    form.elements.name.value = p?.name || ""
+    form.elements.protocol.value = p?.protocol || "openai"
+    form.elements.baseUrl.value = p?.baseUrl || ""
+    form.elements.apiKey.value = ""
+    form.elements.apiKey.disabled = false
+    form.elements.apiKey.placeholder = p?.hasKey ? "留空表示保留已保存的密钥（" + p.keyHint + "）" : "sk-...（本地服务可留空）"
+    form.elements.clearKey.checked = false
+    $("#api-clear-row").hidden = !p?.hasKey
+    form.querySelector('[data-api-action="cancel"]').hidden = !p
+    showModels(p?.models || [])
+    setStatus(p ? "正在编辑「" + p.name + "」；密钥留空表示不修改。" : "")
+    form.scrollIntoView({ block: "nearest" })
+  }
+  const payload = () => {
+    const body = {
+      name: form.elements.name.value.trim(),
+      protocol: form.elements.protocol.value,
+      baseUrl: form.elements.baseUrl.value.trim(),
+      apiKey: form.elements.apiKey.value.trim(),
+    }
+    if (form.elements.id.value) body.id = form.elements.id.value
+    if (form.elements.clearKey.checked) body.clearKey = true
+    return body
+  }
+  form.elements.preset.onchange = () => {
+    const preset = apiPresets.find((p) => p.key === form.elements.preset.value)
+    if (!preset || preset.key === "custom" || form.elements.id.value) return
+    form.elements.name.value = preset.name
+    form.elements.protocol.value = preset.protocol
+    form.elements.baseUrl.value = preset.baseUrl
+    setStatus("已填入 " + preset.label + " 预设，请补充 API Key。")
+  }
+  form.onsubmit = async (e) => {
+    e.preventDefault()
+    e.stopPropagation()
+    const body = payload()
+    if (!body.name) return setStatus("请填写 API 名称", "err")
+    if (!body.baseUrl) return setStatus("请填写 API 地址", "err")
+    busy(true)
+    setStatus("正在获取模型列表…")
+    try {
+      const result = await api("apiFetchModels", {
+        protocol: body.protocol,
+        baseUrl: body.baseUrl,
+        apiKey: body.apiKey,
+        providerId: form.elements.id.value || undefined,
+      })
+      showModels(result.models)
+      setStatus("已获取 " + result.models.length + " 个模型，正在保存…")
+      const next = await api("apiSaveProvider", { provider: { ...body, models: result.models } })
+      render(next)
+      toast("API 接入已保存")
+      refreshBlock()
+    } catch (err) {
+      setStatus(err.message, "err")
+      busy(false)
+    }
+  }
+  form.querySelector('[data-api-action="save"]').onclick = async () => {
+    const body = payload()
+    if (!body.name) return setStatus("请填写 API 名称", "err")
+    if (!body.baseUrl) return setStatus("请填写 API 地址", "err")
+    busy(true)
+    setStatus("正在保存…")
+    try {
+      const provider = { ...body }
+      if (fetchedModels) provider.models = fetchedModels
+      const next = await api("apiSaveProvider", { provider })
+      render(next)
+      toast("API 接入已保存")
+      refreshBlock()
+    } catch (err) {
+      setStatus(err.message, "err")
+      busy(false)
+    }
+  }
+  form.querySelector('[data-api-action="cancel"]').onclick = () => fill(null)
+  for (const b of root.querySelectorAll("[data-api-edit]"))
+    b.onclick = () => fill(providers.find((p) => p.id === b.dataset.apiEdit))
+  for (const b of root.querySelectorAll("[data-api-del]"))
+    b.onclick = async () => {
+      const p = providers.find((x) => x.id === b.dataset.apiDel)
+      if (!p || !confirm("删除 API 接入「" + p.name + "」？")) return
+      try {
+        const next = await api("apiDeleteProvider", { id: p.id })
+        render(next)
+        toast("已删除 API 接入")
+        refreshBlock()
+      } catch (err) {
+        toast(err.message)
+      }
+    }
 }
 function enhanceDirectoryFields(root) {
   if (!root) return
@@ -1112,21 +1348,7 @@ async function click(op, id) {
       detailList(op === "archives")
       break
     case "tools":
-      modal(
-        "设置与连接",
-        `<label class="language-setting">界面语言 / Language<select id="ui-language">
-          <option value="system">跟随系统 / System</option>
-          <option value="zh-CN">简体中文</option><option value="en">English</option>
-        </select></label><h3>工具与连接</h3><p>使用本机安装的工具。检测到程序仅表示可启动，账户和模型连接在实际发消息时验证。</p>` +
-          data.tools
-            .map(
-              (t) =>
-                `<div class="line">${av(t.runtime)}<div>${t.name}<small>${esc(t.path || "未找到，请配置启动路径")}</small></div></div>`,
-            )
-            .join("") +
-          "<p>已登录 DeepSeek 桌面版时，可在成员详情中选择使用已保存的登录。工作台不保存密钥。</p>",
-      )
-      $("#ui-language").value = uiLanguage.preference
+      openSettings()
       break
 
     case "create":

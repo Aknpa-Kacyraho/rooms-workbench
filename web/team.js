@@ -17,7 +17,7 @@ function modelLabel(runtime, model, login = false) {
 function effortsFor(runtime, model, login = false, keep = "") {
   const t = tool(runtime)
   const entry = model ? modelChoices(runtime, login).find((item) => item.id === model) : null
-  let list = model ? entry?.efforts || [] : t?.efforts || []
+  let list = model ? entry?.efforts || (t?.freeModel ? t?.efforts || [] : []) : t?.efforts || []
   list = [...new Set(list)]
   if (keep && !list.includes(keep)) return [...list, keep]
   return list
@@ -60,38 +60,47 @@ function modelOptionsHTML(runtime, model, login = false) {
 }
 function selectionHTML(runtime, model = "", effort = "", login = false, compact = false) {
   const t = tool(runtime)
+  const free = !!t?.freeModel
+  const modelField = free
+    ? `<input name="model" data-model-input list="model-list-${esc(runtime)}" value="${esc(model)}" placeholder="留空用工具默认模型，或填写模型 ID" autocomplete="off" aria-label="${esc(t?.name || runtime)} 模型">${
+        t?.models?.length
+          ? `<datalist id="model-list-${esc(runtime)}">${t.models.map((id) => `<option value="${esc(id)}"></option>`).join("")}</datalist>`
+          : ""
+      }`
+    : `<select name="model" data-model-select aria-label="${esc(t?.name || runtime)} 模型">${modelOptionsHTML(runtime, model, login)}</select>`
   return `<div class="model-options" data-runtime="${esc(runtime)}" data-compact="${compact ? "1" : "0"}">
- <label><span>模型</span><select name="model" data-model-select aria-label="${esc(t?.name || runtime)} 模型">${modelOptionsHTML(runtime, model, login)}</select></label>
+ <label><span>模型</span>${modelField}</label>
  <label><span>推理强度</span><select name="effort" data-effort-select>${effortOptionsHTML(effortsFor(runtime, model, login, effort), effort)}</select></label>
  ${!compact && t?.hint ? `<small>${esc(t.hint)}</small>` : ""}
  ${!compact && runtime === "deepseek-harness" ? `<label class="choice">使用 Harness 已保存的登录<input name="login" type="checkbox" ${login ? "checked" : ""}></label>` : ""}
  </div>`
 }
-document.addEventListener(
-  "change",
-  (e) => {
-    const target = e.target
-    const box = target.closest?.(".model-options")
-    if (!box) return
-    const runtime = box.dataset.runtime
-    const login = !!box.querySelector("[name=login]")?.checked
-    if (target.matches("[data-model-select]")) {
-      const select = box.querySelector("[data-effort-select]")
-      if (!select) return
-      const previous = select.value
-      const choices = effortsFor(runtime, target.value, login, "")
-      const next = choices.includes(previous) ? previous : ""
+function syncModelSelection(e) {
+  const target = e.target
+  const box = target.closest?.(".model-options")
+  if (!box) return
+  const runtime = box.dataset.runtime
+  const login = !!box.querySelector("[name=login]")?.checked
+  if (target.matches("[data-model-select], [data-model-input]")) {
+    const select = box.querySelector("[data-effort-select]")
+    if (!select) return
+    const previous = select.value
+    const choices = effortsFor(runtime, target.value, login, "")
+    const next = choices.includes(previous) ? previous : ""
+    const rendered = [...select.options].slice(1).map((o) => o.value)
+    if (rendered.length !== choices.length || rendered.some((v, i) => v !== choices[i]) || select.value !== next) {
       select.innerHTML = effortOptionsHTML(choices, next)
       select.value = next
       if (next !== previous) select.dispatchEvent(new Event("input", { bubbles: true }))
-    } else if (target.matches("[name=login]")) {
-      const model = box.querySelector("[data-model-select]")?.value || ""
-      const effort = box.querySelector("[data-effort-select]")?.value || ""
-      box.outerHTML = selectionHTML(runtime, model, effort, target.checked, box.dataset.compact === "1")
     }
-  },
-  true,
-)
+  } else if (e.type === "change" && target.matches("[name=login]")) {
+    const model = box.querySelector("[data-model-select], [data-model-input]")?.value || ""
+    const effort = box.querySelector("[data-effort-select]")?.value || ""
+    box.outerHTML = selectionHTML(runtime, model, effort, target.checked, box.dataset.compact === "1")
+  }
+}
+document.addEventListener("change", syncModelSelection, true)
+document.addEventListener("input", syncModelSelection, true)
 
 function teamDialog() {
   const harness = "deepseek-harness"
@@ -111,7 +120,8 @@ function teamDialog() {
     effort: "",
     login: false,
   })
-  const chief = () => seat("codex", "主策", "主策", "确定目标和验收标准，拆分任务，仅在点名时审阅简报并提出建议。")
+  const chiefRuntime = data.tools.find((t) => t.runtime === "codex" && t.path)?.runtime || defaultTool
+  const chief = () => seat(chiefRuntime, "主策", "主策", "确定目标和验收标准，拆分任务，仅在点名时审阅简报并提出建议。")
   const blank = (runtime, n) =>
     seat(runtime, "成员 " + n, "执行", "完成指派范围内的工作，提交结果、验证证据和遗留问题。")
   const templates = {

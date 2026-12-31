@@ -120,6 +120,51 @@ Codex gpt-6.3-astra low 规划，OpenCode deepseek-v4.1-flash-free 与 Harness d
 
 ![会话与模型](../会话与模型.png)
 
+### API 直接接入（不安装 CLI）
+
+除了本机 CLI，Rooms 也可以直接调用模型 API，并与 CLI 工具并存。打开左下角「设置 / Settings」，在「工具与连接」下方找到「API 接入（直接调用模型）」：
+
+1. 选择「预设」（OpenAI、DeepSeek、OpenRouter、硅基流动、Kimi/Moonshot、智谱 BigModel、Google Gemini、Anthropic Claude、Ollama 或自定义），会自动填入名称、协议与 API 地址；也可手动修改。
+2. 填写 **API Key**（本地 Ollama 等无鉴权服务可留空）。密钥只保存在本机 `data/api-providers.json`，页面和状态快照不返回明文：较长密钥显示尾号，较短密钥只显示「已保存」；编辑时留空表示保留原密钥，也可勾选「清除已保存的密钥」改用无密钥服务。
+3. 点「保存并获取模型」，Rooms 会请求服务的 `/models` 接口并把模型列表保存下来；若接口不可用或不想获取列表，可点「仅保存」，之后在成员的模型输入框中手动填写模型 ID。
+4. 保存后工具列表出现「名称 · API」。在「新建房间」「快速开始」或「团队设计器」中选择它，主策或执行者就能从模型下拉框中选择已获取的模型；同一个 API 接入可按岗位分别选择不同模型。
+
+支持的协议：
+
+- **OpenAI 兼容（Chat Completions）**：`POST {地址}/chat/completions`、`GET {地址}/models`，鉴权为 `Authorization: Bearer <API Key>`。适用于 OpenAI、DeepSeek（地址 `https://api.deepseek.com`）、OpenRouter、Gemini（`https://generativelanguage.googleapis.com/v1beta/openai`）、Ollama（`http://127.0.0.1:11434/v1`）及绝大多数兼容网关；兼容 DeepSeek 等模型的 `reasoning_content` 回传。
+- **Anthropic（Messages）**：`POST {地址}/messages`、`GET {地址}/models`，请求头包含 `x-api-key` 与 `anthropic-version`；`tool_use` / `tool_result` 自动转换。
+
+API 成员由 Rooms 内置代理直接运行，不依赖任何本地 CLI。它会多轮调用模型并在需要时使用五个工具：`read_file`（读取文件带行号）、`write_file`（创建/覆盖文件）、`edit_file`（精确替换文本）、`list_files`（列出目录）与 `run_command`（在当前项目目录执行 shell 命令并返回退出码和输出）。文件工具只能访问当前项目目录（或该成员的工作树/隔离目录）内的路径；命令工具继承项目目录，但会从子进程环境里移除 Rooms 配置和常见服务商 API Key 环境变量。模型不支持工具调用时会自动降级为纯文本对话；独立摘要/评议（brief）不加载工具也不保存会话历史。
+
+- **会话与上下文**：API 模式没有原生 CLI 会话，对话历史保存在 `data/api-sessions/<会话ID>.json`，同一成员后续消息自动续接并限制历史体积；若在设置中把该接入的协议从 OpenAI 兼容改成 Anthropic（或反向），旧历史因消息格式不兼容会被自动忽略，从新一轮对话重新开始；删除该文件或更换成员也可重新开始。
+- **权限与限制**：API 成员固定使用工具原有权限，不提供强制只读/可写沙箱，团队中的权限下拉会保持「工具原有权限」；单轮最多 40 次模型调用（内部上限），单次模型请求默认超时 180 秒，超时或 429/5xx 会自动简短重试，仍失败时沿用工作台的限速退避重试。模型接口返回 401/403 会提示检查 API Key，404 提示检查地址与模型名，并自动脱敏错误信息中的密钥。
+- **代理**：获取模型与调用模型都会沿用系统代理（或已设置的 `HTTPS_PROXY`），并自动让 `localhost`、`127.0.0.1`、`::1` 直连；通过独立辅助进程 `src/api-fetch.ts` 与 `src/api-agent.ts` 发起请求。
+- **删除与编辑**：接口配置仍被活跃成员、房间流程设计或团队模板使用时不能删除，需要先移除相关成员或把设计改用其他工具；编辑可以保留密钥、重新获取模型列表或修改地址与协议。
+
+### 更多 Agent 与自定义接入
+
+除上述三个工具外，工作台为常用 Agent CLI 预留了适配器。安装并登录对应 CLI、保证命令在 PATH 中，刷新工作台后它就会自动出现在工具列表与团队设计中：
+
+| 工具 | 命令名 | 续接与说明 |
+| --- | --- | --- |
+| Claude Code | `claude` | `-p --output-format stream-json`，以 `--resume <会话ID>` 续接；模型可留空或填写 `sonnet`、`opus` 等别名或完整模型名。摘要调用使用 `plan` 只读模式。 |
+| Gemini CLI | `gemini` | `-p " " --output-format json`，以 `--resume <会话ID>` 续接；使用 `--skip-trust` 跳过目录信任弹窗，默认 `--approval-mode yolo`，摘要调用为 `plan`。 |
+| Qwen Code | `qwen` | `-p " " --output-format json`（缓冲 JSON 数组），以 `--resume <会话ID>` 续接；默认 `--approval-mode yolo`，摘要调用为 `plan`。 |
+| GitHub Copilot CLI | `copilot` | `--output-format json`（JSONL，提示词经标准输入传入），以 `--resume <会话ID>` 续接；常规调用开启工具/路径自动批准与 `--no-ask-user`，摘要/评议调用改用 `--plan` 且不开启全工具/全路径。 |
+| Cursor CLI | `cursor-agent`（或 `agent`） | `--print --output-format stream-json`，以 `--resume <会话ID>` 续接；默认 `--force`，摘要调用不带 `--force`。 |
+| Goose | `goose` | `goose run --output-format json -i -`；工作台生成会话名 `rooms-<本地ID>` 并在后续轮次加 `-r` 续接。 |
+
+- 这些 CLI 的模型一般没有可枚举的目录，模型输入框允许留空（使用工具默认模型）或自由填写模型 ID；推理强度仅列出适配器支持的档位。
+- 外部 Agent 与自定义 Agent 仅使用工具原有权限，不提供强制只读/工作区可写沙箱（受限沙箱只支持 OpenCode、DeepSeek Harness 与 Codex 原生权限）；Rooms 的按需 MCP 网关说明也只注入给 OpenCode、Codex、DeepSeek Harness，外部/自定义 Agent 使用各自原生的工具与配置。
+- 首次检测不到时，提示会给出需要配置的环境变量；可在启动 Rooms 前设置 `ROOMS_CLAUDE`、`ROOMS_GEMINI`、`ROOMS_QWEN`、`ROOMS_COPILOT`、`ROOMS_CURSOR`、`ROOMS_GOOSE` 指向各自的 CLI 绝对路径（不要指向桌面 GUI 或附带参数）。
+- 认证与用量沿用各 CLI 自己的登录状态、配置目录和模型服务；工作台只负责通过标准输入传入提示词、解析标准输出并记录返回的会话 ID 与用量。
+- **自定义 Agent 清单**：在 `data/agents/` 放入 `*.json` 即可接入任意命令行工具（无需改源码，刷新工作台即生效）。字段：
+  - `id`（必填，2–32 位小写字母/数字/连字符，不能与内置工具重名，也不能以 `api-` 开头，该前缀保留给 API 接入）、`name`（显示名）、`command`（必填，绝对路径或 PATH 命令名）；
+  - `args`：参数数组模板，可使用占位符 `{prompt}`、`{model}`、`{effort}`、`{session}`。`--model={model}` 这类含占位符的参数在值为空时整体省略；`--model`、`{model}` 分开写时也会一起省略；
+  - `env`（附加环境变量）、`models`（模型下拉候选，仍可自由输入）、`efforts`（允许的推理强度）、`hint`（界面提示）、`output`（`jsonl` 默认，或 `text`）；
+  - `jsonl` 输出协议：每行一个 JSON 对象。`{"type":"session","id":"..."}` 绑定会话；`{"type":"delta","text":"..."}` 追加文本；`{"type":"text","text":"..."}` 覆盖最终文本；`{"type":"done","text":"...","session":"...","usage":{"input":0,"output":0,"cached":0}}` 表示完成；`{"type":"error","message":"..."}` 报告错误。未返回会话 ID 时工作台使用 `local-<UUID>` 作为本地会话标识；返回的会话 ID 需匹配 `[A-Za-z0-9][A-Za-z0-9_-]{1,159}`，否则后续续接会因格式校验失败而暂停。`text` 模式把标准输出整体作为回复，退出码为 0 视为完成。
+  - 示例：`{"id":"my-agent","name":"My Agent","command":"C:\\Tools\\my-agent.exe","args":["run","--model","{model}","--session","{session}"],"output":"jsonl","env":{"MY_AGENT_MODE":"headless"}}`。提示词始终通过标准输入传入，一般无需在 `args` 中使用 `{prompt}`；Windows 批处理（`.cmd`）启动器不适合在参数中携带长提示词或特殊字符，建议优先指定原生可执行文件。
+
 ## 经典房间的精简协作
 
 1. 选择可信项目，设一名主策和 1 至 10 名执行者。DeepSeek 模板默认主策用 Codex 的配置，组长用 Flash high，执行者用 Flash low。点击岗位调整职责和汇报对象，可多级汇报，组长也能接任务。创建房间不调用模型。
@@ -147,7 +192,7 @@ Codex gpt-6.3-astra low 规划，OpenCode deepseek-v4.1-flash-free 与 Harness d
 
 ## 权限和数据
 
-工作台只监听本机 127.0.0.1 的 43721 端口，启动时生成临时访问凭证。不要转发启动链接。运行时数据在 `data/workbench.sqlite` 和 `data/artifacts`，本地明文保存。原生会话数据仍由三个工具自行管理。备份时退出应用并整体复制 data 目录。
+工作台只监听本机 127.0.0.1 的 43721 端口，启动时生成临时访问凭证。不要转发启动链接。运行时数据在 `data/workbench.sqlite`、`data/artifacts`、`data/api-providers.json`（API 接入与密钥）和 `data/api-sessions`（API 模式对话历史），均为本地明文保存；请勿把这些文件分享给他人。原生会话数据仍由各工具自行管理。备份时退出应用并整体复制 data 目录。
 
 各成员会使用原工具的账户、模型和文件权限。发送内容、相关任务和显式引用可能传到对应模型提供方并产生费用。CLI 无界面运行不能展示所有原生授权弹窗。未自动批准需要确认的工具操作。只使用可信项目和已有配置，同机同账户进程之间没有强隔离。多个成员共用项目时，请分配不同文件或不同工作树，避免互相覆盖。
 
@@ -155,7 +200,7 @@ Codex gpt-6.3-astra low 规划，OpenCode deepseek-v4.1-flash-free 与 Harness d
 
 - 自定义团队的设计契约、数据清洗和个人模板由 `src/blueprint.ts` 负责。房间方案、会话映射、流程游标与增岗建议在 `src/flow.ts`。前端入口为 `web/studio.js`，组织画布在 `web/org.js`。岗位与会话分别拥有独立 ID，原生会话按房间、会话标识和工具绑定。
 - 启动入口为 `src/server.ts`，本机工具发现与进程协议在 `src/cli.ts`，投递队列、原生会话绑定和用户操作在 `src/workbench.ts`。房间、任务、决策、阶段状态机沿用 `src/service.ts`，独立前端在 `web/`。
-- 启动时依次使用显式环境变量、PATH 和部分常见安装路径。若需覆盖，请在启动前将 `ROOMS_OPENCODE`、`ROOMS_CODEX`、`ROOMS_DSH` 指向各自的 CLI 绝对路径。请勿填桌面 GUI 路径或附带命令行参数。OpenCode 使用本机 2.6.7 的 run --standalone 接口，DeepSeek 使用 0.4.0-rc.1 的 headless 配置。
+- 启动时依次使用显式环境变量、PATH 和部分常见安装路径。若需覆盖，请在启动前将 `ROOMS_OPENCODE`、`ROOMS_CODEX`、`ROOMS_DSH`、`ROOMS_CLAUDE`、`ROOMS_GEMINI`、`ROOMS_QWEN`、`ROOMS_COPILOT`、`ROOMS_CURSOR`、`ROOMS_GOOSE` 指向各自的 CLI 绝对路径。请勿填桌面 GUI 路径或附带命令行参数。OpenCode 使用本机 2.6.7 的 run --standalone 接口，DeepSeek 使用 0.4.0-rc.1 的 headless 配置。外部适配器与自定义清单集中在 `src/cli.ts` 的 `externalSpecs` 与 `data/agents/` 清单加载逻辑中。API 接入的配置校验、模型拉取与存储位于 `src/api.ts`，内置 API 代理在 `src/api-agent.ts`（工具循环、文件与命令工具、会话历史），模型列表辅助进程为 `src/api-fetch.ts`；「设置 → API 接入」界面在 `web/app.js` 的 `openSettings` / `apiSettingsHTML` / `bindApiSettings`。
 - `src/handoff.ts` 负责汇报树校验、摘要缓存和用量，`src/diff.ts` 处理 Git 基线与本地差异。`web/team.js` 提供岗位编排和会话设置。模型设置按成员 ID 存储，避免同目录会话串用参数。
 - `src/protocol.ts` 把可用操作和当前任务传给对应成员。普通回复只落库。协作操作使用带本轮投递标记的 JSON 数组，逐项验证身份和权限，失败时保留已完成步骤。模型是否按格式执行仍取决于实际模型行为。
 - 开发验证可执行 `npm test`。类型检查使用 package.json 中的开发依赖与 `npm run typecheck`。测试使用隔离数据库，无需模型账户。

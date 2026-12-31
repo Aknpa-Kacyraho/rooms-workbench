@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { names, validateSelection } from "./cli.ts"
+import { isRuntime, validateSelection } from "./cli.ts"
 import type { RoomStore } from "./store.ts"
 import type { RuntimeKind } from "./types.ts"
 
@@ -89,7 +89,7 @@ export function normalize(raw: unknown, runnable = false): Blueprint {
     }
   }
   const profiles = items(source.profiles, "模型配置").map(({ id, fields: p }) => {
-    if (typeof p.runtime !== "string" || !Object.hasOwn(names, p.runtime)) throw Error("请选择有效工具")
+    if (typeof p.runtime !== "string" || !isRuntime(p.runtime)) throw Error("请选择有效工具")
     const runtime = p.runtime as RuntimeKind
     const model = text(p.model, "模型名称", 160)
     const effort = text(p.effort, "推理强度", 40)

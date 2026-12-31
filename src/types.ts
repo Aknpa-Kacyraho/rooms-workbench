@@ -1,5 +1,5 @@
 export type ID = string
-export type RuntimeKind = "opencode" | "codex" | "deepseek-harness"
+export type RuntimeKind = string
 export type RoomMode = "flat" | "managed"
 export type MemberRole = "manager" | "worker" | "observer"
 export type MessageKind = "post" | "mention" | "reply" | "status" | "artifact" | "system"

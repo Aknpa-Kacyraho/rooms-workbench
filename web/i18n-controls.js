@@ -153,7 +153,7 @@ window.roomsEnglish.push([
   ["默认创建独立会话，首次发送时才调用模型。只复制配置，不复制历史消息。","A separate session is created by default. The model runs when you send the first message. Only settings are copied. Message history stays in the original session."],
   ["加入房间","Join room"],
   ["先连接一个工具","Connect a tool first"],
-  ["任选 Codex、OpenCode 或 DeepSeek Harness，安装并登录对应 CLI 后重启 Rooms。也可以先搭建团队。","Install and sign in to the CLI for Codex, OpenCode, or DeepSeek Harness, then restart Rooms. You can also set up your team first."],
+  ["任选 Codex、OpenCode、DeepSeek Harness、Claude Code、Gemini CLI、Qwen Code、Copilot CLI、Cursor CLI 或 Goose，安装并登录对应 CLI 后刷新 Rooms；也可以在 data/agents/ 添加自定义 Agent 清单。也可以先搭建团队。","Install and sign in to any supported CLI (Codex, OpenCode, DeepSeek Harness, Claude Code, Gemini CLI, Qwen Code, Copilot CLI, Cursor CLI or Goose), then refresh Rooms. You can also add a custom agent manifest under data/agents/. Or set up your team first."],
   ["工具与连接","Tools & connections"],
   ["先设计团队","Design a team first"],
   ["工具","Tool"],

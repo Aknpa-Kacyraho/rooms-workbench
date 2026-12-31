@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { MCP_GATEWAY_GUIDE, names, validateSelection } from "./cli.ts"
+import { MCP_GATEWAY_GUIDE, hasRoomsMcp, isRuntime, validateSelection } from "./cli.ts"
 import { limits } from "./controls.ts"
 import { ancestors, dependencies, normalize, type Blueprint } from "./blueprint.ts"
 import type { RoomService } from "./service.ts"
@@ -326,7 +326,7 @@ export function flowPrompt(s: RoomService, e: DeliveryEnvelope) {
           "工作台会在执行步骤之后自动进入『集成构建』、『最终复验』（以及开启时的『最终审查』）再交付人工验收：执行岗位必须把改动落到项目约定路径与可被构建/入口引用的源文件里并自测；集成步骤负责重新构建最终产物，复验步骤必须针对集成后的最终产物重新验收。",
         ]
       : []),
-    ...(step.kind === "summary" ? [] : [MCP_GATEWAY_GUIDE]),
+    ...(step.kind === "summary" || !hasRoomsMcp(e.member.agent.runtime) ? [] : [MCP_GATEWAY_GUIDE]),
     JSON.stringify({
       目标: run.objective,
       环节: step.name,
@@ -736,7 +736,7 @@ export function addStaffingWorkers(
       let login = runtime === "deepseek-harness" && actorLink?.login ? 1 : 0
       if (item.runtime) {
         try {
-          if (!Object.hasOwn(names, item.runtime)) throw Error()
+          if (!isRuntime(item.runtime)) throw Error()
           validateSelection(item.runtime as RuntimeKind, item.model || "", item.effort || "")
           runtime = item.runtime as RuntimeKind
           model = item.model || ""
@@ -751,7 +751,7 @@ export function addStaffingWorkers(
           effort = item.effort || ""
         } catch {}
       }
-      if (!runtime || !Object.hasOwn(names, runtime)) continue
+      if (!runtime || !isRuntime(runtime)) continue
       const base = item.count > 1 ? item.name + " " + (n + 1) : item.name
       const roleName = unique(roleNames, base, 40)
       const sessionName = unique(sessionNames, base, 48)

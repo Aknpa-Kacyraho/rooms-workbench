@@ -1,10 +1,10 @@
 # Rooms · A local workbench for AI coding teams
 
-**English** · [简体中文](README.zh-CN.md)　|　把 Codex、OpenCode 和 DeepSeek Harness 放进同一个房间，分工、并行执行，最后由你验收。
+**English** · [简体中文](README.zh-CN.md)　|　把 Codex、OpenCode、DeepSeek Harness 以及 Claude Code、Gemini CLI、Qwen Code、Copilot CLI、Cursor CLI、Goose 等主流 Agent 放进同一个房间，分工、并行执行，最后由你验收。
 
 Ask **Codex** to plan a feature, **OpenCode** to build the UI, and **DeepSeek Harness** to write the tests. Follow their work in one room, inspect the changes, and send a single task back for revision. You can also start with just one CLI.
 
-**[Download for Windows x64 (ZIP)](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/latest)** · [Direct download · v0.18.2](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/download/v0.18.2/Rooms-0.18.2-windows-x64.zip) · [Quick start](#quick-start) · [Run from source](#run-from-source)
+**[Download for Windows x64 (ZIP)](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/latest)** · [Direct download · v0.20.0](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/download/v0.20.0/Rooms-0.20.0-windows-x64.zip) · [Quick start](#quick-start) · [Run from source](#run-from-source)
 
 [![Rooms showing a planner assigning search and testing tasks to two agents, with the results awaiting review](docs/images/workbench-en.png)](docs/images/workbench-en.png)
 
@@ -12,8 +12,8 @@ Ask **Codex** to plan a feature, **OpenCode** to build the UI, and **DeepSeek Ha
 
 ## Quick start
 
-1. **Prepare one tool.** Install and sign in to Codex CLI, OpenCode, or DeepSeek Harness. Check that it works in a terminal. The Windows package includes Node.js and requires Microsoft Edge.
-2. **Open Rooms.** Extract the entire ZIP to a writable folder and run `Rooms/Rooms.exe`. Check **Settings → Tools & connections** in the lower left. If no tool appears, restart Rooms after installing the CLI.
+1. **Prepare one tool, or connect an API directly.** Install and sign in to any supported CLI — Codex, OpenCode, DeepSeek Harness, Claude Code, Gemini CLI, Qwen Code, GitHub Copilot CLI, Cursor CLI or Goose — and check that it works in a terminal. Or skip CLIs entirely: open **Settings → API providers**, enter an API endpoint and key, fetch the model list and pick a model. The Windows package includes Node.js and requires Microsoft Edge.
+2. **Open Rooms.** Extract the entire ZIP to a writable folder and run `Rooms/Rooms.exe`. Check **Settings → Tools & connections** in the lower left. Installed CLIs are detected automatically after a refresh; other CLIs can be added with a JSON manifest in `data/agents/` (protocol in the Chinese guide).
 3. **Create your team.** In **协作大厅** (Lobby), choose **快速开始** (Quick start). Pick a trusted project folder. Assign a planner and a worker, then select **创建团队** (Create team). Both roles can use the same CLI in separate sessions. Creating the team makes no model calls.
 4. **Run a small task.** Review permissions and limits in **运行设置** (Run settings). Choose **启动流程** (Start workflow), enter a goal like the one below, check the estimated calls, then select **开始执行** (Start run).
 5. **Review the result.** Open **查看交付** (View delivery). Check the files and test evidence, then choose **确认验收** (Accept) or **退回** (Request changes) and select the step to redo.

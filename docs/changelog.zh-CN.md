@@ -2,6 +2,25 @@
 
 [返回中文首页](../README.zh-CN.md) · [全部版本](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases)
 
+## 0.20.0 更新
+
+- 新增 **API 直接接入**（与 CLI 工具模式并存）：在「设置 → API 接入」填写服务商地址与 API Key，点「保存并获取模型」即可从服务端 `/models` 拉取模型列表（也可搜索/筛选失败时「仅保存」并手动填写模型 ID）。保存后工具列表会出现「名称 · API」，可像其他工具一样在新建房间、快速开始、团队设计中指派给主策或执行者，并在模型下拉中直接选择从 API 获取的模型。
+- 支持两种协议：**OpenAI 兼容（Chat Completions）** 与 **Anthropic（Messages）**；内置预设包括 OpenAI、DeepSeek、OpenRouter、硅基流动、Kimi/Moonshot、智谱 BigModel、Google Gemini（OpenAI 兼容端点）、Anthropic Claude、Ollama（本地）与自定义地址。API 地址自动规范化（去掉末尾斜杠、误粘贴的 `/chat/completions`、`/messages`、`/models` 后缀），`https`/`http` 本地地址可用，不允许把账号密码写进地址。
+- API 成员由 Rooms 内置代理（`src/api-agent.ts`）直接调用模型：支持工具调用循环、流式用量统计、原生会话续接（对话历史保存在 `data/api-sessions/<会话ID>.json`）、按提供商格式兼容（OpenAI `tool_calls` / `tool` 消息、Anthropic `tool_use` / `tool_result` 块、DeepSeek 思考模式的 `reasoning_content` 回传）；提供 `read_file`、`write_file`、`edit_file`、`list_files`、`run_command` 五个工具，文件工具限制在当前项目目录内，命令工具使用当前目录并在子进程环境中剔除 API 密钥等敏感环境变量。模型不支持工具（400/422）时自动降级为纯文本对话；独立摘要/评议调用不加载工具且不写入历史。
+- API 成员使用工具原有权限（`native`），UI 不提供强制只读/可写沙箱；若历史配置了受限权限会明确拒绝。API 密钥只保存在本机 `data/api-providers.json`，快照与页面均不回显明文（仅显示尾号），编辑时留空密钥表示保留原密钥；仍被活跃成员或团队设计/模板引用时禁止删除该接入，避免界面或流程缺失工具。
+- 网络请求沿用系统代理（Node `--use-env-proxy`）且自动将 `localhost`、`127.0.0.1`、`::1` 加入 `NO_PROXY`；获取模型列表通过独立辅助进程执行，避免阻塞主服务且保持代理行为一致。
+- 修复与加固（含独立审查发现并复验）：`edit_file` 单次替换不再丢失匹配后的剩余文本；删除已移除成员后不再被误判为占用；自定义/外部工具失效时前端 `tool()` 提供兜底对象避免界面崩溃；新建房间模板在无 Codex 时主策默认使用可用工具；「工具与连接」与大厅连接数显示全部内置、自定义与 API 工具。
+- 独立审查修复清单：Copilot CLI 改为从标准输入读取提示词（不再使用需要实参且会忽略管道输入的 `-p`），摘要/评议调用使用 `--plan` 且不再开启全工具/全路径；Windows 下 `.bat` 启动器与 `.cmd` 一样通过 `cmd.exe /d /s /c` 启动；外部与自定义 Agent 快照 `restricted=false` 且 `validateAccess()` 明确拒绝强制只读/可写（仅核心三工具支持受限沙箱）；API 协议切换后自动忽略旧协议会话历史；编辑 API 接入时可勾选「清除已保存的密钥」；短 API Key（少于 12 位）只显示「已保存」且错误详情不回显短密钥；API 5xx 纳入工作台退避重试；`fetchModelsRemote` 监听子进程 stdin 错误避免主进程崩溃；`run_command` 改为异步 `spawn`（Windows 使用 `taskkill /t /f` 终止进程树、`chcp 65001` 处理中文输出）；外部/自定义 ID 拒绝 `constructor`/原型保留名并全部改用自有属性查找；`insidePath` 不再误拒绝 `..notes.txt` 这类合法文件名；Rooms MCP 网关说明仅注入支持该网关的 OpenCode/Codex/DeepSeek Harness，API 与外部/自定义 Agent 不再收到不存在的 MCP 工具提示；保存/删除 API 接入后保持当前房间并刷新设置页工具列表。
+- 新增 `test/api.test.ts` 覆盖配置校验、OpenAI/Anthropic 模型拉取与分页、工具循环、文件编辑、密钥隔离、用量、续接、摘要、无工具降级、Anthropic 协议与工作台 API 管理；另通过本地服务 + 浏览器实测「设置 → API 接入」保存获取模型与模型下拉。
+
+## 0.19.0 更新
+
+- 为市面主流 Agent CLI 预留并内置接入适配器：在原有 OpenCode、Codex、DeepSeek Harness 之外，新增 **Claude Code**（`claude`）、**Gemini CLI**（`gemini`）、**Qwen Code**（`qwen`）、**GitHub Copilot CLI**（`copilot`）、**Cursor CLI**（`cursor-agent` / `agent`）、**Goose**（`goose`）。工作台自动在 PATH 中探测这些命令，也可用 `ROOMS_CLAUDE`、`ROOMS_GEMINI`、`ROOMS_QWEN`、`ROOMS_COPILOT`、`ROOMS_CURSOR`、`ROOMS_GOOSE` 指定程序绝对路径；装好后刷新工作台即自动出现在工具列表、成员与团队设计中，无需改动代码或重启。
+- 每个内置适配器都支持非交互流式/JSON 输出解析、原生会话续接（Goose 使用工作台生成的会话名 `-n rooms-<ID>` 并自动 `-r` 续接）与用量统计；模型对没有目录的 CLI 改为可留空（使用工具默认）或自由填写模型 ID，并按需保留推理强度校验。
+- 新增自定义 Agent 清单协议：把 `*.json` 放入 `data/agents/` 即可自动接入任意 CLI。清单支持 `id`、`name`、`command`（绝对路径或 PATH 命令名）、`args` 模板（可选占位符 `{prompt}`、`{model}`、`{effort}`、`{session}`，空值自动省略对应参数）、`env`、`models`、`efforts`、`hint`、`output`（`jsonl` 默认 / `text`）；`jsonl` 模式读取每行事件 `session` / `delta` / `text` / `done` / `error`（`done` 可携带 `session` 与 `usage`），`text` 模式把标准输出整体作为回复。JSONL 模式下未返回会话 ID 时使用 `local-<UUID>` 作为本地会话标识。
+- 工作台工具统计与头像图标同步扩展：设置页「工具与连接」显示全部内置与自定义适配器及检测状态；新增 6 个内置 Agent 和自定义适配器的统一画风图标（同网格实心圆角 + `--av-bg` 反白镂空），大厅顶部连接数改为动态总数。
+- 新增 `test/agents.test.ts` 覆盖外部适配器参数、输出解析、续接、合成会话、自定义清单热加载与事件协议；原有 CLI、工作台、流程、模板与运行设置测试保持通过。
+
 ## 0.18.2 更新
 
 - 统一 Codex、DeepSeek Harness、OpenCode 三个工具图标画风：全部改为同尺寸网格的实心圆角图形 + 与头像底色一致的反白镂空细节（OpenCode 圆角方块与内嵌方块、Codex 对话气泡与 `>_` 提示符、DeepSeek 鲸鱼与微笑/眼睛），不再混用描边、线宽和硬编码配色；头像通过 `--av-bg` 变量同步镂空颜色，深浅底色下都保持统一视觉重量。
