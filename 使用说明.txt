@@ -1,6 +1,6 @@
-Rooms 0.27.3 · Windows x64
+Rooms 0.27.4 · Windows x64
 
-0.27.3 修复实时输出经常长时间只显示“等待模型输出”的问题：OpenCode 会展示思考过程、工具调用与重试提示，最终正文保持不变；不增加模型调用或提示词 Token。可在「设置与连接 → 检查更新」一键更新 Rooms 或内置技能。启动时及每 12 小时自动检查，可关闭。安装版使用独立目录，原免安装版用户可备份后使用 ZIP 更新。
+0.27.4 大幅降低流程房间 Token 消耗：自定义流程的每次交付改用独立新会话，不再跨步骤、跨轮和返工续接全部历史与工具输出；经典房间和空闲时的主策聊天保留会话续接。可在「设置与连接 → 检查更新」一键更新 Rooms 或内置技能。启动时及每 12 小时自动检查，可关闭。安装版使用独立目录，原免安装版用户可备份后使用 ZIP 更新。
 
 Extract the entire ZIP to a writable folder, then open Rooms.exe. Rooms opens its own desktop window using the built-in Windows WebView2 Runtime (with a Microsoft Edge fallback), and needs at least one signed-in CLI or an API provider.
 Choose Settings → Language to use English, Simplified Chinese or the system default. Open Quick start in the Lobby to create your first team.

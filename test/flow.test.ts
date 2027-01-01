@@ -127,7 +127,7 @@ test("自定义规划与五个执行会话分批并行，退回只重做指定�
   assert.equal(f.calls.length, 11)
   for (const { input, context } of f.calls.slice(6)) {
     assert.equal(context.人工意见, "补充证据")
-    assert.equal(input.session, sessions.get(context.会话))
+    assert.equal(input.session, undefined)
   }
   const updated = f.review()
   await f.reopen()
@@ -173,7 +173,7 @@ test("执行失败暂停并只重试缺失交付；后续 BLOCKED 记录为交�
   assert.equal(attempts, 2)
 })
 
-test("同工具改岗续用原生会话，改用另一工具后新建会话", async (t) => {
+test("流程交付每次新建原生会话，不因同工具改岗或续轮复用旧会话", async (t) => {
   const spec = team(1)
   spec.sessions.pop()
   spec.steps = [spec.steps[1]]
@@ -199,7 +199,7 @@ test("同工具改岗续用原生会话，改用另一工具后新建会话", as
     f.calls.map(({ input, context }) => [input.runtime, input.session, context.岗位, input.effort]),
     [
       ["codex", undefined, "研发", "high"],
-      ["codex", "native-0", "策划", "low"],
+      ["codex", undefined, "策划", "low"],
       ["opencode", undefined, "策划", "low"],
     ],
   )
@@ -701,7 +701,7 @@ test("独立分支并行，后继不等待旁支，材料和退回沿依赖传�
   assert.equal(f.flow().results.length, 4)
 })
 
-test("精简工具不再每轮新建会话，同一岗位跨轮续接并传递按需 MCP", async (t) => {
+test("精简工具按交付隔离会话并传递按需 MCP", async (t) => {
   const spec = team(1)
   spec.steps = [spec.steps[1]]
   const f = await setup(t, spec, async () => "已交付")
@@ -724,9 +724,33 @@ test("精简工具不再每轮新建会话，同一岗位跨轮续接并传递�
   await f.start()
   await f.idle()
   assert.equal(f.calls.length, 2)
-  assert.equal(f.calls[1].input.session, "native-0")
+  assert.equal(f.calls[1].input.session, undefined)
   assert.equal(f.calls[1].input.localOnly, true)
   assert.deepEqual(f.calls[1].input.mcp, ["github"])
+})
+
+test("流程交付隔离会话，主策独立聊天仍续接原会话且不被流程写回污染", async (t) => {
+  const f = await setup(t, team(1), async ({ context }) => {
+    if (context.环节 === "规划") return 'TASK {"to":"开发0","text":"实现"}'
+    return "完成"
+  })
+  await f.start()
+  await f.idle()
+  assert.ok(f.calls.length >= 2)
+  assert.ok(f.calls.every((call) => call.input.session === undefined))
+  while (f.run()) {
+    await f.act("confirmFlow", f.review())
+    await f.idle()
+  }
+  const owner = f.flow().seats.find((x) => x.sid === "owner")!.member
+  const flowCalls = f.calls.length
+  await f.act("send", { target: owner, text: "你好" })
+  await f.idle()
+  await f.act("send", { target: owner, text: "再聊" })
+  await f.idle()
+  assert.equal(f.calls.length, flowCalls + 2)
+  assert.equal(f.calls[flowCalls].input.session, undefined)
+  assert.equal(f.calls[flowCalls + 1].input.session, "native-" + flowCalls)
 })
 
 test("因单轮超时暂停的流程在重启后自动恢复并只重试未完成会话", async (t) => {

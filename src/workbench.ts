@@ -399,17 +399,20 @@ export class Workbench implements AgentAdapter {
           member.id,
         )
       : undefined
-    const session = persistent
-      ? stored?.cwd === cwd
-        ? stored.session
-        : undefined
-      : separate
-        ? this.store.get<{ session: string }>(
-            "SELECT session FROM control_sessions WHERE run=? AND member=?",
-            storageKey,
-            member.id,
-          )?.session
-        : link.session
+    const freshFlow = !!flowId
+    const session = freshFlow
+      ? undefined
+      : persistent
+        ? stored?.cwd === cwd
+          ? stored.session
+          : undefined
+        : separate
+          ? this.store.get<{ session: string }>(
+              "SELECT session FROM control_sessions WHERE run=? AND member=?",
+              storageKey,
+              member.id,
+            )?.session
+          : link.session
     const valid = () => this.valid(e) && !controller.signal.aborted
     let base: Baseline | null = null
     try {
@@ -517,7 +520,7 @@ export class Workbench implements AgentAdapter {
           u.cached,
           deliveryId,
         )
-      if (separate && result.session) {
+      if (separate && result.session && !freshFlow) {
         if (persistent)
           this.store.run(
             "INSERT OR REPLACE INTO control_seats(member,session,cwd) VALUES(?,?,?)",
@@ -527,7 +530,7 @@ export class Workbench implements AgentAdapter {
           )
         else this.store.run("INSERT OR REPLACE INTO control_sessions VALUES(?,?,?)", storageKey, member.id, result.session)
       }
-      if (!briefOnly && !separate) {
+      if (!briefOnly && !separate && !freshFlow) {
         if (!link.session) this.store.run("UPDATE links SET session=? WHERE member=?", result.session, member.id)
         if (total)
           this.store.run(

@@ -19,7 +19,7 @@ async function fixture(t: TestContext, git = false, chained = false, missing = f
       if (chained && input.runtime === "opencode")
         assert.equal(readFileSync(join(input.cwd, "codex.txt"), "utf8"), "codex")
       const file = input.runtime + ".txt"
-      if (git && !(missing && input.runtime === "opencode" && !input.session))
+      if (git && !(missing && input.runtime === "opencode" && calls.filter((c) => c.runtime === "opencode").length === 1))
         writeFileSync(join(input.cwd, file), input.runtime)
       return {
         session: input.session || "sim-" + calls.length,
@@ -200,6 +200,7 @@ test("真实工作树按 DAG 传递文件，验收前原目录不变", async (t)
 })
 
 test("文件未落盘时不记完成，恢复只补缺失会话并携带反馈", async (t) => {
+  // First opencode call omits its declared file; retry uses a fresh session and succeeds.
   const f = await fixture(t, true, false, true)
   await f.start()
   assert.equal(f.detail().run?.state, "paused")
@@ -264,7 +265,7 @@ test("运行设置可更改项目目录，同步成员路径并阻止运行中�
   await assert.rejects(f.save({ directory: next }), /结束当前流程/)
 })
 
-test("精简工具与 Git 隔离下，同一岗位下一轮复用工作树并续接原生会话", async (t) => {
+test("精简工具与 Git 隔离下，同一岗位下一轮复用工作树但按交付新建会话", async (t) => {
   const f = await fixture(t, true)
   await f.save({
     isolated: true,
@@ -310,7 +311,7 @@ test("精简工具与 Git 隔离下，同一岗位下一轮复用工作树并续
     const index = first.findIndex((x) => x.runtime === call.runtime)
     assert.ok(index >= 0)
     assert.equal(call.cwd, first[index].cwd)
-    assert.equal(call.session, "sim-" + (index + 1))
+    assert.equal(call.session, undefined)
     assert.equal(call.localOnly, true)
   }
 })
