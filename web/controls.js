@@ -221,7 +221,11 @@ async function checkProject() {
       stop.textContent = uiLanguage.translate("正在停止…")
       try {
         await api("stopCheck")
-      } catch {}
+      } catch (err) {
+        stop.disabled = false
+        stop.textContent = uiLanguage.translate("停止验证")
+        toast(err.message)
+      }
     }
   try {
     const next = await api("checkProject", { run, version })

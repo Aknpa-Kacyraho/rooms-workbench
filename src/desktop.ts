@@ -1,5 +1,5 @@
 import { spawn, execFile } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync } from "node:fs"
 import { join } from "node:path"
 import { promisify } from "node:util"
 
@@ -100,7 +100,8 @@ export function launchDesktop(root: string, origin: string, stop: () => void) {
   if (process.platform !== "win32" || !exe) throw new Error("未找到 Microsoft Edge。")
   const tmp = join(root, ".tmp")
   mkdirSync(tmp, { recursive: true })
-  const profile = mkdtempSync(join(tmp, "desktop-"))
+  const profile = join(tmp, "edge-profile")
+  mkdirSync(profile, { recursive: true })
   const child = spawn(
     exe,
     [
@@ -111,7 +112,6 @@ export function launchDesktop(root: string, origin: string, stop: () => void) {
       "--disable-background-networking",
       "--disable-sync",
       "--disable-extensions",
-      "--inprivate",
       "--window-size=1440,940",
       "--app=" + origin,
     ],
@@ -123,11 +123,6 @@ export function launchDesktop(root: string, origin: string, stop: () => void) {
   })
   child.once("close", () => {
     stop()
-    try {
-      rmSync(profile, { recursive: true, force: true, maxRetries: 5 })
-    } catch {
-      console.warn("临时窗口目录仍被占用，已保留在 .tmp。")
-    }
   })
   return child
 }

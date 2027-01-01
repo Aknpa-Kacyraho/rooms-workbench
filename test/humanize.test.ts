@@ -85,3 +85,36 @@ test("Running 中排队的消息可撤回并从房间删除，不影响已投递
   assert.equal(first.detail.messages.some((item: any) => item.text === "第一条"), true)
   assert.equal(calls, 1)
 })
+
+test("撤回后已取消的排队作业不再计入运行状态，备份失败会回报并给出活动任务提示", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "humanize-recall-"))
+  let release: () => void = () => {}
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  let calls = 0
+  const app = await Workbench.open(dir, join(dir, "work"), async () => {
+    calls++
+    if (calls === 1) await gate
+    return { session: "native-" + calls, text: "答复" }
+  })
+  t.after(async () => {
+    release()
+    await app.close()
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  })
+  const created = await app.action({ op: "create", name: "队列", team: ["codex"], leader: "", directory: dir })
+  const room = created.detail.room.id
+  const member = app.service.listMembers(room)[0]
+  await app.action({ op: "send", room, target: member.id, text: "第一条" })
+  for (let i = 0; i < 50 && calls === 0; i++) await wait(10)
+  const second = await app.action({ op: "send", room, target: member.id, text: "第二条会排队" })
+  const secondMessage = second.detail.messages.at(-1)
+  const queued = second.detail.deliveries.find((item: any) => item.messageId === secondMessage.id)
+  const recalled = await app.action({ op: "recallMessage", room, messageId: queued.messageId })
+  assert.equal(recalled.detail.jobs.some((job: any) => job.id === queued.id), false)
+  assert.equal(recalled.detail.jobs.length, 1)
+  const backup = await app.action({ op: "backupData", room })
+  assert.equal(backup.ok, true)
+  assert.match(backup.warnings.join(" "), /任务正在运行/)
+  release()
+  for (let i = 0; i < 50 && app.jobs.size; i++) await Promise.all([...app.jobs.values()].map((job) => job.done))
+})

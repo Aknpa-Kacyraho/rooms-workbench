@@ -232,12 +232,14 @@ async function api(op, fields = {}) {
         : op === "generateWorkflow"
           ? 300000
           : op === "updateApply"
-            ? 600000
-            : op === "checkProject"
-            ? 30 * 60 * 1000
-            : op === "startFlow" || op === "confirmFlow"
+            ? 1800000
+            : op === "backupData" || op === "cleanupCache"
               ? 600000
-              : 120000
+              : op === "checkProject"
+                ? 30 * 60 * 1000
+                : op === "startFlow" || op === "confirmFlow"
+                  ? 600000
+                  : 120000
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), timeoutMs)
   try {
@@ -402,11 +404,11 @@ function render(next) {
   if (changed || firstLoad) {
     attached = attachments.get(next.detail.room.id) ?? []
     attachments.set(next.detail.room.id, attached)
-    renderFiles()
   }
   data = next
   d = data.detail
   room = d.room.id
+  if (changed || firstLoad) renderFiles()
   localStorage.lastRoom = room
   const r = d.room,
     arch = r.archivedAt,
@@ -490,11 +492,8 @@ function render(next) {
     .join("")}<option value="note">仅记录</option>`
   if (put("#target", options) || changed || firstLoad) {
     const wanted = prev || (d.lean || d.flow ? "note" : "all")
-    $("#target").value = [...$("#target").options].some((o) => o.value === wanted)
-      ? wanted
-      : $("#target").options.some((o) => o.value === "all")
-        ? "all"
-        : "note"
+    const values = [...$("#target").options].map((o) => o.value)
+    $("#target").value = values.includes(wanted) ? wanted : prev ? "note" : values.includes("all") ? "all" : "note"
   }
   if (d.flow && d.run) $("#target").value = "note"
   if (changed || firstLoad) {
@@ -562,7 +561,9 @@ function hint() {
     ? Math.round(uploadTasks.reduce((sum, task) => sum + (Number(task.percent) || 0), 0) / uploadTasks.length)
     : 0
   $("#hint").textContent = uploading.has(room)
-    ? "正在上传附件" + (uploadTasks.length ? " " + uploadPercent + "%" : "") + "，完成后即可发送"
+    ? uploadTasks.length
+      ? uiLanguage.translate("正在上传附件 {0}%，完成后即可发送").replace("{0}", String(uploadPercent))
+      : uiLanguage.translate("正在上传附件，完成后即可发送")
     : clarifyLock
       ? "请先完成上方的需求确认，或选择仅记录"
       : passive
@@ -573,6 +574,7 @@ function hint() {
   const value = $("#input").value
   const hasText = value.length > 0 && /\S/.test(value)
   $("#send").disabled = uploading.has(room) || clarifyLock || !(hasText || attached.length) || (!passive && !active().length)
+  pinFeedBottom()
 }
 let inputFitFrame = 0,
   inputFitLength = -1
@@ -613,6 +615,13 @@ const chatLimits = new Map()
 let feedAutoUntil = 0
 let feedLastId = ""
 let feedStartId = ""
+let feedRevealId = ""
+function foldPreview(raw) {
+  let text = raw.slice(0, FOLD_PREVIEW)
+  if (/[\uD800-\uDBFF]$/.test(text)) text = text.slice(0, -1)
+  if ((text.match(/```/g) || []).length % 2) text += "\n```"
+  return text.replace(/\s+$/, "") + "\n\n…"
+}
 function isNearBottom(el) {
   return el.scrollHeight - el.scrollTop - el.clientHeight <= 48
 }
@@ -622,6 +631,7 @@ function chatVisible(total) {
 }
 function renderFeed(reset, keepPosition = false) {
   const feed = $("#feed")
+  if (reset) feedRevealId = ""
   const total = d.messages.length
   if (!reset && !keepPosition && !stick && feedStartId) {
     const index = d.messages.findIndex((m) => m.id === feedStartId)
@@ -667,7 +677,7 @@ function renderFeed(reset, keepPosition = false) {
     return
   }
   const previousLast = reset ? -1 : d.messages.findIndex((m) => m.id === feedLastId)
-  const follow = reset || (!keepPosition && (stick || isNearBottom(feed)))
+  const follow = reset || (!keepPosition && !feedRevealId && (stick || isNearBottom(feed)))
   const feedTop = feed.getBoundingClientRect().top
   let anchor = null
   if (!reset && feedRows.size && !follow) {
@@ -740,6 +750,15 @@ function renderFeed(reset, keepPosition = false) {
     if (mounted) feed.scrollTop += mounted.getBoundingClientRect().top - feedTop - anchor.top
     else feed.scrollTop = beforeScroll
   }
+  if (feedRevealId) {
+    const target = document.getElementById("msg-" + feedRevealId)
+    feedRevealId = ""
+    if (target && feed.contains(target)) {
+      const bar = feed.querySelector(".chat-compressed")
+      const barHeight = bar ? bar.getBoundingClientRect().height + 6 : 0
+      feed.scrollTop += target.getBoundingClientRect().top - feed.getBoundingClientRect().top - barHeight
+    } else feed.scrollTop = 0
+  }
   if (!arrivals.length) return
   if (!follow) unread = true
   else arrivals.slice(-4).forEach((node, i) => enter(node, 0, 9, i * 28))
@@ -776,7 +795,7 @@ function messages(row, start = 0, previousLast = -1) {
     const locale = uiLanguage.locale || ""
     if (!cached || cached.raw !== raw || cached.expanded !== expanded || cached.long !== long || cached.locale !== locale) {
       const folded = long && !expanded
-      const rendered = folded && raw.length > FOLD_PREVIEW ? renderMarkdown(raw.slice(0, FOLD_PREVIEW)) : renderMarkdown(raw)
+      const rendered = folded && raw.length > FOLD_PREVIEW ? renderMarkdown(foldPreview(raw)) : renderMarkdown(raw)
       cached = {
         raw,
         expanded,
@@ -1200,7 +1219,7 @@ function clarifyHTML(c) {
     return `${head("请审核主策对你需求的理解", `<span class="clarify-count">${esc(t("尚未开始执行"))}</span>`)}
       <p class="clarify-why">${esc(t("确认后才会按下面的目标规划与派工；如有不符，可以修改目标或返回改答案。"))}</p>
       <label class="clarify-goal-label" for="clarify-goal">${esc(t("我理解你要的成果"))}</label>
-      <textarea id="clarify-goal" class="clarify-goal" rows="4" maxlength="5000" ${disabled}>${esc(summary.goal)}</textarea>
+      <textarea id="clarify-goal" class="clarify-goal" rows="4" maxlength="5000" ${disabled}>${esc(state?.goalDraft ?? summary.goal)}</textarea>
       <div class="clarify-summary">${summary.points.map(point).join("")}</div>${decisions}${remaining}${busy}
       <div class="clarify-foot"><button type="button" class="small muted" data-clarify="cancel" ${disabled}>${esc(t(cancelLabel))}</button>
       <button type="button" class="plain" data-clarify="revise" ${disabled}>${esc(t("返回修改答案"))}</button><span class="spacer"></span>
@@ -1249,6 +1268,7 @@ function renderClarify(force = false) {
         custom: new Map(),
       }
     else clarifyState.status = c.status
+    clarifyState.goalDraft = undefined
     if (c.status === "ask") {
       clarifyState.index = Math.min(Math.max(0, Number(c.current) || 0), Math.max(0, (c.questions || []).length - 1))
       clarifyState.answers = new Map((c.answers || []).map((answer) => [answer.id, { ...answer }]))
@@ -1286,7 +1306,7 @@ async function runClarifyAction(op, fields) {
     ok = await act(op, fields)
   } finally {
     clarifyBusy = ""
-    if (!ok) renderClarify(true)
+    renderClarify(true)
   }
   return ok
 }
@@ -1310,6 +1330,10 @@ async function runClarifyAction(op, fields) {
       clarifySaveLater()
     })
     clarify.addEventListener("input", (ev) => {
+      if (ev.target?.id === "clarify-goal") {
+        if (clarifyState) clarifyState.goalDraft = ev.target.value
+        return
+      }
       if (ev.target?.id !== "clarify-custom" || !clarifyState) return
       const c = d?.clarification
       if (!c || c.status !== "ask") return
@@ -1329,7 +1353,14 @@ async function runClarifyAction(op, fields) {
       const c = d?.clarification
       if (!action || !c || !clarifyState || clarifyBusy) return
       if (action === "cancel") {
-        if (c.source === "plan" && c.run && !window.confirm("取消本轮流程？当前尚未派工，已填写答案不会保留。")) return
+        if (
+          c.source === "plan" &&
+          c.run &&
+          !window.confirm(
+            uiLanguage.translate("取消本轮流程？当前尚未派工，已填写答案不会保留。"),
+          )
+        )
+          return
         await runClarifyAction("cancelClarification", { id: c.id })
         return
       }
@@ -1385,18 +1416,18 @@ async function runClarifyAction(op, fields) {
   }
 }
 const notifySeen = new Map()
-let notifyInitialized = false,
-  notifyLastAt = 0
-function systemNotify(title, body) {
+const notifyLastAt = new Map()
+let notifyInitialized = false
+function systemNotify(title, body, tag = "rooms-status") {
   if (!("Notification" in window) || Notification.permission !== "granted") return
   const now = Date.now()
-  if (now - notifyLastAt < 1500) return
-  notifyLastAt = now
+  if (now - (notifyLastAt.get(tag) || 0) < 1500) return
+  notifyLastAt.set(tag, now)
   try {
     const notice = new Notification(title, {
       body,
       icon: location.origin + "/mark.svg",
-      tag: "rooms-status",
+      tag,
     })
     notice.onclick = () => {
       window.focus()
@@ -1410,7 +1441,7 @@ function updateNotifications(next) {
     localStorage.getItem("rooms.notify") === "1" &&
     "Notification" in window &&
     Notification.permission === "granted"
-  const visible = document.visibilityState === "visible"
+  const visible = document.visibilityState === "visible" && document.hasFocus()
   const currentRoom = next.detail?.room?.id
   const nextSeen = new Map()
   for (const item of next.rooms) {
@@ -1422,9 +1453,17 @@ function updateNotifications(next) {
     }
     if (notifyInitialized && enabled && prev && !(visible && item.id === currentRoom)) {
       if (cur.pending > prev.pending)
-        systemNotify("Rooms：有任务需要你的确认", "打开 Rooms 回答澄清、确认交付或处理待决定事项。")
+        systemNotify(
+          uiLanguage.translate("Rooms：有任务需要你的确认"),
+          uiLanguage.translate("打开 Rooms 回答澄清、确认交付或处理待决定事项。"),
+          "rooms-" + item.id,
+        )
       else if (prev.active && !cur.active && cur.pending === 0)
-        systemNotify("Rooms：一个房间的任务已结束或暂停", "点击查看结果或继续处理。")
+        systemNotify(
+          uiLanguage.translate("Rooms：一个房间的任务已结束或暂停"),
+          uiLanguage.translate("点击查看结果或继续处理。"),
+          "rooms-" + item.id,
+        )
     }
     nextSeen.set(item.id, cur)
   }
@@ -1471,7 +1510,7 @@ function syncNotifyToggle() {
           .replace("{1}", String(result.files))
           .replace("{2}", updateBytes(result.bytes))
         if (status) status.textContent = text + (result.warnings?.length ? " " + result.warnings.join(" ") : "")
-        toast(uiLanguage.translate("备份完成"))
+        toast(uiLanguage.translate(result.ok === false ? "备份完成，但有部分内容需要检查" : "备份完成"))
       } else {
         const result = await api("cleanupCache")
         const text = result.removed.length
@@ -1549,7 +1588,7 @@ function budgetInfo() {
         (usage.unpriced ? "部分未知" : usage.cost.toFixed(3)) +
         (settings?.cost && !usage.unpriced ? "/" + Number(settings.cost).toFixed(2) : ""),
     )
-  if (usage.missing) parts.push(uiLanguage.translate("用量未知") + " " + usage.missing + " 次")
+  if (usage.missing) parts.push(uiLanguage.translate("用量未知 {0} 次").replace("{0}", String(usage.missing)))
   if (usage.unpriced) parts.push(uiLanguage.translate("部分模型未设单价"))
   const tone = ratio !== null && ratio >= 0.9 ? "danger" : ratio !== null && ratio >= 0.7 ? "warn" : ""
   return { text: parts.join(" · "), ratio, tone }
@@ -1640,13 +1679,20 @@ function renderQueue() {
           (item.state === "queued" || (["admitted", "unknown"].includes(item.state) && waitingJobs.has(item.id))),
       )
       const box = $("#input")
-      if (box.value.trim() && !window.confirm("输入框里已有草稿，要把撤回的消息追加在后面吗？")) return
+      if (
+        box.value.trim() &&
+        !window.confirm(uiLanguage.translate("输入框里已有草稿，要把撤回的消息追加在后面吗？"))
+      )
+        return
       const ok = await act("recallMessage", { messageId: id })
       if (!ok || !message) return
       const text = message.text || ""
       box.value = box.value.trim() ? box.value.trimEnd() + "\n\n" + text : text
-      if (delivery?.memberId && [...$("#target").options].some((option) => option.value === delivery.memberId))
-        $("#target").value = delivery.memberId
+      const options = [...$("#target").options].map((option) => option.value)
+      const targets = Array.isArray(message.targets) ? message.targets : []
+      if (targets.length > 1 && options.includes("all")) $("#target").value = "all"
+      else if (targets.length === 1 && options.includes(targets[0])) $("#target").value = targets[0]
+      else if (delivery?.memberId && options.includes(delivery.memberId)) $("#target").value = delivery.memberId
       saveDraftLater()
       inputFitLength = -1
       queueInputFit()
@@ -1668,7 +1714,7 @@ function friendlyErrorText(message) {
     [/EADDRINUSE|端口|43721/i, "本地端口被占用", "可能已有 Rooms 在运行，请切换到已打开的窗口。"],
   ]
   const hit = rules.find(([pattern]) => pattern.test(raw))
-  return hit ? { title: hit[1], hint: hit[2] } : { title: raw || "操作未完成", hint: "" }
+  return hit ? { title: hit[1], hint: uiLanguage.translate(hit[2]) } : { title: raw || "操作未完成", hint: "" }
 }
 function jobActivity(job) {
   const t = uiLanguage.translate
@@ -1725,7 +1771,7 @@ function runbarInfo() {
       tone: "wait",
       title: t("需求澄清") + " · " + t("第 {0} / {1} 题").replace("{0}", String(current)).replace("{1}", String(total)),
       detail: t("请在上方卡片选择或填写你的想法"),
-      since: c.updatedAt,
+      since: c.createdAt || c.updatedAt,
       action: "clarify",
     }
   }
@@ -1786,7 +1832,8 @@ function runbarInfo() {
 function copyDiagnostics() {
   const lines = [`Rooms 诊断信息`, `房间：${d?.room?.name || ""}`, `状态：${d?.run?.state || "idle"}`]
   if (d?.flow) lines.push(`流程步骤：${(d.flow.idx ?? 0) + 1} / ${d.flow.spec?.steps?.length || 0}`)
-  if (d?.pause) lines.push(`暂停：${d.pause.title}${d.pause.detail ? " · " + d.pause.detail : ""}`)
+  if (d?.run?.state === "paused" && d?.pause)
+    lines.push(`暂停：${d.pause.title}${d.pause.detail ? " · " + d.pause.detail : ""}`)
   if (d?.clarification)
     lines.push(
       `需求澄清：${d.clarification.status}${d.clarification.error ? " · " + d.clarification.error : ""}`,
@@ -1824,11 +1871,12 @@ function renderRunbar() {
   const sig = [
     room,
     info.kind,
+    info.tone || "",
     info.title,
     info.detail,
     info.raw || "",
     info.since || 0,
-    (info.jobs || []).map((job) => job.name + ":" + job.text + ":" + job.quiet).join("|"),
+    (info.jobs || []).map((job) => job.name + ":" + job.text + ":" + job.quiet + ":" + (job.quiet ? job.seconds : 0)).join("|"),
     budget?.text || "",
     budget?.tone || "",
     budget?.ratio ?? "",
@@ -3419,6 +3467,7 @@ async function click(op, id) {
       break
     case "switch":
     case "openDecision":
+      if (clarifyState && d?.clarification?.status === "ask") await saveClarifyDraft()
       closeSides()
       if ((await act("state", { room: id })) && op === "openDecision") {
         tab = "决策"
@@ -3489,6 +3538,8 @@ async function click(op, id) {
       }
       const message = document.getElementById("msg-" + id)
       if (!message) return
+      stick = false
+      unread = false
       message.scrollIntoView({ block: "center", behavior: reducedMotion.matches ? "instant" : "smooth" })
       if (!reducedMotion.matches) {
         message.animate(
@@ -3634,15 +3685,22 @@ async function click(op, id) {
       const total = d.messages.length
       const next = chatVisible(total) + CHAT_PAGE
       chatLimits.set(room, next >= total ? Infinity : next)
+      const visible = chatVisible(total)
+      feedRevealId = d.messages[Math.max(0, total - visible)]?.id || ""
+      stick = false
       render(data)
       return
     }
-    case "chatOlderAll":
+    case "chatOlderAll": {
       chatLimits.set(room, Infinity)
+      feedRevealId = d.messages[0]?.id || ""
+      stick = false
       render(data)
       return
+    }
     case "foldChat":
       chatLimits.delete(room)
+      feedRevealId = ""
       stick = true
       unread = false
       render(data)
@@ -3755,8 +3813,50 @@ $("#feed").addEventListener("scrollend", () => {
   feedAutoUntil = 0
   stick = isNearBottom($("#feed"))
 })
-for (const eventName of ["wheel", "touchstart", "pointerdown", "keydown"]) {
-  window.addEventListener(eventName, () => (feedAutoUntil = 0), { passive: true })
+const feedScrollKeys = new Set(["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " ", "Spacebar"])
+function cancelFeedAuto() {
+  const feed = $("#feed")
+  if (feed && performance.now() < feedAutoUntil && typeof feed.scrollTo === "function") {
+    try {
+      feed.scrollTo({ top: feed.scrollTop, behavior: "instant" })
+    } catch {}
+  }
+  feedAutoUntil = 0
+}
+for (const eventName of ["wheel", "touchstart", "pointerdown"]) {
+  window.addEventListener(
+    eventName,
+    (ev) => {
+      cancelFeedAuto()
+      if (ev.target instanceof Element && ev.target.closest("#feed")) stick = false
+    },
+    { passive: true },
+  )
+}
+window.addEventListener(
+  "keydown",
+  (ev) => {
+    cancelFeedAuto()
+    const target = ev.target
+    const editable = target instanceof Element && target.closest("input,textarea,select,[contenteditable='true']")
+    if (!editable && feedScrollKeys.has(ev.key)) stick = false
+  },
+  { passive: true },
+)
+window.addEventListener("resize", () => {
+  if (stick) pinFeedBottom()
+})
+window.visualViewport?.addEventListener("resize", () => {
+  if (stick) pinFeedBottom()
+})
+if (typeof ResizeObserver === "function") {
+  const feedObserver = new ResizeObserver(() => {
+    if (stick) pinFeedBottom()
+  })
+  for (const selector of ["#bottom", "#runbar"]) {
+    const el = $(selector)
+    if (el) feedObserver.observe(el)
+  }
 }
 $("#input").onkeydown = (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {

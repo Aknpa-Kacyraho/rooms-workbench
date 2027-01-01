@@ -73,14 +73,23 @@ export function normalize(raw: unknown, runnable = false): Blueprint {
   const source = record(raw)
   const roleRows = items(source.roles, "岗位")
   const roleIds = new Set(roleRows.map((r) => r.id))
-  const roles = roleRows.map(({ id, fields: r }) => ({
-    id,
-    name: text(r.name, "岗位名", 40, true),
-    department: text(r.department, "部门", 40),
-    ...normalizeSkills(r),
-    duty: text(r.duty, "职责", 600),
-    parent: reference(r.parent, roleIds, "上级岗位"),
-  }))
+  const roles = roleRows.map(({ id, fields: r }) => {
+    const name = text(r.name, "岗位名", 40, true)
+    let skills
+    try {
+      skills = normalizeSkills(r)
+    } catch (err) {
+      throw Error("岗位「" + name + "」：" + (err instanceof Error ? err.message : "技能配置无效"))
+    }
+    return {
+      id,
+      name,
+      department: text(r.department, "部门", 40),
+      ...skills,
+      duty: text(r.duty, "职责", 600),
+      parent: reference(r.parent, roleIds, "上级岗位"),
+    }
+  })
   const positions = new Map(roles.map((r) => [r.id, r]))
   for (const role of roles) {
     const visited = new Set<string>()

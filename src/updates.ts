@@ -60,63 +60,94 @@ function proxiedDownload(url: string, limit: number, installer: boolean, onProgr
         } else err = (err + line + "\n").slice(-2000)
       }
     }
+    let timer: ReturnType<typeof setTimeout> | undefined
     const fail = (error: Error) => {
       if (done) return
       done = true
-      clearTimeout(timer)
+      if (timer) clearTimeout(timer)
       try { child.kill() } catch {}
       reject(error)
     }
-    const timer = setTimeout(() => fail(Error("无法下载更新，请检查 GitHub 连接")), timeout + 5000)
+    const arm = () => {
+      if (done) return
+      if (timer) clearTimeout(timer)
+      timer = setTimeout(() => fail(Error("无法下载更新，请检查 GitHub 连接")), timeout + 10000)
+    }
     child.on("error", () => fail(Error("无法下载更新，请检查 GitHub 连接")))
     child.stdout.on("data", (chunk: Buffer) => {
+      if (done) return
+      arm()
       size += chunk.length
       if (size > limit) return fail(Error("更新文件过大"))
       chunks.push(chunk)
     })
-    child.stderr.setEncoding("utf8").on("data", (chunk: string) => { if (!done) readStderr(chunk) })
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+      if (done) return
+      arm()
+      readStderr(chunk)
+    })
     child.stdin.on("error", () => {})
     child.on("close", (code) => {
       if (done) return
       done = true
-      clearTimeout(timer)
+      if (timer) clearTimeout(timer)
       readStderr("", true)
       if (code === 0) {
         onProgress?.(size, installer ? limit : undefined)
         resolve(Buffer.concat(chunks))
       } else reject(Error(err.includes("更新文件过大") ? "更新文件过大" : "无法下载更新，请检查 GitHub 连接"))
     })
+    arm()
     child.stdin.end(JSON.stringify({ url, limit, timeout, installer, userAgent: "Rooms/" + pkg.version }))
   })
 }
 
 async function directDownload(url: string, limit: number, installer: boolean, onProgress?: DownloadProgress): Promise<Buffer> {
-  const signal = AbortSignal.timeout(installer ? 95000 : 12000)
+  const idle = installer ? 95000 : 12000
   for (let i = 0; i < 4; i++) {
-    const res = await fetch(url, { signal, redirect: "manual", headers: { "User-Agent": "Rooms/" + pkg.version } })
-    if (installer && [301, 302, 303, 307, 308].includes(res.status)) {
-      await res.body?.cancel()
-      const dest = new URL(res.headers.get("location") || "", url)
-      if (dest.protocol !== "https:" || dest.username || dest.password ||
-          !["release-assets.githubusercontent.com", "objects.githubusercontent.com"].includes(dest.host)) break
-      url = dest.href
-      continue
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const arm = () => {
+      if (timer) clearTimeout(timer)
+      timer = setTimeout(() => controller.abort(), idle)
     }
-    const declared = Number(res.headers.get("content-length"))
-    if (res.status !== 200 || !res.body || declared > limit) {
-      await res.body?.cancel()
-      break
-    }
-    const total = Number.isFinite(declared) && declared > 0 ? declared : installer ? limit : undefined
-    const chunks: Uint8Array[] = []
-    let size = 0
-    for await (const chunk of res.body) {
-      if ((size += chunk.length) > limit) throw Error("更新文件过大")
-      chunks.push(chunk)
+    arm()
+    try {
+      const res = await fetch(url, { signal: controller.signal, redirect: "manual", headers: { "User-Agent": "Rooms/" + pkg.version } })
+      if (installer && [301, 302, 303, 307, 308].includes(res.status)) {
+        await res.body?.cancel()
+        const dest = new URL(res.headers.get("location") || "", url)
+        if (dest.protocol !== "https:" || dest.username || dest.password ||
+            !["release-assets.githubusercontent.com", "objects.githubusercontent.com"].includes(dest.host)) break
+        url = dest.href
+        continue
+      }
+      const declared = Number(res.headers.get("content-length"))
+      if (res.status !== 200 || !res.body || declared > limit) {
+        await res.body?.cancel()
+        break
+      }
+      const total = Number.isFinite(declared) && declared > 0 ? declared : installer ? limit : undefined
+      const chunks: Uint8Array[] = []
+      let size = 0
+      for await (const chunk of res.body) {
+        if ((size += chunk.length) > limit) throw Error("更新文件过大")
+        chunks.push(chunk)
+        arm()
+        onProgress?.(size, total)
+      }
       onProgress?.(size, total)
+      return Buffer.concat(chunks)
+    } catch (error) {
+      if (controller.signal.aborted) {
+        const timeout = Error("无法下载更新，请检查 GitHub 连接")
+        timeout.name = "TimeoutError"
+        throw timeout
+      }
+      throw error
+    } finally {
+      if (timer) clearTimeout(timer)
     }
-    onProgress?.(size, total)
-    return Buffer.concat(chunks)
   }
   throw Error("无法下载更新，请检查 GitHub 连接")
 }

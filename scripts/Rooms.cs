@@ -20,8 +20,47 @@ internal static class Rooms {
     static volatile bool suppressNodeExit;
     static volatile bool nodeExitNoticeShown;
     static int nodeExitCode;
+    static Mutex instanceMutex;
+    static bool instanceOwned;
+    static EventWaitHandle activationEvent;
     static readonly object stateLock = new object();
     static readonly StringBuilder lastErrors = new StringBuilder();
+
+    static string InstanceKey() {
+        string full = Path.GetFullPath(Root).TrimEnd('\\', '/').ToLowerInvariant();
+        ulong hash = 14695981039346656037UL;
+        unchecked {
+            foreach (char c in full) {
+                hash ^= (byte)(c & 0xff);
+                hash *= 1099511628211UL;
+                hash ^= (byte)(c >> 8);
+                hash *= 1099511628211UL;
+            }
+        }
+        return hash.ToString("x16");
+    }
+
+    static bool AcquireInstance() {
+        string key = InstanceKey();
+        activationEvent = new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\Rooms-Activate-" + key);
+        bool created;
+        instanceMutex = new Mutex(true, "Local\\Rooms-Instance-" + key, out created);
+        instanceOwned = created;
+        if (!created) {
+            try { activationEvent.Set(); } catch (Exception) {}
+            return false;
+        }
+        return true;
+    }
+
+    static void ReleaseInstance() {
+        try { if (instanceOwned && instanceMutex != null) instanceMutex.ReleaseMutex(); } catch (Exception) {}
+        instanceOwned = false;
+        try { if (instanceMutex != null) instanceMutex.Dispose(); } catch (Exception) {}
+        instanceMutex = null;
+        try { if (activationEvent != null) activationEvent.Dispose(); } catch (Exception) {}
+        activationEvent = null;
+    }
 
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     static extern IntPtr LoadLibrary(string path);
@@ -242,7 +281,7 @@ internal static class Rooms {
     static int RunWebView2(string node, string runtime) {
         string url = null;
         shuttingDown = false;
-        string userData = Path.Combine(Root, ".tmp", "webview-" + Process.GetCurrentProcess().Id);
+        string userData = Path.Combine(Root, ".tmp", "webview");
         string bootstrap = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
         try {
             service = StartService(node, runtime, "src/server.ts --webview", userData, bootstrap);
@@ -278,6 +317,7 @@ internal static class Rooms {
         WebView2 view = null;
         int reloadAttempts = 0;
         bool allowClose = false;
+        bool trayReady = false;
         bool trayHintShown = false;
         try {
             Directory.CreateDirectory(userData);
@@ -326,11 +366,15 @@ internal static class Rooms {
                     } catch (Exception) {}
                 };
                 tray.Visible = true;
-            } catch (Exception) {}
+                trayReady = true;
+            } catch (Exception ex) {
+                Log("托盘初始化失败：" + ex.Message);
+                try { tray.Visible = false; tray.Dispose(); } catch (Exception) {}
+            }
 
             form.FormClosing += delegate(object sender, FormClosingEventArgs e) {
                 if (shuttingDown) return;
-                if (!allowClose && ready && e.CloseReason == CloseReason.UserClosing) {
+                if (!allowClose && trayReady && ready && e.CloseReason == CloseReason.UserClosing) {
                     e.Cancel = true;
                     form.Hide();
                     if (!trayHintShown) {
@@ -350,10 +394,6 @@ internal static class Rooms {
                 try { if (view != null) view.Dispose(); } catch (Exception) {}
                 suppressNodeExit = true;
                 StopService();
-                try {
-                    Thread.Sleep(500);
-                    if (Directory.Exists(userData)) Directory.Delete(userData, true);
-                } catch (Exception) {}
             };
 
             form.Shown += async delegate(object sender, EventArgs e) {
@@ -403,8 +443,11 @@ internal static class Rooms {
                     core.PermissionRequested += delegate(object s2, CoreWebView2PermissionRequestedEventArgs e2) {
                         bool notifications = false;
                         try {
+                            Uri source;
                             notifications = e2.PermissionKind == CoreWebView2PermissionKind.Notifications &&
-                                (e2.Uri ?? "").StartsWith("http://127.0.0.1:43721", StringComparison.OrdinalIgnoreCase);
+                                Uri.TryCreate(e2.Uri ?? "", UriKind.Absolute, out source) &&
+                                source.Scheme == Uri.UriSchemeHttp && source.Host == "127.0.0.1" && source.Port == 43721 &&
+                                string.IsNullOrEmpty(source.UserInfo);
                         } catch (Exception) {}
                         e2.State = notifications ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;
                     };
@@ -459,6 +502,32 @@ internal static class Rooms {
                     try { form.Close(); } catch (Exception) {}
                 }
             };
+            Thread activationThread = new Thread(delegate() {
+                while (!shuttingDown) {
+                    try {
+                        EventWaitHandle wait = activationEvent;
+                        if (wait == null) return;
+                        if (!wait.WaitOne(500)) continue;
+                        if (shuttingDown) return;
+                        Form target = activeForm;
+                        if (target == null || target.IsDisposed) continue;
+                        try {
+                            target.BeginInvoke(new Action(delegate() {
+                                try {
+                                    if (!target.Visible) target.Show();
+                                    if (target.WindowState == FormWindowState.Minimized) target.WindowState = FormWindowState.Normal;
+                                    target.Activate();
+                                    target.BringToFront();
+                                } catch (Exception) {}
+                            }));
+                        } catch (Exception) {}
+                    } catch (Exception) {
+                        return;
+                    }
+                }
+            });
+            activationThread.IsBackground = true;
+            activationThread.Start();
             Application.Run(form);
         } catch (Exception ex) {
             initFailedFromWebview = true;
@@ -469,12 +538,6 @@ internal static class Rooms {
             try { if (form != null) form.Dispose(); } catch (Exception) {}
             suppressNodeExit = true;
             StopService();
-            try {
-                if (Directory.Exists(userData)) {
-                    Thread.Sleep(300);
-                    Directory.Delete(userData, true);
-                }
-            } catch (Exception) {}
         }
         if (initFailedFromWebview) {
             Log("WebView2 初始化或加载失败：" + (initError ?? ""));
@@ -532,11 +595,16 @@ internal static class Rooms {
                 e.SetObserved();
             };
             try { LocateCodex(); } catch (Exception) {}
+            bool webviewAvailable = HasWebView2Runtime();
+            if (webviewAvailable && !AcquireInstance()) return 0;
             CleanupOldProfiles();
-            if (HasWebView2Runtime() && PrepareLoader()) {
+            if (webviewAvailable && PrepareLoader()) {
                 int result = RunWebView2(node, runtime);
+                ReleaseInstance();
                 if (result == 0) return 0;
                 if (result == 1) return 1;
+            } else {
+                ReleaseInstance();
             }
             return RunLegacy(node, runtime);
         } catch (Exception) {

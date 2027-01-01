@@ -66,10 +66,6 @@ const server = createServer(async (req, res) => {
   if (!app || req.headers.host !== host) return end(403, { error: "无效的本地地址" })
   try {
     if (updates?.applying && req.method === "POST" && req.url !== "/api") return end(409, { error: "正在检查或安装更新" })
-    if (req.method === "POST" && req.url !== "/api") {
-      pendingWrites++
-      res.once("close", () => pendingWrites--)
-    }
     const file = assets.get(req.url || "")
     if (req.method === "GET" && file) {
       if (hosted && file === "index.html") {
@@ -110,6 +106,8 @@ const server = createServer(async (req, res) => {
         : req.headers["x-rooms"] === key
       if (!authed || req.headers.origin !== origin || req.headers["content-type"] !== "application/octet-stream")
         return end(403, { error: "请使用启动器打开工作台" })
+      pendingWrites++
+      res.once("close", () => pendingWrites--)
       const roomId = String(req.headers["x-room"] || "")
       const writable = () => app.store.get("SELECT 1 FROM rooms WHERE id=? AND archived_at IS NULL", roomId)
       if (!/^room_[a-z0-9]+$/i.test(roomId) || !writable())

@@ -109,13 +109,16 @@ async function studio(edit = false, gallery = false, proposal = null) {
   const archived = !!d.room.archivedAt
   const runActive = !!d.run
   const jobsActive = !!d.jobs.length
-  const lock = edit && !!(runActive || archived || jobsActive)
+  const clarifyActive = !!d.clarification
+  const lock = edit && !!(runActive || archived || jobsActive || clarifyActive)
   const lockMessage = archived
     ? "只读预览：房间已归档。请先恢复房间并结束本轮流程后再保存团队；也可以先「保存模板」。"
-    : jobsActive
-      ? "只读预览：有会话正在工作。请等待当前回复结束或先结束本轮流程后再保存团队；也可以先「保存模板」。"
-      : "只读预览：本轮流程尚未结束（运行中、已暂停或等待确认）。请先关闭设计器，在房间右上角「…」→「取消本轮流程」结束后再回来保存团队；也可以先「保存模板」。"
-  const lockLabel = archived ? "已归档 · 仅预览" : jobsActive ? "会话工作中 · 仅预览" : "本轮未结束 · 仅预览"
+    : clarifyActive
+      ? "只读预览：正在等待需求澄清。请先完成或取消当前需求澄清后再保存团队；也可以先保存模板。"
+      : jobsActive
+        ? "只读预览：有会话正在工作。请等待当前回复结束或先结束本轮流程后再保存团队；也可以先「保存模板」。"
+        : "只读预览：本轮流程尚未结束（运行中、已暂停或等待确认）。请先关闭设计器，在房间右上角「…」→「取消本轮流程」结束后再回来保存团队；也可以先「保存模板」。"
+  const lockLabel = archived ? "已归档 · 仅预览" : clarifyActive ? "等待需求澄清 · 仅预览" : jobsActive ? "会话工作中 · 仅预览" : "本轮未结束 · 仅预览"
   let spec = initial ? structuredClone(initial.spec) : blankSpec(),
     current = null,
     auto = !edit || (initial.spec.steps.length > 0 && initial.spec.steps.every(isAuto)),
@@ -163,8 +166,9 @@ async function studio(edit = false, gallery = false, proposal = null) {
         const stepName = text.match(/步骤「([^」]+)」/)?.[1]
         const roleName = text.match(/岗位「([^」]+)」/)?.[1]
         const sessionName = text.match(/会话「([^」]+)」/)?.[1]
-        let nextView = "steps"
+        let nextView = view
         let nextId = null
+        if (stepName) nextView = "steps"
         if (stepName) nextId = spec.steps.find((item) => item.name === stepName)?.id || null
         else if (roleName) {
           nextView = "roles"
@@ -172,8 +176,9 @@ async function studio(edit = false, gallery = false, proposal = null) {
         } else if (sessionName) {
           nextView = "sessions"
           nextId = spec.sessions.find((item) => item.name === sessionName)?.id || null
-        } else if (/岗位|汇报|成环|下属/.test(text)) nextView = "roles"
-        else if (/会话|模型|工具|登录/.test(text)) nextView = "sessions"
+        } else if (/岗位|汇报|成环|下属|技能|自定义/.test(text)) nextView = "roles"
+        else if (/会话|模型|工具|登录|推理强度/.test(text)) nextView = "sessions"
+        else if (/步骤|流程|依赖|退回|验收/.test(text)) nextView = "steps"
         view = nextView
         if (nextId) selected[nextView] = nextId
         hide()
@@ -1422,10 +1427,23 @@ async function runFlowAction(op, id) {
       if (button.id === "st-rework-from-review") {
         const field = $("#st-feedback")
         if (!field) return
+        const existing = field.value.split(/\r?\n/).map((line) => line.trim())
         const lines = deliverables
           .filter((item) => reviewOf(item) === "problem")
           .map((item) => "- " + item.path + "：有问题")
-        field.value = [field.value.trim(), ...lines].filter(Boolean).join("\n").slice(0, 2000)
+          .filter((line) => !existing.includes(line))
+        if (!lines.length) {
+          toast(uiLanguage.translate("这些问题项已在意见中"))
+          return
+        }
+        const current = field.value.trim()
+        const next = [current, ...lines].filter(Boolean).join("\n")
+        const max = Number(field.maxLength) > 0 ? Number(field.maxLength) : 2000
+        if (next.length > max) {
+          toast(uiLanguage.translate("意见接近字数上限，请精简后再写入问题项"))
+          return
+        }
+        field.value = next
         field.focus()
         toast(uiLanguage.translate("已把问题项写入意见，请补充修改要求"))
         return

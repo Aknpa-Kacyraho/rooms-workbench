@@ -4,7 +4,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { createHash } from "node:crypto"
 import { createServer } from "node:http"
+import { spawn } from "node:child_process"
 import type { AddressInfo } from "node:net"
+import { fileURLToPath } from "node:url"
 import { tmpdir } from "./temp.ts"
 import { Updates, download, parseInstaller, verifySetup } from "../src/updates.ts"
 import { apiProxyEnv, systemProxy } from "../src/proxy.ts"
@@ -89,6 +91,40 @@ test("更新下载在配置代理时通过代理获取", async (t) => {
   assert.deepEqual(seen, ["GET http://update-probe.test/check.json"])
   assert.ok(progress.some(([received]) => received > 0 && received < body.length), "应回报下载中的中间进度")
   assert.deepEqual(progress.at(-1), [body.length, 1024])
+})
+
+test("代理下载辅助进程使用空闲超时，持续传输可超过单个超时窗口", async (t) => {
+  const server = createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Length": "10" })
+    let sent = 0
+    const timer = setInterval(() => {
+      if (res.destroyed) return clearInterval(timer)
+      if (sent >= 10) {
+        clearInterval(timer)
+        res.end()
+        return
+      }
+      res.write(String(sent % 10))
+      sent++
+    }, 160)
+    res.on("close", () => clearInterval(timer))
+  })
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  t.after(() => server.close())
+  const port = (server.address() as AddressInfo).port
+  const child = spawn(process.execPath, [fileURLToPath(new URL("../src/update-fetch.ts", import.meta.url))], {
+    stdio: ["pipe", "pipe", "pipe"],
+  })
+  let out = "",
+    err = ""
+  child.stdout.on("data", (chunk) => (out += chunk))
+  child.stderr.on("data", (chunk) => (err += chunk))
+  child.stdin.end(
+    JSON.stringify({ url: "http://127.0.0.1:" + port + "/data", limit: 16, timeout: 400, installer: true, userAgent: "test" }),
+  )
+  const code = await new Promise<number | null>((resolve) => child.on("close", (value) => resolve(value)))
+  assert.equal(code, 0, err)
+  assert.equal(out, "0123456789")
 })
 
 test("正式版比较、来源和文件摘要严格校验", () => {

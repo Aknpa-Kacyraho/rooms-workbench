@@ -38,7 +38,8 @@ import {
 } from "./clarify.ts"
 import { randomUUID } from "node:crypto"
 import { spawn } from "node:child_process"
-import { accessSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, statfsSync } from "node:fs"
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, statfsSync } from "node:fs"
+import { cp as copyPath, readdir as readDir, stat as statPath } from "node:fs/promises"
 import { basename, dirname, isAbsolute, join, resolve } from "node:path"
 import type { AgentAdapter, DeliveryEnvelope, DeliveryReceipt } from "./adapter.ts"
 import {
@@ -69,7 +70,7 @@ import {
   saveApiProviders,
   type ApiProvider,
 } from "./api.ts"
-import { position, validateTree, advance, stats, taskFor } from "./handoff.ts"
+import { clip, position, validateTree, advance, stats, taskFor } from "./handoff.ts"
 import { captureBaseline, releaseBaseline, type Baseline } from "./diff.ts"
 import { buildPrompt, acceptReply } from "./protocol.ts"
 import { buildGeneratedFlow, buildWorkflowPrompt, parseManagerWorkflow, workflowManager } from "./workflow-ai.ts"
@@ -181,7 +182,10 @@ export class Workbench implements AgentAdapter {
     recoverClarify(db)
     for (const roomId of new Set(interrupted.map((d) => d.room_id))) {
       const run = app.service.getActiveRun(roomId)
-      if (run?.state === "running") app.service.pauseRun(run.id)
+      if (run?.state === "running") {
+        app.service.pauseRun(run.id)
+        setRunPause(db, roomId, run.id, "restart", "应用重启后已暂停", "上次关闭时仍有未结束的请求，请检查工具里的会话和文件变更后再恢复。")
+      }
       if (run) db.run("DELETE FROM timeout_recovery WHERE run=?", run.id)
       await app.service.sendMessage({
         roomId,
@@ -192,9 +196,11 @@ export class Workbench implements AgentAdapter {
     for (const row of db.all<{ id: string; room_id: string }>(
       "SELECT r.id,r.room_id FROM timeout_recovery t JOIN runs r ON t.run=r.id JOIN flow_runs f ON f.run=r.id WHERE r.state='paused'",
     )) {
+      if (activeClarification(db, row.room_id)) continue
       try {
         app.service.resumeRun(row.id, "timeout-recovery")
         await pump(app.service, row.room_id)
+        clearRunPause(db, row.room_id, row.id)
         await app.service.sendMessage({
           roomId: row.room_id,
           senderKind: "system",
@@ -207,6 +213,7 @@ export class Workbench implements AgentAdapter {
         const run = app.service.getActiveRun(row.room_id)
         if (run?.id === row.id && run.state === "running") app.service.pauseRun(row.id)
         db.run("DELETE FROM timeout_recovery WHERE run=?", row.id)
+        setRunPause(db, row.room_id, row.id, "recovery_failed", "超时后自动恢复失败", "请检查流程和待决策事项后手动恢复。")
         await app.service.sendMessage({
           roomId: row.room_id,
           senderKind: "system",
@@ -349,7 +356,9 @@ export class Workbench implements AgentAdapter {
   }
   async deliver(e: DeliveryEnvelope): Promise<DeliveryReceipt> {
     if (!this.valid(e)) throw Error("投递已取消")
-    const queue = [...this.jobs.values()].filter((j) => j.e.member.id === e.member.id)
+    const queue = [...this.jobs.values()].filter(
+      (j) => j.e.member.id === e.member.id && !j.controller.signal.aborted,
+    )
     if (queue.length >= 12) throw Error("队列已满")
     const job: Job = { e, controller: new AbortController(), preview: "", started: 0, previewAt: 0, done: Promise.resolve() }
     this.jobs.set(e.deliveryId, job)
@@ -384,7 +393,7 @@ export class Workbench implements AgentAdapter {
     return { state: "admitted", externalMessageId: e.deliveryId }
   }
   private roomBusy(id: string) {
-    return [...this.jobs.values()].some((j) => j.e.roomId === id)
+    return [...this.jobs.values()].some((j) => j.e.roomId === id && !j.controller.signal.aborted)
   }
   private async process(job: Job) {
     const { e, controller } = job
@@ -411,7 +420,8 @@ export class Workbench implements AgentAdapter {
     const restricted = runtime !== "codex" && access !== "native"
     const localOnly = !!flowId && !!rules.localOnly
     const flowDesign = design(this.store, roomId)
-    const routeChat = !!flowDesign && !e.metadata.flow && !clarifyId && isFlowManager(this.store, roomId, member.id)
+    const routeChat =
+      !!flowDesign && !e.metadata.flow && !clarifyId && !s.getActiveRun(roomId) && isFlowManager(this.store, roomId, member.id)
     const mcp = rules.seats[member.id]?.mcp ?? []
     const separate = (!!isolated || restricted) && !briefOnly
     const persistent = !!isolated && !restricted && !briefOnly
@@ -701,16 +711,25 @@ export class Workbench implements AgentAdapter {
     }
   }
   private stop(roomId?: string, member?: string) {
+    const clarifyIds = new Set<string>()
     for (const job of this.jobs.values()) {
       const { e } = job
       if ((!roomId || roomId === e.roomId) && (!member || member === e.member.id)) {
+        if (typeof e.metadata.clarify === "string") clarifyIds.add(e.metadata.clarify)
         this.service.finishDelivery(e.deliveryId, "cancelled")
         job.controller.abort()
       }
     }
+    for (const id of clarifyIds) failClarifySummary(this.store, id, "已停止生成需求复述")
   }
   updateBusy() {
-    return !!(this.closing || this.jobs.size || this.operations.size || this.store.get("SELECT 1 FROM runs WHERE state='running' LIMIT 1"))
+    return !!(
+      this.closing ||
+      this.jobs.size ||
+      this.operations.size ||
+      this.store.get("SELECT 1 FROM runs WHERE state='running' LIMIT 1") ||
+      this.store.get("SELECT 1 FROM deliveries WHERE state IN ('queued','admitted','unknown') LIMIT 1")
+    )
   }
   async close() {
     this.closing = true
@@ -718,7 +737,10 @@ export class Workbench implements AgentAdapter {
     await Promise.allSettled([...this.operations.values()].map((x) => x.done))
     for (const id of new Set([...this.jobs.values()].map((job) => job.e.roomId))) {
       const run = this.service.getActiveRun(id)
-      if (run?.state === "running") this.service.pauseRun(run.id)
+      if (run?.state === "running") {
+        this.service.pauseRun(run.id)
+        setRunPause(this.store, id, run.id, "restart", "应用重启后已暂停", "上次关闭时流程仍在运行，请检查工具里的会话和文件变更后再恢复。")
+      }
       if (run) this.store.run("DELETE FROM timeout_recovery WHERE run=?", run.id)
     }
     this.stop()
@@ -749,7 +771,9 @@ export class Workbench implements AgentAdapter {
       "SELECT DISTINCT room FROM clarifications WHERE status IN ('ask','summary','confirm','summary_failed')",
     )) pendingCounts.set(row.room, (pendingCounts.get(row.room) ?? 0) + 1)
     for (const d of pending) pendingCounts.set(d.roomId, (pendingCounts.get(d.roomId) ?? 0) + 1)
-    const activeRooms = new Set([...this.jobs.values()].map((job) => job.e.roomId))
+    const activeRooms = new Set(
+      [...this.jobs.values()].filter((job) => !job.controller.signal.aborted).map((job) => job.e.roomId),
+    )
     const rooms = [...s.listRooms(), ...s.listArchivedRooms()].map((r) => ({
       ...r,
       pending: pendingCounts.get(r.id) ?? 0,
@@ -774,7 +798,7 @@ export class Workbench implements AgentAdapter {
       }
     })
     const jobs = [...this.jobs.values()]
-      .filter((j) => j.e.roomId === id)
+      .filter((j) => j.e.roomId === id && !j.controller.signal.aborted)
       .map((j) => ({
         id: j.e.deliveryId,
         member: j.e.member.id,
@@ -789,7 +813,8 @@ export class Workbench implements AgentAdapter {
       tools,
       api: { providers: this.apiProviders().map(publicProvider) },
       rooms,
-      activeJobs: this.jobs.size + this.operations.size,
+      activeJobs:
+        [...this.jobs.values()].filter((job) => !job.controller.signal.aborted).length + this.operations.size,
       workspace: this.workspace,
       detail: {
         ...s.getRoomState(id),
@@ -1110,7 +1135,7 @@ export class Workbench implements AgentAdapter {
         const profile = flow.spec.profiles.find((item) => item.id === seat.profile)
         if (!profile) continue
         if (profile.runtime.startsWith("api-")) {
-          if (!providers.some((provider) => provider.runtime === profile.runtime)) missing.add(runtimeName(profile.runtime))
+          if (!providers.some((provider) => apiRuntimeFor(provider.id) === profile.runtime)) missing.add(runtimeName(profile.runtime))
         } else if (!detect(profile.runtime)) {
           missing.add(runtimeName(profile.runtime))
         }
@@ -1124,7 +1149,7 @@ export class Workbench implements AgentAdapter {
     if (active) add("clarify", "warn", "有待确认的需求澄清", "请先完成或取消当前澄清。")
     return { ok: !checks.some((item) => item.level === "block"), checks }
   }
-  private dirStats(path: string) {
+  private async dirStats(path: string) {
     let bytes = 0,
       files = 0
     const stack = [path]
@@ -1132,7 +1157,7 @@ export class Workbench implements AgentAdapter {
       const dir = stack.pop()!
       let entries
       try {
-        entries = readdirSync(dir, { withFileTypes: true })
+        entries = await readDir(dir, { withFileTypes: true })
       } catch {
         continue
       }
@@ -1141,7 +1166,7 @@ export class Workbench implements AgentAdapter {
         if (entry.isDirectory()) stack.push(full)
         else if (entry.isFile()) {
           try {
-            bytes += statSync(full).size
+            bytes += (await statPath(full)).size
             files++
           } catch {}
         }
@@ -1149,54 +1174,71 @@ export class Workbench implements AgentAdapter {
     }
     return { bytes, files }
   }
-  private backupData() {
+  private async backupData() {
+    const busy =
+      !!this.jobs.size ||
+      !!this.operations.size ||
+      !!this.store.get("SELECT 1 FROM runs WHERE state='running' LIMIT 1") ||
+      !!this.store.get("SELECT 1 FROM deliveries WHERE state IN ('queued','admitted','unknown') LIMIT 1")
     const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15)
     const dir = join(this.data, "backups", "rooms-" + stamp + "-" + randomUUID().slice(0, 4))
     mkdirSync(dir, { recursive: true })
     const dbFile = join(dir, "workbench.sqlite")
     this.store.exec("VACUUM INTO '" + dbFile.replaceAll("'", "''") + "'")
     const skipped = new Set(["backups", "workbench.sqlite", "workbench.sqlite-wal", "workbench.sqlite-shm"])
-    for (const entry of readdirSync(this.data, { withFileTypes: true })) {
+    const warnings: string[] = []
+    let failed = false
+    if (busy) warnings.push("有任务正在运行，数据库与项目文件可能不是同一时刻的快照。")
+    for (const entry of await readDir(this.data, { withFileTypes: true })) {
       if (skipped.has(entry.name)) continue
       try {
-        cpSync(join(this.data, entry.name), join(dir, entry.name), { recursive: true })
-      } catch {}
+        await copyPath(join(this.data, entry.name), join(dir, entry.name), { recursive: true })
+      } catch (err) {
+        failed = true
+        warnings.push("未能完整复制 " + entry.name + "：" + (err instanceof Error ? err.message : "未知错误"))
+      }
     }
-    const warnings: string[] = []
     const projectsDir = dirname(this.workspace)
     if (basename(projectsDir) === "projects" && existsSync(projectsDir)) {
       try {
-        cpSync(projectsDir, join(dir, "projects"), { recursive: true })
+        await copyPath(projectsDir, join(dir, "projects"), { recursive: true })
       } catch {
+        failed = true
         warnings.push("projects 文件夹未能完整复制，请手动备份。")
       }
     } else {
       warnings.push("未发现默认 projects 文件夹；外部路径的项目请自行备份。")
     }
-    const stats = this.dirStats(dir)
-    return { ok: true, path: dir, bytes: stats.bytes, files: stats.files, warnings }
+    const stats = await this.dirStats(dir)
+    return { ok: !failed, path: dir, bytes: stats.bytes, files: stats.files, warnings }
   }
-  private cleanupCache() {
+  private async cleanupCache() {
     const removed: string[] = []
     let bytes = 0
     const cutoff = Date.now() - 24 * 60 * 60 * 1000
-    const clean = (dir: string, prefix: string) => {
+    const clean = async (dir: string, prefix: string) => {
       if (!existsSync(dir)) return
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      let entries
+      try {
+        entries = await readDir(dir, { withFileTypes: true })
+      } catch {
+        return
+      }
+      for (const entry of entries) {
         if (!entry.isDirectory() || !entry.name.startsWith(prefix)) continue
         const full = join(dir, entry.name)
         try {
-          const info = statSync(full)
+          const info = await statPath(full)
           if (info.mtimeMs >= cutoff) continue
-          const stats = this.dirStats(full)
+          const stats = await this.dirStats(full)
           rmSync(full, { recursive: true, force: true })
           bytes += stats.bytes
           removed.push(entry.name)
         } catch {}
       }
     }
-    clean(join(this.data, "briefs"), "workflow-")
-    if (basename(this.data) === "data") clean(join(dirname(this.data), ".tmp"), "rooms-update-")
+    await clean(join(this.data, "briefs"), "workflow-")
+    if (basename(this.data) === "data") await clean(join(dirname(this.data), ".tmp"), "rooms-update-")
     return { ok: true, removed, bytes }
   }
   private abortClarifyJob(clarifyId: string) {
@@ -1514,10 +1556,14 @@ export class Workbench implements AgentAdapter {
           throw Error("本轮流程状态已变化，请重新开始")
         if (s.listDecisions({ roomId: id, state: "pending" }).length) throw Error("请先处理待决定事项")
         this.store.transaction(() => {
+          const prior = (this.store.get<{ note: string }>("SELECT note FROM flow_runs WHERE run=?", linked.id)?.note || "").trim()
+          const merged = prior && prior !== note ? clip(note + "\n\n此前流程意见（仍需遵守）：\n" + prior, 24000) : note
           approveClarify(this.store, record.id, goal)
           setClarifyRun(this.store, record.id, linked.id)
           this.store.run("UPDATE runs SET objective=?, updated_at=? WHERE id=?", goal, Date.now(), linked.id)
-          this.store.run("UPDATE flow_runs SET note=?, version=version+1 WHERE run=?", note, linked.id)
+          this.store.run("UPDATE flow_runs SET note=?, version=version+1 WHERE run=?", merged, linked.id)
+          if (record.idx !== null)
+            this.store.run("DELETE FROM flow_revisions WHERE run=? AND idx=? AND member=?", linked.id, record.idx, record.member)
           clearRunPause(this.store, id, linked.id)
         })
         s.resumeRun(linked.id)
@@ -1542,25 +1588,26 @@ export class Workbench implements AgentAdapter {
       if (!message || message.room_id !== id || message.sender_kind !== "human")
         throw Error("只能撤回自己发送的消息")
       const pendingDeliveries = this.store.all<{ id: string; state: string }>(
-        "SELECT id,state FROM deliveries WHERE message_id=? AND state IN ('queued','admitted','unknown')",
+        "SELECT id,state FROM deliveries WHERE message_id=? AND state IN ('queued','admitted','unknown','delivered')",
         messageId,
       )
       const cancellable = pendingDeliveries.filter((row) => {
         if (row.state === "queued") return true
+        if (row.state !== "admitted" && row.state !== "unknown") return false
         const job = this.jobs.get(row.id)
         return !!job && job.started === 0
       })
-      if (!cancellable.length) throw Error("消息已被处理，无法撤回")
+      if (!cancellable.length || cancellable.length !== pendingDeliveries.length)
+        throw Error("消息已被处理，无法撤回")
       for (const row of cancellable) {
         const job = this.jobs.get(row.id)
         if (job) job.controller.abort()
         s.finishDelivery(row.id, "cancelled")
       }
-      const active = this.store.get<{ n: number }>(
-        "SELECT COUNT(*) n FROM deliveries WHERE message_id=? AND state IN ('queued','admitted','unknown','delivered')",
-        messageId,
-      )!.n
-      if (!active) this.store.run("DELETE FROM messages WHERE id=?", messageId)
+      this.store.transaction(() => {
+        this.store.run("DELETE FROM deliveries WHERE message_id=?", messageId)
+        this.store.run("DELETE FROM messages WHERE id=?", messageId)
+      })
       return
     }
     if (flow) {
@@ -1616,7 +1663,8 @@ export class Workbench implements AgentAdapter {
         throw Error("流程运行时请使用仅记录，空闲时可单独联系会话")
       if (
         ["pause", "resume", "cancel", "stop"].includes(p.op) &&
-        (!run || (run.state === "waiting_decision" && p.op !== "cancel"))
+        (!run || (run.state === "waiting_decision" && p.op !== "cancel")) &&
+        !(p.op === "stop" && p.member)
       )
         throw Error("请检查当前流程状态")
       if (p.op === "resume" && (busy() || run?.state !== "paused")) throw Error("请等待当前会话结束后再恢复")
@@ -1870,15 +1918,26 @@ export class Workbench implements AgentAdapter {
             if (s.listDecisions({ roomId: id, state: "pending" }).length) throw Error("请先处理待决策事项")
             s.addBudget(run.id, 30)
           }
-          clearRunPause(this.store, id, run.id)
           s.resumeRun(run.id)
+          clearRunPause(this.store, id, run.id)
         } else s.startRun(id, "")
         if (lean && !busy()) await advance(s, id)
         if (flow && !busy()) await pump(s, id)
         break
       }
       case "stop":
-        if (flow || !p.member) s.pauseRun(run?.id ?? s.startRun(id, "").id)
+        if (flow) {
+          if (!p.member) {
+            const targetRun = run?.id ?? s.startRun(id, "").id
+            s.pauseRun(targetRun)
+            setRunPause(this.store, id, targetRun, "manual", "已手动暂停", "已停止正在进行的任务与排队请求，可稍后恢复。")
+          } else if (run) {
+            s.pauseRun(run.id)
+            setRunPause(this.store, id, run.id, "manual", "已手动暂停", "已停止选中成员的任务与排队请求，可稍后恢复。")
+          }
+        } else if (!p.member) {
+          s.pauseRun(run?.id ?? s.startRun(id, "").id)
+        }
         this.stop(id, p.member)
         break
       case "cancel":

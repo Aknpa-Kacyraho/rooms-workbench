@@ -2726,6 +2726,9 @@ main { container: workspace / inline-size; }
 #runbar {
   width: calc(100% - clamp(44px, 6.2vw, 136px));
   max-width: 950px;
+  max-height: 32dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   margin: 10px auto 0;
   padding: 9px 12px;
   border: 1px solid var(--line);
@@ -2879,7 +2882,7 @@ main { container: workspace / inline-size; }
 .maintenance-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 #maintenance-status { display: block; margin-top: 8px; color: var(--sub); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 
-#clarify { max-height: min(58vh, 560px); padding: 12px 14px; }
+#clarify { max-height: max(120px, min(45dvh, calc(100dvh - 380px), 480px)); padding: 12px 14px; }
 .clarify-options { gap: 6px; }
 .clarify-option { padding: 7px 10px; }
 .clarify-other { margin-top: 7px; }

@@ -157,6 +157,28 @@ test("更新进度按准备、下载、校验和重启阶段渲染", () => {
   assert.doesNotMatch(box.innerHTML, /正在下载更新/)
 })
 
+test("桌面窗口使用持久配置，关闭后保留草稿与通知设置；托盘不可用时正常退出", () => {
+  const cs = read("scripts/Rooms.cs")
+  assert.match(cs, /Path\.Combine\(Root, "\.tmp", "webview"\)/)
+  assert.doesNotMatch(cs, /Directory\.Delete\(userData/)
+  assert.match(cs, /trayReady = true/)
+  assert.match(cs, /!allowClose && trayReady && ready/)
+  assert.match(cs, /Local\\\\Rooms-Activate-/)
+  assert.match(read("src/desktop.ts"), /edge-profile/)
+})
+
+test("长聊天展开历史、切房上传进度与澄清提交状态修复保持有效", () => {
+  assert.match(app, /feedRevealId = d\.messages\[Math\.max\(0, total - visible\)\]\?\.id/)
+  assert.match(app, /if \(feedRevealId\)[\s\S]*?getElementById\("msg-" \+ feedRevealId\)/)
+  assert.match(app, /if \(changed \|\| firstLoad\) renderFiles\(\)/)
+  assert.match(app, /finally \{\s*clarifyBusy = ""\s*renderClarify\(true\)\s*\}/)
+  assert.match(app, /clarifyState\.goalDraft/)
+  assert.match(app, /正在上传附件 \{0\}%，完成后即可发送/)
+  assert.match(app, /document\.hasFocus\(\)/)
+  assert.match(app, /feedScrollKeys[\s\S]*?closest\("#feed"\)\) stick = false/)
+  assert.match(read("web/style.css"), /#clarify \{ max-height: max\(120px, min\(45dvh/)
+})
+
 test("长聊天与长输入不会重复阻塞主线程", () => {
   assert.match(app, /requestAnimationFrame\(fitInput\)/)
   assert.doesNotMatch(app, /box\.style\.height = "auto"/)
@@ -194,7 +216,7 @@ test("面板刷新与设计器编辑保留滚动位置", () => {
   assert.match(app, /const bodyTop = body\?\.scrollTop \|\| 0/)
   assert.match(app, /if \(body && body\.scrollTop !== bodyTop\) body\.scrollTop = bodyTop/)
   assert.match(app, /function pinFeedBottom\(\) \{\s*if \(!stick\) return\s*const feed = \$\("#feed"\)\s*if \(feed\) feed\.scrollTop = feed\.scrollHeight\s*\}/)
-  assert.match(app, /case "foldChat":\s*chatLimits\.delete\(room\)\s*stick = true\s*unread = false/)
+  assert.match(app, /case "foldChat":\s*chatLimits\.delete\(room\)(?:\s*feedRevealId = "")?\s*stick = true\s*unread = false/)
   assert.match(app, /const queueTop = box\.scrollTop/)
   assert.match(app, /box\.innerHTML = ""\s*pinFeedBottom\(\)/)
   assert.match(app, /box\.scrollTop = atBottom \? box\.scrollHeight : top\s*pinFeedBottom\(\)/)

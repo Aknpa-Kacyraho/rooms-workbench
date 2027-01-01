@@ -157,10 +157,19 @@ function normalizeQuestions(raw: unknown): ClarifyQuestion[] {
   return out
 }
 
+const fenceOnly = (line: string) => /^\s*`{3,}[a-z0-9_-]*\s*$/i.test(line)
+function dropFenceBefore(kept: string[]) {
+  while (kept.length && (!kept[kept.length - 1].trim() || fenceOnly(kept[kept.length - 1]))) kept.pop()
+}
 export function extractAsk(source: string): { text: string; questions: ClarifyQuestion[] } {
   const kept: string[] = []
   let questions: ClarifyQuestion[] = []
+  let skipClosingFence = false
   for (const line of String(source || "").split(/\r?\n/)) {
+    if (skipClosingFence) {
+      skipClosingFence = false
+      if (fenceOnly(line)) continue
+    }
     const candidate = line
       .trim()
       .replace(/^`{1,3}(?:json)?\s*/i, "")
@@ -175,6 +184,8 @@ export function extractAsk(source: string): { text: string; questions: ClarifyQu
       const parsed = normalizeQuestions(value?.questions ?? value?.items ?? (Array.isArray(value) ? value : []))
       if (!parsed.length) throw Error()
       questions = parsed
+      dropFenceBefore(kept)
+      skipClosingFence = true
     } catch {
       kept.push(line)
     }
@@ -210,7 +221,7 @@ export function openClarification(
     input.source,
     input.revision ?? 0,
     "ask",
-    clip(input.original.trim(), 6000),
+    clip(input.original.trim(), 20000),
     0,
     JSON.stringify(input.questions),
     "[]",
@@ -258,7 +269,12 @@ export function extractRestate(source: string): { text: string; summary: Clarify
   const raw = String(source || "")
   const kept: string[] = []
   let summary: ClarifySummary | null = null
+  let skipClosingFence = false
   for (const line of raw.split(/\r?\n/)) {
+    if (skipClosingFence) {
+      skipClosingFence = false
+      if (fenceOnly(line)) continue
+    }
     const candidate = line
       .trim()
       .replace(/^`{1,3}(?:json)?\s*/i, "")
@@ -272,6 +288,8 @@ export function extractRestate(source: string): { text: string; summary: Clarify
       const parsed = normalizeSummary(JSON.parse(hit[1]), "")
       if (!parsed) throw Error()
       summary = parsed
+      dropFenceBefore(kept)
+      skipClosingFence = true
     } catch {
       kept.push(line)
     }
@@ -470,7 +488,7 @@ export function clarifySummaryPrompt(record: Clarification) {
     "不要调用任何工具，不要修改项目，不要开始派工，也不要继续追问；只输出下面这一行合法 JSON（单行，不要代码块、不要其它文字）：",
     'RESTATE {"goal":"完整的目标陈述，包含交付物、工作范围和验收标准","points":[{"label":"目标","text":"..."},{"label":"交付物","text":"..."},{"label":"工作范围","text":"..."},{"label":"验收标准","text":"..."},{"label":"明确不做","text":"..."}],"aiDecisions":["用户没有指定、授权你自行决定的细节"],"remaining":["仍未确定且会影响的点，没有则省略"]}',
     "规则：必须区分【用户明确要求的】【用户授权 AI 决定的】【仍未解决的不确定项】；不要把猜测写成用户已确认的要求；根据任务省略无关的 points；每点简洁，总字数约 150–400 字；goal 会作为后续流程目标，必须能独立表达用户想要的成果。",
-    "用户原始请求：\n" + clip(record.original, 6000),
+    "用户原始请求：\n" + clip(record.original, 20000),
     "问答记录：\n" + clip(qa, 18000),
   ].join("\n")
 }

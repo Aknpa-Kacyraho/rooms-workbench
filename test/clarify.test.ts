@@ -82,6 +82,17 @@ test("模型给出重复问题 ID 时服务端保证唯一，不共享答案且�
   )
 })
 
+test("代码围栏包裹的 ASK 与 RESTATE 不残留空代码块", () => {
+  const ask = 'ASK ' + JSON.stringify({ questions: [{ id: "q1", question: "范围？", options: ["只改视觉", "含玩法"] }] })
+  const fenced = extractAsk("我先确认一下。\n```json\n" + ask + "\n```")
+  assert.equal(fenced.questions.length, 1)
+  assert.equal(fenced.text, "我先确认一下。")
+  assert.equal(extractAsk("```json\n" + ask + "\n```").text, "")
+  const restate = extractRestate('```json\nRESTATE {"goal":"只改视觉","points":[{"label":"范围","text":"只改视觉"}]}\n```')
+  assert.equal(restate.summary?.goal, "只改视觉")
+  assert.equal(restate.text, "")
+})
+
 test("选项 detail 进入复述上下文，长答案不被静默截断，空或损坏的 RESTATE 失败关闭", () => {
   const questions = Array.from({ length: 5 }, (_, i) => ({
     id: "q" + (i + 1),

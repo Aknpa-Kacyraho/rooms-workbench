@@ -1033,6 +1033,18 @@ export async function designChatReply(
   if (!valid()) return
   let body = text
   const notes: string[] = []
+  if (s.getActiveRun(e.roomId)) {
+    if (body.trim())
+      await s.sendMessage({
+        roomId: e.roomId,
+        senderKind: "member",
+        senderMemberId: e.member.id,
+        kind: "reply",
+        parentMessageId: String(e.metadata.messageId),
+        text: body,
+      })
+    return
+  }
   if (isFlowManager(s.store, e.roomId, e.member.id)) {
     const active = activeClarification(s.store, e.roomId)
     const asked = extractAsk(body)
@@ -1434,6 +1446,10 @@ async function dispatch(s: RoomService, id: string) {
   const db = s.store
   const run = s.getActiveRun(id)
   if (!run || run.state !== "running") return
+  if (activeClarification(db, id)) {
+    s.pauseRun(run.id)
+    return
+  }
   const spec = design(db, id)!.spec
   const seats = bindings(db, id)
   const results = outputs(db, run.id)

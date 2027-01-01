@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, realpathSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync } from "node:fs"
 import { rm } from "node:fs/promises"
 import { join } from "node:path"
 import { test, type TestContext } from "node:test"
@@ -9,6 +9,7 @@ import { TurnTimeoutError, type CliInput } from "../src/cli.ts"
 import { buildGeneratedFlow } from "../src/workflow-ai.ts"
 import { FINAL_QA_INSTRUCTION, REVIEWER_INSTRUCTION } from "../src/flow.ts"
 import { Workbench } from "../src/workbench.ts"
+import { saveApiProviders } from "../src/api.ts"
 import { tmpdir } from "./temp.ts"
 
 function team(count: number): Blueprint {
@@ -77,7 +78,7 @@ async function setup(t: TestContext, spec: Blueprint, respond: (c: Call) => Prom
     await app.close()
     app = await open()
   }
-  return { calls, act, flow, run, review, idle, start, reopen }
+  return { calls, act, flow, run, review, idle, start, reopen, get app() { return app }, dir, project }
 }
 
 test("自定义规划与五个执行会话分批并行，退回只重做指定环节，过期审核不能重复提交", async (t) => {
@@ -1247,4 +1248,88 @@ test("需求复述输出无效时进入失败状态并可重试，不自动确�
   assert.equal(summaries, 2)
   assert.equal(f.run(), undefined)
   await f.act("cancelClarification", { id })
+})
+
+test("运行中主策的排队聊天不会创建聊天澄清或循环重发规划", async (t) => {
+  let release: () => void = () => {}
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  let chatCalls = 0
+  const f = await setup(t, team(1), async ({ context }) => {
+    if (!context.环节) {
+      chatCalls++
+      if (chatCalls === 1) {
+        await gate
+        return '准备开始\nSTART {"goal":"完成主任务"}'
+      }
+      return 'ASK ' + JSON.stringify({ questions: [{ id: "q1", question: "范围？", options: ["A", "B"] }] })
+    }
+    if (context.环节 === "规划") return 'TASK {"to":"开发0","text":"实现主任务"}'
+    return "已完成"
+  })
+  const owner = f.flow().seats.find((x) => x.sid === "owner")!.member
+  await f.act("send", { target: owner, text: "第一条：开始做" })
+  for (let i = 0; i < 50 && chatCalls === 0; i++) await delay(10)
+  await f.act("send", { target: owner, text: "第二条：排队补充" })
+  release()
+  await f.idle()
+  const snap = (await f.act("state")) as any
+  assert.equal(snap.detail.clarification, null)
+  assert.equal(snap.detail.run?.state, "waiting_decision")
+  assert.equal(f.calls.filter((c) => c.context.环节 === "规划").length, 1)
+})
+
+test("规划澄清确认后保留此前返工意见并清除旧计划修订", async (t) => {
+  let planCount = 0
+  const f = await setup(t, team(1), async ({ input, context }) => {
+    if (input.prompt.includes("用户刚回答了需求澄清问题"))
+      return 'RESTATE {"goal":"按新范围修复问题","points":[{"label":"目标","text":"按新范围修复"}]}'
+    if (context.环节 === "规划") {
+      planCount++
+      if (planCount === 1) return 'TASK {"to":"开发0","text":"先实现一版"}'
+      if (!String(context.人工意见 || "").includes("用户已审核确认"))
+        return 'ASK ' + JSON.stringify({ questions: [{ id: "q1", question: "范围？", options: ["只修表面", "彻底修复"] }] })
+      return 'TASK {"to":"开发0","text":"按确认稿彻底修复"}'
+    }
+    return "已完成"
+  })
+  await f.start("先做一版")
+  await f.idle()
+  assert.equal(f.run()?.state, "waiting_decision")
+  await f.act("confirmFlow", { ...f.review(), back: 0, note: "必须解决闪退问题X" })
+  await f.idle()
+  let snap = (await f.act("state")) as any
+  const clarify = snap.detail.clarification
+  assert.equal(clarify.status, "ask")
+  await f.act("submitClarification", { id: clarify.id, answers: [{ id: "q1", choice: "option", option: 1 }] })
+  await f.idle()
+  await f.act("approveClarification", { id: clarify.id, goal: "彻底修复闪退与边界问题" })
+  await f.idle()
+  const plans = f.calls.filter((c) => c.context.环节 === "规划")
+  assert.equal(plans.length, 3)
+  const note = String(plans.at(-1)!.context.人工意见 || "")
+  assert.match(note, /必须解决闪退问题X/)
+  assert.match(note, /用户已审核确认本轮需求复述/)
+  assert.match(note, /彻底修复闪退与边界问题/)
+})
+
+test("启动前检查识别已配置的 API 接入而不误报工具缺失", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "flow-api-"))
+  const project = join(dir, "work")
+  mkdirSync(project, { recursive: true })
+  saveApiProviders(dir, [
+    { id: "local", name: "Local", protocol: "openai", baseUrl: "http://127.0.0.1:9/v1", apiKey: "", models: ["demo-model"] },
+  ])
+  const spec = team(1)
+  spec.profiles = [{ id: "api", runtime: "api-local", model: "demo-model", effort: "" }]
+  spec.sessions = spec.sessions.map((seat) => ({ ...seat, profile: "api" }))
+  const app = await Workbench.open(dir, project, async () => ({ session: "s", text: "ok" }))
+  t.after(async () => {
+    await app.close()
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  })
+  const created = await app.action({ op: "createFlow", name: "API 团队", directory: project, spec })
+  const room = created.detail.room.id
+  const preflight = await app.action({ op: "preflight", room })
+  const tools = preflight.checks.find((item: any) => item.id === "tools")
+  assert.equal(tools.level, "ok")
 })
