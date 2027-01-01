@@ -4,7 +4,7 @@
 
 Ask **Codex** to plan a feature, **OpenCode** to build the UI, and **DeepSeek Harness** to write the tests. Follow their work in one room, inspect the changes, and send a single task back for revision. You can also start with just one CLI.
 
-**[Download for Windows x64 (ZIP)](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/latest)** · [Direct download · v0.23.1](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/download/v0.23.1/Rooms-0.23.1-windows-x64.zip) · [Quick start](#quick-start) · [Run from source](#run-from-source)
+**[Download for Windows x64 (ZIP)](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/latest)** · [Direct download · v0.23.2](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/download/v0.23.2/Rooms-0.23.2-windows-x64.zip) · [Quick start](#quick-start) · [Run from source](#run-from-source)
 
 [![Rooms showing a planner assigning search and testing tasks to two agents, with the results awaiting review](docs/images/workbench-en.png)](docs/images/workbench-en.png)
 

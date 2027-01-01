@@ -64,7 +64,7 @@ export function buildWorkflowPrompt(spec: Blueprint, manager: WorkflowManager) {
     .filter((role) => !staffed.some((item) => item.id === role.id))
     .map((role) => role.name + "（未绑定会话，不可分配）")
     .join("、")
-  const exampleWorkers = available.filter((role) => role.id !== manager.role.id).slice(0, 2).map((role) => role.name)
+  const exampleWorkers = available.filter((role) => role.id !== manager.role.id).map((role) => role.name)
   const example = {
     steps: [
       {
@@ -98,7 +98,7 @@ export function buildWorkflowPrompt(spec: Blueprint, manager: WorkflowManager) {
     "1. 第 1 步必须是 kind=plan 的「执行计划」步骤，roles 只填主策岗位「" + manager.role.name + "」，input 填 goal。该步骤会在每一轮启动时读取最新项目现状和本轮用户目标，产出本轮执行计划以及分给各执行岗位的具体 TASK、文件边界、交付物和验证要求；只做规划，不修改文件。其 instruction 写清每轮如何调研现状、如何拆分任务和验证要求，不要写死当前项目的具体模块、文件或功能。",
     "2. 不要在步骤名称或指令中写入某个当前项目的具体模块名、文件路径、功能清单、缺陷或本轮任务；这些属于每轮执行计划。步骤描述的是稳定的职责分工、工作阶段、协作边界与通用交付/验证约定。",
     "3. 后续只生成可复用的 work / summary 步骤（不要生成 gate 以外的系统步骤）。每个 work 步骤的 dependsOn 必须直接包含第 1 步「执行计划」的步骤名，input 使用 previous 或 all（不要用 goal），这样每轮执行计划中的 TASK 才能送达该步的每个执行会话；roles 使用上面「可分配岗位」中的确切岗位名（可多个），不要使用未绑定会话的岗位、审查官或 QA/测试岗位（它们由系统自动安排）。",
-    "4. 可以按职责把全部执行岗位放在同一个并行实施步骤中（由每轮执行计划再细分文件/任务边界），也可以按稳定的工作阶段拆成多个 work 步骤；可按需添加 summary 步骤（汇总本组交付，不重新执行）。不要生成「集成构建」「最终复验」「最终审查」「交付验收」——工作台会自动在末尾追加。",
+    "4. 必须至少有一个 work 步骤，并且除主策外的每个可分配执行岗位都要至少出现在一个 work 步骤中（除非岗位职责明确无需参与执行，也要在对应步骤 instruction 中说明）；优先把全部执行岗位放进同一个并行实施步骤（由每轮执行计划再细分文件/任务边界），也可以按稳定的工作阶段拆成多个 work 步骤，但要尽量让每个执行岗位只出现在一个 work 步骤里，由本轮执行计划一次写清其职责与验证；可按需添加 summary 步骤（汇总本组交付，不重新执行）。不要生成「集成构建」「最终复验」「最终审查」「交付验收」——工作台会自动在末尾追加。",
     "5. 每个步骤写清可复用的目标、职责边界、接口协作、交付物与验证要求；步骤名不超过 55 字，instruction 不超过 2000 字；主骨架步骤总数 2–12 个。不要写只读审计、待命或空泛步骤。同时注意控制调用次数：每个岗位的全部会话数 × 该岗位出现的步骤数之和（含系统追加的集成/复验）不超过 100。",
     "6. dependsOn：可选，数组，填写排在前面的步骤名称；work 步骤无论是否还有其他前置，都必须包含「执行计划」；gate 不要写 dependsOn。",
     "",
@@ -298,6 +298,24 @@ export function buildGeneratedFlow(spec: Blueprint, managerSteps: Step[], manage
       }
       if (!deps.includes(plan.id)) deps.unshift(plan.id)
       step.dependsOn = deps
+    }
+    const workSteps = steps.filter((step) => step.kind === "work" && step.id !== plan.id)
+    const required = execRoles.filter((role) => role.id !== manager.id)
+    const covered = new Set(workSteps.flatMap((step) => step.roles))
+    const missing = required.filter((role) => !covered.has(role.id))
+    if (!workSteps.length) {
+      const roles = missing.length ? missing : [manager]
+      steps.splice(1, 0, {
+        id: "wf_" + randomUUID().replaceAll("-", "").slice(0, 16),
+        name: "并行实施",
+        kind: "work",
+        roles: roles.map((role) => role.id),
+        instruction: "按本轮执行计划与各岗位 TASK 实施，遵守共用约定中的文件边界、接口与验证要求。",
+        input: "all",
+        dependsOn: [plan.id],
+      })
+    } else if (missing.length) {
+      workSteps[0].roles.push(...missing.map((role) => role.id))
     }
   }
   if (execRoles.length) {

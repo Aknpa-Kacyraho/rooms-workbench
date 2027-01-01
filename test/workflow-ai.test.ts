@@ -111,12 +111,40 @@ test("主骨架生成：仅基于岗位职责，强制规划步骤与可复用�
     builtNoPlan.slice(0, 2).map((step) => [step.name, step.kind, step.roles, step.input]),
     [
       ["执行计划", "plan", ["lead"], "goal"],
-      ["并行实施", "work", ["ui"], "previous"],
+      ["并行实施", "work", ["ui", "api"], "previous"],
     ],
   )
   assert.deepEqual(builtNoPlan[1].dependsOn, [builtNoPlan[0].id])
   assert.equal(builtNoPlan[0].instruction, SKELETON_PLAN_INSTRUCTION)
   assert.equal(normalize({ ...spec, steps: builtNoPlan }, true).steps.length, 5)
+
+  // 主策只生成规划步骤时自动补一个覆盖全部执行岗位的实施步骤；遗漏岗位也会补入
+  const planOnly = parseManagerWorkflow(
+    JSON.stringify({ steps: [{ name: "执行计划", kind: "plan", roles: ["主策"], instruction: "计划" }] }),
+    spec,
+  )
+  const builtPlanOnly = buildGeneratedFlow(spec, planOnly, manager!.role.id)
+  assert.deepEqual(
+    builtPlanOnly.slice(0, 2).map((step) => [step.kind, step.roles]),
+    [
+      ["plan", ["lead"]],
+      ["work", ["ui", "api"]],
+    ],
+  )
+  assert.equal(builtPlanOnly[1].name, "并行实施")
+  assert.deepEqual(builtPlanOnly[1].dependsOn, [builtPlanOnly[0].id])
+  assert.equal(builtPlanOnly.at(-1)?.name, "交付验收")
+  const partial = parseManagerWorkflow(
+    JSON.stringify({
+      steps: [
+        { name: "执行计划", kind: "plan", roles: ["主策"], instruction: "计划" },
+        { name: "前端实施", kind: "work", roles: ["前端"], instruction: "实施" },
+      ],
+    }),
+    spec,
+  )
+  const builtPartial = buildGeneratedFlow(spec, partial, manager!.role.id)
+  assert.deepEqual(builtPartial[1].roles, ["ui", "api"])
 
   // 只允许第一步是规划步骤
   const twoPlans = parseManagerWorkflow(
