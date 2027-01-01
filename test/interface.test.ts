@@ -83,6 +83,13 @@ test("Markdown 脚本同时包含在网页白名单与桌面分发清单", () =>
   assert.match(read("web/index.html"), /<script src="\/markdown\.js" defer><\/script>/)
 })
 
+test("更新代理与下载辅助脚本包含在桌面分发清单", () => {
+  assert.match(read("scripts/build-desktop.ps1"), / proxy\.ts /)
+  assert.match(read("scripts/build-desktop.ps1"), / update-fetch\.ts /)
+  assert.match(read("src/updates.ts"), /from "\.\/proxy\.ts"/)
+  assert.match(read("src/updates.ts"), /--use-env-proxy/)
+})
+
 test("聊天输入框接线覆盖粘贴附件、Markdown 渲染与长消息折叠", () => {
   assert.match(app, /composer\.addEventListener\("paste"/)
   assert.match(app, /document\.addEventListener\("paste"/)

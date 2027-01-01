@@ -3,8 +3,11 @@ import { test, type TestContext } from "node:test"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { createHash } from "node:crypto"
+import { createServer } from "node:http"
+import type { AddressInfo } from "node:net"
 import { tmpdir } from "./temp.ts"
-import { Updates, parseInstaller, verifySetup } from "../src/updates.ts"
+import { Updates, download, parseInstaller, verifySetup } from "../src/updates.ts"
+import { apiProxyEnv, systemProxy } from "../src/proxy.ts"
 import { activatePack, newer, skillContext, skillMenu, validatePack } from "../src/game-skills.ts"
 import original from "../src/skills.json" with { type: "json" }
 
@@ -25,6 +28,60 @@ function temp(t: TestContext) {
   t.after(() => { activatePack(original); rmSync(path, { recursive: true, force: true }) })
   return path
 }
+
+test("代理环境优先读取 HTTPS_PROXY 并保留已有排除项和本地回环", () => {
+  const before = { HTTPS_PROXY: process.env.HTTPS_PROXY, https_proxy: process.env.https_proxy, NO_PROXY: process.env.NO_PROXY }
+  try {
+    process.env.HTTPS_PROXY = "http://127.0.0.1:7990"
+    delete process.env.https_proxy
+    assert.equal(systemProxy(), "http://127.0.0.1:7990")
+    const env: Record<string, string | undefined> = { NO_PROXY: "example.com" }
+    apiProxyEnv(env)
+    assert.equal(env.HTTPS_PROXY, "http://127.0.0.1:7990")
+    assert.equal(env.HTTP_PROXY, "http://127.0.0.1:7990")
+    assert.match(env.NO_PROXY || "", /example\.com/)
+    assert.match(env.NO_PROXY || "", /127\.0\.0\.1/)
+    const kept: Record<string, string | undefined> = { HTTPS_PROXY: "http://127.0.0.1:1" }
+    apiProxyEnv(kept)
+    assert.equal(kept.HTTPS_PROXY, "http://127.0.0.1:1")
+  } finally {
+    for (const [key, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+})
+
+test("更新下载在配置代理时通过代理获取", async (t) => {
+  const seen: string[] = []
+  const server = createServer((req, res) => {
+    seen.push(req.method + " " + req.url)
+    res.writeHead(200, { "Content-Type": "application/json" })
+    res.end('{"proxied":true}')
+  })
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  t.after(() => server.close())
+  const proxy = "http://127.0.0.1:" + (server.address() as AddressInfo).port
+  const keys = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"]
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]))
+  t.after(() => {
+    for (const k of keys) {
+      if (saved[k] === undefined) delete process.env[k]
+      else process.env[k] = saved[k]
+    }
+  })
+  process.env.HTTPS_PROXY = proxy
+  process.env.https_proxy = proxy
+  process.env.HTTP_PROXY = proxy
+  process.env.http_proxy = proxy
+  delete process.env.ALL_PROXY
+  delete process.env.all_proxy
+  delete process.env.NO_PROXY
+  delete process.env.no_proxy
+  const body = await download("http://update-probe.test/check.json", 1024)
+  assert.equal(body.toString(), '{"proxied":true}')
+  assert.deepEqual(seen, ["GET http://update-probe.test/check.json"])
+})
 
 test("正式版比较、来源和文件摘要严格校验", () => {
   assert.ok(newer("1.10.0", "1.9.9"))

@@ -3,7 +3,9 @@ import { lstatSync, readdirSync, statSync, unlinkSync, rmdirSync, existsSync, mk
 import { join } from "node:path"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
+import { fileURLToPath } from "node:url"
 import { activatePack, newer, skillVersion, validatePack, validVersion, type SkillPack } from "./game-skills.ts"
+import { apiProxyEnv, systemProxy } from "./proxy.ts"
 import pkg from "../package.json" with { type: "json" }
 
 const repo = "Aknpa-Kacyraho/rooms-workbench"
@@ -26,7 +28,48 @@ export function parseInstaller(release: any): Installer | undefined {
   return { version, url, digest: asset.digest, size: asset.size }
 }
 
-export async function download(url: string, limit: number, installer = false): Promise<Buffer> {
+function proxiedDownload(url: string, limit: number, installer: boolean): Promise<Buffer> {
+  const timeout = installer ? 150000 : 12000
+  const env = { ...process.env }
+  apiProxyEnv(env)
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      process.execPath,
+      ["--use-env-proxy", fileURLToPath(new URL("./update-fetch.ts", import.meta.url))],
+      { windowsHide: true, env, stdio: ["pipe", "pipe", "pipe"] },
+    )
+    const chunks: Buffer[] = []
+    let size = 0,
+      err = "",
+      done = false
+    const fail = (error: Error) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      try { child.kill() } catch {}
+      reject(error)
+    }
+    const timer = setTimeout(() => fail(Error("无法下载更新，请检查 GitHub 连接")), timeout + 5000)
+    child.on("error", () => fail(Error("无法下载更新，请检查 GitHub 连接")))
+    child.stdout.on("data", (chunk: Buffer) => {
+      size += chunk.length
+      if (size > limit) return fail(Error("更新文件过大"))
+      chunks.push(chunk)
+    })
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => { err = (err + chunk).slice(-2000) })
+    child.stdin.on("error", () => {})
+    child.on("close", (code) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      if (code === 0) resolve(Buffer.concat(chunks))
+      else reject(Error(err.includes("更新文件过大") ? "更新文件过大" : "无法下载更新，请检查 GitHub 连接"))
+    })
+    child.stdin.end(JSON.stringify({ url, limit, timeout, installer, userAgent: "Rooms/" + pkg.version }))
+  })
+}
+
+async function directDownload(url: string, limit: number, installer: boolean): Promise<Buffer> {
   const signal = AbortSignal.timeout(installer ? 95000 : 12000)
   for (let i = 0; i < 4; i++) {
     const res = await fetch(url, { signal, redirect: "manual", headers: { "User-Agent": "Rooms/" + pkg.version } })
@@ -51,6 +94,11 @@ export async function download(url: string, limit: number, installer = false): P
     return Buffer.concat(chunks)
   }
   throw Error("无法下载更新，请检查 GitHub 连接")
+}
+
+export async function download(url: string, limit: number, installer = false): Promise<Buffer> {
+  if (systemProxy()) return proxiedDownload(url, limit, installer)
+  return directDownload(url, limit, installer)
 }
 
 function persist(file: string, value: unknown) {
