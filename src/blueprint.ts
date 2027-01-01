@@ -3,8 +3,10 @@ import { isRuntime, validateSelection } from "./cli.ts"
 import type { RoomStore } from "./store.ts"
 import type { RuntimeKind } from "./types.ts"
 
+import { normalizeSkills, type RoleSkills } from "./game-skills.ts"
+
 export type Blueprint = {
-  roles: { id: string; name: string; department: string; duty: string; parent: string | null }[]
+  roles: (RoleSkills & { id: string; name: string; department: string; duty: string; parent: string | null })[]
   profiles: { id: string; runtime: RuntimeKind; model: string; effort: string }[]
   sessions: { id: string; name: string; role: string | null; profile: string | null }[]
   steps: {
@@ -75,6 +77,7 @@ export function normalize(raw: unknown, runnable = false): Blueprint {
     id,
     name: text(r.name, "岗位名", 40, true),
     department: text(r.department, "部门", 40),
+    ...normalizeSkills(r),
     duty: text(r.duty, "职责", 600),
     parent: reference(r.parent, roleIds, "上级岗位"),
   }))

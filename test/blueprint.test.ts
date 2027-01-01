@@ -121,3 +121,12 @@ test("流程依赖必须是有序、唯一的模型步骤，独立分支的空�
   spec.steps[2].dependsOn = ["work"]
   assert.throws(() => normalize(spec, true), /依赖/)
 })
+
+test("岗位技能校验拒绝未知、重复、超长内容并兼容旧模板", () => {
+  const role = { id: "a", name: "A", department: "", duty: "", parent: null }
+  const parse = (extra: object) => normalize({ roles: [{ ...role, ...extra }], profiles: [], sessions: [], steps: [] }).roles[0]
+  assert.deepEqual(parse({}), role)
+  assert.deepEqual(parse({ skills: [], skillNotes: "  " }), role)
+  for (const skills of [["unknown"], ["art", "art"], "playtest", null]) assert.throws(() => parse({ skills }))
+  assert.throws(() => parse({ skillNotes: "x".repeat(4001) }))
+})

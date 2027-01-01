@@ -1,3 +1,4 @@
+import { gameSkills } from "./game-skills.ts"
 import { Controls, limits } from "./controls.ts"
 import { cleanupIsolation, syncIsolation, captureIsolation } from "./isolation.ts"
 import { ancestors, initBlueprints, normalize, listTemplates, saveTemplate, deleteTemplate } from "./blueprint.ts"
@@ -900,7 +901,7 @@ export class Workbench implements AgentAdapter {
   private async perform(p: Record<string, any>, signal?: AbortSignal) {
     const s = this.service
     if (p.op === "browseDirectory") return this.browseDirectory(typeof p.path === "string" ? p.path : "")
-    if (p.op === "templates") return { templates: listTemplates(this.store) }
+    if (p.op === "templates") return { gameSkills, templates: listTemplates(this.store) }
     if (p.op === "saveTemplate")
       return { template: saveTemplate(this.store, { id: p.id, name: p.name, spec: p.spec, revision: p.revision }) }
     if (p.op === "deleteTemplate") {

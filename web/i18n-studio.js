@@ -1,4 +1,8 @@
 window.roomsEnglish.push([
+  ["岗位技能","Role skills"],
+  ["主策可见内置技能名称。具体方法随流程任务发给本岗位模型。","The Manager sees built-in skill names. Guidance goes to this role’s model in workflow tasks."],
+  ["自定义方法 · 粘贴 SKILL.md 摘要","Custom guidance · Paste a SKILL.md excerpt"],
+  ["最多 4000 字。仅粘贴已审阅的内容，勿含密钥。随团队和模板保存。","Up to 4,000 characters. Paste reviewed content only, without secrets. Saved with the team and template."],
   ["本步重做 {0} 份，保留 {1} 份。后续已完成的 {2} 份交付将重新生成。回到当前验收点预计调用 {3} 次。","Redo {0} and keep {1} in this step. Regenerate {2} downstream deliveries. Estimated calls to return to review · {3}"],
   ["本步负责人可按用户要求或岗位缺口自动新增岗位和执行会话，并加入执行步骤；新岗位默认沿用主策的工具、模型和强度。","The lead can add roles and sessions to execution steps on request or to fill gaps. New roles inherit the lead’s tool, model and reasoning effort by default."],
   ["02　右键岗位或点击下方的 ＋ 连接下属；右键空白处可新建、粘贴，右键岗位可编辑、移动、复制、剪切或删除。","02　Right-click a role or click + below it to add a direct report. Right-click the canvas to create or paste a role, or a role to edit, move, copy, cut or delete it."],
@@ -336,7 +340,7 @@ window.roomsEnglish.push([
   ["只读预览时不能重新生成主骨架，请先结束本轮流程或先保存模板","Read-only preview cannot regenerate the skeleton. End the current run first, or save it as a template."],
   ["主骨架长期复用；每轮启动后主策会读取最新项目，自动生成本轮执行计划与各岗位 TASK，不会改动主骨架。默认顺序执行；选择步骤可指定依赖，独立分支并行，人工确认会暂停整个流程。","The main skeleton is reused across runs. After each run starts, the Manager reads the latest project state and generates this run's execution plan and per-role TASKs without changing the skeleton. Steps run in order by default; dependencies enable parallel branches, and manual gates pause the whole workflow."],
   ["主策将根据当前岗位、职责与上下级关系，设计一套可长期复用的工作流程主骨架：第一步是每轮生成执行计划的步骤，其余是按职责划分的实施步骤。之后项目状态变化不需要重做主骨架，每轮启动后主策会读取最新项目并自动生成本轮执行计划与各岗位 TASK。","The Manager designs a reusable main workflow skeleton from the current roles, duties and reporting lines: the first step generates each run's execution plan, and the remaining steps are responsibility-based implementation stages. Project changes do not require rebuilding the skeleton; after each run starts, the Manager reads the latest project state and automatically generates this run's execution plan and per-role TASKs."],
-  ["此操作只把岗位、职责、会话与模型信息发送给主策当前使用的模型服务，不读取项目文件。生成会替换当前步骤（仍可手工修改），并自动追加系统安排的集成构建、最终复验与交付验收。","This only sends roles, duties, sessions and model settings to the Manager's current model provider; project files are not read. Generating replaces the current steps (still editable) and appends the system integration, final verification and acceptance steps."],
+  ["此操作只把岗位、职责、内置技能名称、会话与模型信息发送给主策当前使用的模型服务，不读取项目文件。生成会替换当前步骤（仍可手工修改），并自动追加系统安排的集成构建、最终复验与交付验收。","This only sends roles, duties, built-in skill names, sessions and model settings to the Manager's current model provider; project files are not read. Generating replaces the current steps (still editable) and appends the system integration, final verification and acceptance steps."],
   ["主策正在根据岗位职责设计可复用的工作流程主骨架…（按 Esc 可取消）","The Manager is designing a reusable workflow skeleton from role duties… (press Esc to cancel)"],
   ["主骨架已生成，但设计器已关闭或房间已切换，结果未应用（已发出的模型调用不会撤销）","The skeleton was generated, but the designer closed or the room changed, so it was not applied (the model call already made will not be undone)"],
   ["主策没有返回有效的工作流程主骨架","The Manager did not return a valid workflow skeleton"],

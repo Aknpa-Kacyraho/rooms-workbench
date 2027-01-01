@@ -860,3 +860,25 @@ test("主策执行计划报告 BLOCKED 时仍暂停，避免无计划派工", as
   assert.equal(f.calls.length, 1)
   assert.ok(!f.flow().results.length)
 })
+
+test("岗位技能在重开后按岗位注入，主策分工只看到其他岗位的技能名称", async (t) => {
+  const spec = team(2)
+  spec.roles[0].skills = ["design"]
+  spec.roles[1].skills = ["playtest", "three"]
+  spec.roles[1].skillNotes = "检查手柄热插拔"
+  const f = await setup(t, spec, async () => "完成")
+  await f.reopen()
+  await f.start()
+  await f.idle()
+  const plan = f.calls.find((c) => c.context.环节 === "规划")!.input.prompt
+  assert.match(plan, /试玩验收/)
+  assert.match(plan, /核心循环/)
+  assert.doesNotMatch(plan, /手柄热插拔|renderer\.info/)
+  const workers = f.calls.filter((c) => c.context.环节 === "实现")
+  assert.equal(workers.length, 2)
+  for (const { input } of workers) {
+    assert.match(input.prompt, /手柄热插拔/)
+    assert.match(input.prompt, /renderer\.info/)
+    assert.doesNotMatch(input.prompt, /核心循环/)
+  }
+})

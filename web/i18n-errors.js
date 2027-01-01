@@ -1,4 +1,6 @@
 window.roomsEnglish.push([
+  ["岗位技能无效或重复","Invalid or duplicate role skill"],
+  ["自定义技能无效或超过 4000 字","Invalid custom guidance or more than 4,000 characters"],
   ["团队数据格式不正确","Invalid team data"],
   ["团队标识格式错误","Invalid team ID"],
   ["请选择有效工具","Select a valid tool"],

@@ -105,7 +105,7 @@ async function studio(edit = false, gallery = false, proposal = null) {
   const initial = edit ? d.flow : null
   const roomId = room
   if (edit && !initial) return
-  const { templates } = await api("templates")
+  const { templates, gameSkills } = await api("templates")
   const archived = !!d.room.archivedAt
   const runActive = !!d.run
   const jobsActive = !!d.jobs.length
@@ -349,6 +349,21 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
     return `<div class="st-config" data-sid="${s?.id || ""}">${select("tool", "运行工具", tools(p?.runtime))}
  ${p ? selectionHTML(p.runtime, p.model, p.effort, logins.has(s.id)) : "<small>可先设计空岗，选定工具后再配置会话。</small>"}</div>`
   }
+  function skillEditor(r) {
+    const en = uiLanguage.locale === "en"
+    const cards = gameSkills.map((s) => {
+      const checked = r.skills?.includes(s.id)
+      return `<label><input type="checkbox" data-skill="${esc(s.id)}" ${checked ? "checked" : ""}>
+        <span>${esc(en ? s.en : s.name)}<small>${esc(en ? s.preview : s.guide)}</small></span></label>`
+    })
+    return `<details class="st-skills">
+      <summary><span>岗位技能</span> · <span data-skill-count>${r.skills?.length || 0}</span> / ${gameSkills.length}<span data-notes-flag ${r.skillNotes ? "" : "hidden"}> + SKILL.md</span></summary>
+      <small>主策可见内置技能名称。具体方法随流程任务发给本岗位模型。</small>
+      <div>${cards.join("")}</div>
+      ${areaField("skillNotes", "自定义方法 · 粘贴 SKILL.md 摘要", r.skillNotes || "", 4000)}
+      <small>最多 4000 字。仅粘贴已审阅的内容，勿含密钥。随团队和模板保存。</small>
+    </details>`
+  }
   function inspector(r) {
     if (!r)
       return `<h2>快速开始</h2><p>01　添加负责人，选择工具、模型和该模型支持的推理强度。</p><p>02　右键岗位或点击下方的 ＋ 连接下属；右键空白处可新建、粘贴，右键岗位可编辑、移动、复制、剪切或删除。</p><p>03　在工作流程里调整步骤和参与者。</p><br>${edit ? "" : b("gallery", icon("box", 15) + " 从模板开始", "", "st-line")}`
@@ -359,6 +374,7 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
       field("name", "岗位名称", r.name) +
       `<div class="st-pair">${field("department", "部门", r.department, 40, "可选")}${select("parent", "上级岗位", roleOptions(r.parent, r.id))}</div>` +
       areaField("duty", "岗位职责", r.duty, 600) +
+      skillEditor(r) +
       `<div class="st-divider"></div>${section("绑定会话 · " + team.length, b("newSession", icon("plus", 14) + " 会话", r.id, "plain"))}
  ${team.length <= 1 ? modelEditor(team[0]) : ""}
  ${team.map((s) => b("session", esc(s.name) + " " + icon("arrow", 14), s.id, "st-link")).join("")}
@@ -643,6 +659,14 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
       obj = uid(view, selected[view])
     if (!obj) return
     const k = x.dataset.f
+    if (k === "skillNotes") x.closest(".st-skills").querySelector("[data-notes-flag]").hidden = !x.value.trim()
+    if (view === "roles" && x.dataset.skill) {
+      const group = x.closest(".st-skills")
+      obj.skills = Array.from(group.querySelectorAll("[data-skill]:checked"), (el) => el.dataset.skill)
+      group.querySelector("[data-skill-count]").textContent = obj.skills.length
+      change()
+      return
+    }
     if (!k && !x.dataset.role && !x.dataset.dep && !x.name) return
     const seat = uid("sessions", x.closest("[data-sid]")?.dataset.sid)
     if (view === "steps") customize()
@@ -690,7 +714,7 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
     }
     change()
     if (["tool", "kind", "reuse", "waitFor"].includes(k)) render()
-    else if (k !== "duty" && k !== "instruction") draw()
+    else if (k !== "skillNotes" && k !== "duty" && k !== "instruction") draw()
   }
   async function handle(op, id) {
     const item = uid(view, selected[view])
@@ -793,7 +817,7 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
         return pop(
           "Manager 生成主骨架",
           "<p>主策将根据当前岗位、职责与上下级关系，设计一套可长期复用的工作流程主骨架：第一步是每轮生成执行计划的步骤，其余是按职责划分的实施步骤。之后项目状态变化不需要重做主骨架，每轮启动后主策会读取最新项目并自动生成本轮执行计划与各岗位 TASK。</p>" +
-            "<p>此操作只把岗位、职责、会话与模型信息发送给主策当前使用的模型服务，不读取项目文件。生成会替换当前步骤（仍可手工修改），并自动追加系统安排的集成构建、最终复验与交付验收。</p>" +
+            "<p>此操作只把岗位、职责、内置技能名称、会话与模型信息发送给主策当前使用的模型服务，不读取项目文件。生成会替换当前步骤（仍可手工修改），并自动追加系统安排的集成构建、最终复验与交付验收。</p>" +
             `<p class="st-ai-status" id="st-ai-status" role="status"></p><footer>` +
             b("hide", "取消") +
             b("aiWorkflowRun", icon("spark", 14) + " 开始生成", "", "primary") +

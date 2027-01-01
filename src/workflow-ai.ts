@@ -1,3 +1,4 @@
+import { selectedSkills } from "./game-skills.ts"
 import { randomUUID } from "node:crypto"
 import type { Blueprint } from "./blueprint.ts"
 import { FINAL_QA_INSTRUCTION, INTEGRATE_INSTRUCTION, isReviewerRole } from "./flow.ts"
@@ -57,7 +58,7 @@ export function buildWorkflowPrompt(spec: Blueprint, manager: WorkflowManager) {
           return seat.name + "（" + (profile ? profile.runtime + (profile.model ? " " + profile.model : "") : "未绑定模型") + "）"
         })
         .join("、")
-      return "- " + role.name + "｜上级：" + (role.parent ? roleName.get(role.parent) || "?" : "无（顶层）") + "｜职责：" + (role.duty || "未填写") + "｜会话：" + models
+      return "- " + role.name + "｜上级：" + (role.parent ? roleName.get(role.parent) || "?" : "无（顶层）") + "｜职责：" + (role.duty || "未填写") + (role.skills?.length ? "｜技能：" + selectedSkills(role).map((s) => s.name).join("、") : "") + "｜会话：" + models
     })
     .join("\n")
   const blocked = spec.roles

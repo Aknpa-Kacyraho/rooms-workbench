@@ -43,7 +43,11 @@ test("主骨架生成：仅基于岗位职责，强制规划步骤与可复用�
   const manager = workflowManager(spec)
   assert.equal(manager?.role.id, "lead")
   assert.equal(manager?.profile.id, "p-lead")
+  spec.roles[1].skills = ["art"]
+  spec.roles[1].skillNotes = "自定义技能原文"
   const prompt = buildWorkflowPrompt(spec, manager!)
+  assert.match(prompt, /美术指导/)
+  assert.doesNotMatch(prompt, /明度层次|自定义技能原文/)
   assert.match(prompt, /可长期复用/)
   assert.match(prompt, /执行计划/)
   assert.match(prompt, /第 1 步必须是 kind=plan/)
