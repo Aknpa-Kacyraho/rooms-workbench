@@ -9,7 +9,7 @@ import type { DeliveryEnvelope } from "./adapter.ts"
 import type { RuntimeKind } from "./types.ts"
 import { clip } from "./handoff.ts"
 import { collectDiff, type Baseline } from "./diff.ts"
-import { activeClarification, extractAsk, openClarification } from "./clarify.ts"
+import { activeClarification, extractAsk, getClarification, openClarification } from "./clarify.ts"
 
 type Design = { revision: number; spec: Blueprint }
 type Binding = { sid: string; member: string }
@@ -1513,7 +1513,7 @@ async function dispatch(s: RoomService, id: string) {
     }
   }
 }
-export async function launchFlow(s: RoomService, id: string, goal: string, revision: number, note = "") {
+export async function launchFlow(s: RoomService, id: string, goal: string, revision: number, note = "", clarifyId = "") {
   if (s.getActiveRun(id)) throw Error("已有流程运行中")
   const row = design(s.store, id)!
   if (row.revision !== revision) throw Error("团队已更新，请重新确认")
@@ -1526,13 +1526,30 @@ export async function launchFlow(s: RoomService, id: string, goal: string, revis
   const hasReview = spec.steps.some((step) => step.id === "auto-review")
   const reviewRounds = Math.min(12, Math.max(1, rules.reviewRounds ?? 3))
   const budget = Math.min(1000, Math.max(total * (hasReview ? 1 + reviewRounds : 1), 30))
-  const run = s.startRun(id, goal, {
-    maxAutoWakes: budget,
-    maxChainWakes: budget,
-    maxConcurrentWakes: rules.parallel,
+  const run = s.store.transaction(() => {
+    const started = s.startRun(id, goal, {
+      maxAutoWakes: budget,
+      maxChainWakes: budget,
+      maxConcurrentWakes: rules.parallel,
+    })
+    s.store.run("INSERT INTO flow_runs(run,note) VALUES(?,?)", started.id, clip(note, 24000))
+    if (clarifyId) {
+      const record = getClarification(s.store, clarifyId)
+      if (!record || record.room !== id || record.source !== "chat" || record.status !== "confirm" || !record.summary)
+        throw Error("需求确认状态已更新，请重新打开确认页")
+      const summary = { ...record.summary, goal }
+      const changed = s.store.run(
+        "UPDATE clarifications SET status='approved', summary=?, run_id=?, error=NULL, updated_at=? WHERE id=? AND status='confirm'",
+        JSON.stringify(summary),
+        started.id,
+        Date.now(),
+        clarifyId,
+      )
+      if (changed.changes !== 1) throw Error("需求确认状态已更新，请重新打开确认页")
+    }
+    clearRunPause(s.store, id)
+    return started
   })
-  s.store.run("INSERT INTO flow_runs(run,note) VALUES(?,?)", run.id, clip(note, 24000))
-  clearRunPause(s.store, id)
   await s.sendMessage({ roomId: id, senderKind: "human", passive: true, text: "启动流程 · " + goal })
   await pump(s, id)
 }

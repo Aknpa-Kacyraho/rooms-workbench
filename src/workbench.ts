@@ -1044,12 +1044,26 @@ export class Workbench implements AgentAdapter {
       .slice(0, hasObjective ? 4 : 20)
       .map((x) => ({ path: x.path, full: x.full, kind: x.kind, size: x.size, mtime: Math.round(x.mtime) }))
   }
-  private async startFlowFromChat(id: string, goal: string, note = "") {
+  private async startFlowFromChat(id: string, goal: string, note = "", clarifyId = "") {
     const s = this.service
-    if (activeClarification(this.store, id)) throw Error("请先完成或取消当前需求澄清")
+    const active = activeClarification(this.store, id)
+    if (active && active.id !== clarifyId) throw Error("请先完成或取消当前需求澄清")
     if (s.getActiveRun(id)) throw Error("已有流程运行中")
     const flow = design(this.store, id)
     if (!flow) throw Error("房间没有团队设计")
+    if (clarifyId) {
+      const record = getClarification(this.store, clarifyId)
+      if (
+        !record ||
+        record.room !== id ||
+        record.source !== "chat" ||
+        record.status !== "confirm" ||
+        !record.summary
+      )
+        throw Error("请先确认需求复述")
+      if (record.revision && flow.revision !== record.revision)
+        throw Error("团队配置已更新，请取消本次澄清后重新开始")
+    }
     const check = this.preflight(id)
     if (!check.ok) throw Error(check.checks.find((item) => item.level === "block")?.detail || "启动前检查未通过")
     const text = field(goal, 5000)
@@ -1061,7 +1075,7 @@ export class Workbench implements AgentAdapter {
       members.map((m) => ({ id: m.id, runtime: m.agent.runtime })),
     )
     try {
-      await launchFlow(s, id, text, flow.revision, note)
+      await launchFlow(s, id, text, flow.revision, note, clarifyId)
     } finally {
       const started = s.getActiveRun(id)
       if (started) this.controls.write(id, { run: started.id, isolation, syncCode: !!isolation })
@@ -1499,8 +1513,9 @@ export class Workbench implements AgentAdapter {
         if (!linked || linked.id !== record.run || linked.state !== "paused")
           throw Error("本轮流程状态已变化，请重新开始")
         if (s.listDecisions({ roomId: id, state: "pending" }).length) throw Error("请先处理待决定事项")
-        approveClarify(this.store, record.id, goal)
         this.store.transaction(() => {
+          approveClarify(this.store, record.id, goal)
+          setClarifyRun(this.store, record.id, linked.id)
           this.store.run("UPDATE runs SET objective=?, updated_at=? WHERE id=?", goal, Date.now(), linked.id)
           this.store.run("UPDATE flow_runs SET note=?, version=version+1 WHERE run=?", note, linked.id)
           clearRunPause(this.store, id, linked.id)
@@ -1514,21 +1529,7 @@ export class Workbench implements AgentAdapter {
         if (record.revision && flow.revision !== record.revision)
           throw Error("团队配置已更新，请取消本次澄清后重新开始")
         if (s.getActiveRun(id)) throw Error("已有流程运行中")
-        approveClarify(this.store, record.id, goal)
-        try {
-          await this.startFlowFromChat(id, goal, note)
-          const started = s.getActiveRun(id)
-          if (started) setClarifyRun(this.store, record.id, started.id)
-        } catch (err) {
-          this.store.run(
-            "UPDATE clarifications SET status='confirm', summary=?, error=?, updated_at=? WHERE id=?",
-            JSON.stringify(summary),
-            err instanceof Error ? err.message : "启动流程失败",
-            Date.now(),
-            record.id,
-          )
-          throw err
-        }
+        await this.startFlowFromChat(id, goal, note, record.id)
       }
       return
     }

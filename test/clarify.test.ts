@@ -72,6 +72,14 @@ test("模型给出重复问题 ID 时服务端保证唯一，不共享答案且�
       ),
     /选项无效/,
   )
+  const duplicateRecord = record([
+    { id: "dup", question: "旧题一", options: [{ label: "是" }] },
+    { id: "dup", question: "旧题二", options: [{ label: "否" }] },
+  ])
+  assert.throws(
+    () => normalizeAnswers(duplicateRecord, [{ id: "dup", choice: "option", option: 0 }], true),
+    /问题已失效/,
+  )
 })
 
 test("选项 detail 进入复述上下文，长答案不被静默截断，空或损坏的 RESTATE 失败关闭", () => {

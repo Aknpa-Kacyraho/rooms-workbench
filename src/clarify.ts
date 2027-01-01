@@ -117,16 +117,6 @@ export function recoverClarify(db: RoomStore, now = Date.now()) {
     "应用已重启，请重新生成需求复述",
     now,
   )
-  for (const row of db.all<{ id: string; room: string }>(
-    "SELECT id,room FROM clarifications WHERE source='chat' AND status='approved' AND run_id IS NULL",
-  )) {
-    const run = db.get<{ id: string }>(
-      "SELECT id FROM runs WHERE room_id=? AND state NOT IN ('completed','cancelled') ORDER BY created_at DESC LIMIT 1",
-      row.room,
-    )
-    if (run) db.run("UPDATE clarifications SET run_id=? WHERE id=?", run.id, row.id)
-    else db.run("UPDATE clarifications SET status='confirm', updated_at=? WHERE id=?", now, row.id)
-  }
 }
 
 function normalizeQuestions(raw: unknown): ClarifyQuestion[] {
@@ -321,6 +311,11 @@ function normalizeAnswer(record: Clarification, raw: any, complete: boolean): Cl
 }
 
 export function normalizeAnswers(record: Clarification, raw: unknown, complete = true): ClarifyAnswer[] {
+  const questionIds = new Set<string>()
+  for (const question of record.questions) {
+    if (questionIds.has(question.id)) throw Error("需求问题已失效，请取消后重新发起澄清")
+    questionIds.add(question.id)
+  }
   const byId = new Map<string, any>()
   if (Array.isArray(raw)) {
     for (const item of raw) {
