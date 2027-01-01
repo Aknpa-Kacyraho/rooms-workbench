@@ -2402,6 +2402,47 @@ form.dragging-file textarea[name="goal"] {
 #updates input { width: auto; accent-color: var(--green); }
 #updates small, #updates .update-pref { color: var(--sub); font-size: 13px; }
 #updates [role=status]:not(:empty) { margin-top: 8px; font-size: 13px; }
+#updates .update-progress { margin: 10px 0 4px; }
+#updates .update-progress-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 6px;
+  color: var(--ink);
+  font-size: 13px;
+}
+#updates .update-progress-row b {
+  flex: 0 0 auto;
+  color: var(--green);
+  font-variant-numeric: tabular-nums;
+}
+#updates .update-bar {
+  position: relative;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #e3eee9;
+}
+#updates .update-bar i {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--green);
+  transition: width .25s ease;
+}
+#updates .update-bar.busy i {
+  width: 36%;
+  animation: updateBar 1.1s ease-in-out infinite;
+}
+@keyframes updateBar {
+  from { transform: translateX(-110%); }
+  to { transform: translateX(310%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  #updates .update-bar.busy i { width: 100%; animation: none; opacity: .5; }
+}
 
 /* Workspace navigation and room finder */
 :root { --sub: #60746e; --line: #e0e9e4; --paper: #f8faf8; }

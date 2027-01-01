@@ -1,4 +1,5 @@
 type Request = { url: string; limit: number; timeout: number; installer: boolean; userAgent: string }
+const PROGRESS_PREFIX = "@rooms-progress "
 
 let raw = ""
 process.stdin.setEncoding("utf8")
@@ -12,6 +13,14 @@ process.stdin.on("end", async () => {
     const signal = AbortSignal.timeout(input.timeout)
     const chunks: Uint8Array[] = []
     let size = 0
+    let lastReport = 0
+    const report = (force = false) => {
+      if (!input.installer) return
+      const now = Date.now()
+      if (!force && now - lastReport < 100) return
+      lastReport = now
+      process.stderr.write(PROGRESS_PREFIX + size + " " + input.limit + "\n")
+    }
     for (let attempt = 0; attempt < 24; attempt++) {
       try {
         let url = new URL(input.url)
@@ -31,12 +40,14 @@ process.stdin.on("end", async () => {
           if (res.status === 200 && size > 0) {
             chunks.length = 0
             size = 0
+            report(true)
           } else if (res.status === 206) {
             const range = /^bytes\s+(\d+)-\d+\/(?:\d+|\*)$/i.exec(res.headers.get("content-range") || "")
             if (!range || Number(range[1]) !== size) {
               await res.body?.cancel()
               chunks.length = 0
               size = 0
+              report(true)
               throw Error("retry")
             }
           } else if (res.status !== 200) {
@@ -44,6 +55,7 @@ process.stdin.on("end", async () => {
             if (res.status === 416 && size > 0) {
               chunks.length = 0
               size = 0
+              report(true)
             }
             throw Error("retry")
           }
@@ -57,8 +69,10 @@ process.stdin.on("end", async () => {
           for await (const chunk of res.body) {
             if ((size += chunk.length) > input.limit) throw Error("更新文件过大")
             chunks.push(chunk)
+            report()
           }
           if (expected >= 0 && size < expected) throw Error("retry")
+          report(true)
           process.stdout.write(Buffer.concat(chunks))
           return
         }

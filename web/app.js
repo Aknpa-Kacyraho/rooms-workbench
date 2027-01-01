@@ -184,7 +184,9 @@ async function api(op, fields = {}) {
         ? 65000
         : op === "generateWorkflow"
           ? 300000
-          : op === "checkProject"
+          : op === "updateApply"
+            ? 600000
+            : op === "checkProject"
             ? 30 * 60 * 1000
             : op === "startFlow" || op === "confirmFlow"
               ? 600000
@@ -772,7 +774,73 @@ function settingsToolsHTML() {
     "<p>已登录 DeepSeek 桌面版时，可在成员详情中选择使用已保存的登录。CLI 工具的登录与密钥由原工具管理；API 接入的密钥只保存在本机，不显示在页面。</p>"
   )
 }
-let updateState, updateMessage = "", updatePending = false
+let updateState, updateMessage = "", updatePending = false, updateApplying = false, updatePoll = 0, updatePollSeq = 0, updatePollBusy = false
+function stopUpdatePoll() {
+  updatePollSeq++
+  if (updatePoll) {
+    clearInterval(updatePoll)
+    updatePoll = 0
+  }
+}
+function startUpdatePoll() {
+  if (updatePoll) return
+  const seq = updatePollSeq
+  updatePoll = setInterval(async () => {
+    if (updatePollBusy) return
+    updatePollBusy = true
+    try {
+      const status = await api("updateStatus")
+      if (seq !== updatePollSeq || !status || typeof status !== "object" || !("applying" in status)) return
+      updateState = status
+      if (status.applying && status.progress?.stage === "restarting") {
+        updateApplying = false
+        updateMessage = "已校验安装包，正在重启…"
+        stopUpdatePoll()
+      } else if (status.applying) {
+        updateApplying = true
+      } else if (!updatePending) {
+        updateApplying = false
+        stopUpdatePoll()
+      }
+      renderUpdates()
+    } catch {} finally {
+      updatePollBusy = false
+    }
+  }, 500)
+}
+function updateBytes(n) {
+  if (!Number.isFinite(n) || n <= 0) return "0 KB"
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + " MB"
+  if (n >= 1024) return Math.max(1, Math.round(n / 1024)) + " KB"
+  return Math.round(n) + " B"
+}
+function updateProgress(state) {
+  const t = uiLanguage.translate
+  const p = state?.applying ? state.progress : null
+  if (updateApplying && !p) {
+    const label = t("正在准备更新…")
+    return {
+      html: `<div class="update-progress"><div class="update-progress-row"><span>${esc(label)}</span></div><div class="update-bar busy" role="progressbar" aria-label="${esc(label)}"><i></i></div></div>`,
+      width: null,
+    }
+  }
+  if (!p || !["downloading", "verifying", "launching"].includes(p.stage)) return { html: "", width: null }
+  if (p.stage === "downloading") {
+    const total = Number.isFinite(Number(p.total)) ? Math.max(0, Number(p.total)) : 0
+    const received = Number.isFinite(Number(p.received)) ? Math.max(0, Math.min(Number(p.received), total || Number.MAX_SAFE_INTEGER)) : 0
+    const percent = total > 0 ? Math.min(100, Math.max(0, Math.round((received / total) * 100))) : 0
+    const label = t("正在下载更新 {0} / {1}").replace("{0}", updateBytes(received)).replace("{1}", updateBytes(total))
+    return {
+      html: `<div class="update-progress"><div class="update-progress-row"><span>${esc(label)}</span><b>${percent}%</b></div><div class="update-bar" role="progressbar" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><i></i></div></div>`,
+      width: percent,
+    }
+  }
+  const label = t(p.stage === "verifying" ? "正在校验安装包…" : "正在启动安装程序…")
+  return {
+    html: `<div class="update-progress"><div class="update-progress-row"><span>${esc(label)}</span></div><div class="update-bar busy" role="progressbar" aria-label="${esc(label)}"><i></i></div></div>`,
+    width: null,
+  }
+}
 function renderUpdates() {
   const box = $("#updates")
   const state = updateState
@@ -780,6 +848,7 @@ function renderUpdates() {
   if (!box) return
   const t = uiLanguage.translate
   const disabled = updatePending || state?.applying ? "disabled" : ""
+  const progress = updateProgress(state)
   const row = (label, item, target) => {
     const status = item.failed ? "检查失败，请重试" : !state.checked ? "尚未检查" : "已是最新"
     const action = target === "skills" ? "更新技能" : "更新并重启"
@@ -796,7 +865,12 @@ function renderUpdates() {
     <span>启动时及每 12 小时自动检查 GitHub，仅提醒</span></label>
     ${state?.checked ? `<small>${t("上次检查")}　${new Date(state.checked).toLocaleString(uiLanguage.locale)}</small>` : ""}
     ${state?.app.next && state.desktop ? "<p>更新将关闭并重启 Rooms，请先保存编辑并结束运行中的任务。</p>" : ""}
+    ${progress.html}
     <div role="status">${esc(t(updateMessage))}</div>`
+  if (progress.width !== null) {
+    const fill = box.querySelector(".update-bar i")
+    if (fill) fill.style.width = progress.width + "%"
+  }
   box.onclick = (ev) => {
     const target = ev.target.closest("[data-update]")?.dataset.update
     if (target === "check") void updateRequest("updateCheck", { manual: true })
@@ -807,19 +881,41 @@ function renderUpdates() {
 }
 async function updateRequest(op, fields = {}) {
   if (updatePending) return
+  const appUpdate = op === "updateApply" && fields.target === "app"
   updatePending = true
-  updateMessage = op === "updateApply" ? "正在安装更新…" : op === "updateCheck" ? "正在检查更新…" : ""
+  updateMessage = op === "updateCheck" ? "正在检查更新…" : op === "updateApply" && !appUpdate ? "正在安装更新…" : ""
+  if (appUpdate) {
+    updateApplying = true
+    startUpdatePoll()
+  }
   renderUpdates()
   try {
     const result = await api(op, fields)
     if (result.restart) {
+      stopUpdatePoll()
+      updateApplying = false
+      updateState = {
+        ...(updateState || {}),
+        applying: true,
+        progress: { ...(updateState?.progress || { received: 0, total: 0 }), stage: "restarting" },
+      }
       updateMessage = "已校验安装包，正在重启…"
-      updateState.applying = true
     } else {
       updateState = result
-      updateMessage = op === "updateApply" ? "技能已更新，下次派工生效。" : ""
+      updateApplying = !!result?.applying && result.progress?.stage !== "restarting"
+      updateMessage =
+        result?.applying && result.progress?.stage === "restarting"
+          ? "已校验安装包，正在重启…"
+          : op === "updateApply" && !appUpdate
+            ? "技能已更新，下次派工生效。"
+            : ""
+      if (updateApplying) startUpdatePoll()
+      else if (result?.applying) stopUpdatePoll()
     }
   } catch (err) {
+    stopUpdatePoll()
+    updateApplying = false
+    if (updateState) updateState = { ...updateState, applying: false, progress: null }
     updateMessage = err.message
   } finally {
     updatePending = false
@@ -882,6 +978,7 @@ function openSettings(page = "general") {
   $("#ui-language").value = uiLanguage.preference
   renderUpdates()
   void updateRequest("updateStatus")
+  startUpdatePoll()
   bindApiSettings()
 }
 function bindApiSettings() {
@@ -2523,6 +2620,7 @@ $("#input").oninput = (e) => {
 $("#modal").addEventListener("click", (e) => {
   if (e.target === $("#modal") && !$("#studio")) $("#modal").close()
 })
+$("#modal").addEventListener("close", stopUpdatePoll)
 matchMedia("(max-width: 1060px)").addEventListener("change", closeSides)
 matchMedia("(max-width: 780px)").addEventListener("change", closeSides)
 uiLanguage.init()

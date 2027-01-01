@@ -64,7 +64,7 @@ test("设置切换只隐藏非当前页，工具入口直达连接页", () => {
   const tabs = ["general","tools","api"].map((pref) => ({dataset:{pref}, setAttribute() {}, onclick() {} }))
   const panels = tabs.map((t) => ({dataset:{page:t.dataset.pref}, hidden:false}))
   runInNewContext(source + 'openSettings("tools")', { ...base, modal() {}, settingsToolsHTML() {}, apiSettingsHTML() {},
-    renderUpdates() {}, updateRequest() {}, bindApiSettings() {}, $: () => ({}),
+    renderUpdates() {}, updateRequest() {}, startUpdatePoll() {}, bindApiSettings() {}, $: () => ({}),
     document: {querySelectorAll: (q: string) => q.includes("data-page") ? panels : tabs} })
   assert.deepEqual(panels.map((p) => p.hidden), [true,false,true])
   tabs[2].onclick()
@@ -96,6 +96,52 @@ test("聊天输入框接线覆盖粘贴附件、Markdown 渲染与长消息折�
   assert.match(app, /renderMarkdown\(raw\)/)
   assert.match(app, /class="md-body/)
   assert.match(app, /case "toggleMsg"/)
+})
+
+test("更新对话框显示下载进度条并轮询状态", () => {
+  assert.match(app, /class="update-bar"/)
+  assert.match(app, /startUpdatePoll\(\)/)
+  assert.match(app, /update-progress/)
+  assert.match(read("web/style.css"), /\.update-bar/)
+  assert.match(read("web/i18n-main.js"), /正在下载更新 \{0\} \/ \{1\}/)
+})
+
+test("更新进度按准备、下载、校验和重启阶段渲染", () => {
+  const start = app.indexOf("let updateState")
+  const end = app.indexOf("async function updateRequest")
+  assert.ok(start >= 0 && end > start)
+  const fill = { style: { width: "" } }
+  const dot = { hidden: false }
+  const box: any = { innerHTML: "", querySelector: () => fill }
+  const context = {
+    $: (selector: string) => selector === "#updates" ? box : dot,
+    esc: (value: unknown) => String(value),
+    uiLanguage: { translate: (value: string) => value, locale: "zh-CN" },
+  }
+  const draw = (state: unknown, applying: boolean, message = "") =>
+    runInNewContext(
+      `{ ${app.slice(start, end)}
+      updateState=${JSON.stringify(state)};updateApplying=${applying};updatePending=${applying};updateMessage=${JSON.stringify(message)};renderUpdates() }`,
+      context,
+    )
+  const base = {
+    checked: Date.now(), desktop: true, auto: true, applying: true, progress: null,
+    app: { current: "0.27.6", next: "0.27.7" }, skills: { current: "1.1.0" },
+  }
+  draw(base, true)
+  assert.match(box.innerHTML, /正在准备更新…/)
+  draw({ ...base, progress: { stage: "downloading", received: 1024 * 1024, total: 4 * 1024 * 1024 } }, true)
+  assert.match(box.innerHTML, /正在下载更新 1\.0 MB \/ 4\.0 MB/)
+  assert.match(box.innerHTML, /25%/)
+  assert.equal(fill.style.width, "25%")
+  fill.style.width = ""
+  draw({ ...base, progress: { stage: "verifying", received: 4 * 1024 * 1024, total: 4 * 1024 * 1024 } }, true)
+  assert.match(box.innerHTML, /正在校验安装包…/)
+  assert.match(box.innerHTML, /update-bar busy/)
+  assert.equal(fill.style.width, "")
+  draw({ ...base, progress: { stage: "restarting", received: 4 * 1024 * 1024, total: 4 * 1024 * 1024 } }, false, "已校验安装包，正在重启…")
+  assert.match(box.innerHTML, /已校验安装包，正在重启…/)
+  assert.doesNotMatch(box.innerHTML, /正在下载更新/)
 })
 
 test("长聊天与长输入不会重复阻塞主线程", () => {

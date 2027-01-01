@@ -28,7 +28,11 @@ export function parseInstaller(release: any): Installer | undefined {
   return { version, url, digest: asset.digest, size: asset.size }
 }
 
-function proxiedDownload(url: string, limit: number, installer: boolean): Promise<Buffer> {
+const PROGRESS_PREFIX = "@rooms-progress "
+type DownloadProgress = (received: number, total?: number) => void
+type UpdateProgress = { stage: "downloading" | "verifying" | "launching" | "restarting"; received: number; total: number }
+
+function proxiedDownload(url: string, limit: number, installer: boolean, onProgress?: DownloadProgress): Promise<Buffer> {
   const timeout = installer ? 150000 : 12000
   const env = { ...process.env }
   apiProxyEnv(env)
@@ -41,7 +45,21 @@ function proxiedDownload(url: string, limit: number, installer: boolean): Promis
     const chunks: Buffer[] = []
     let size = 0,
       err = "",
+      stderr = "",
       done = false
+    const readStderr = (chunk: string, flush = false) => {
+      stderr += chunk
+      const lines = stderr.split(/\r?\n/)
+      stderr = flush ? "" : lines.pop() || ""
+      for (const line of lines) {
+        if (!line) continue
+        if (line.startsWith(PROGRESS_PREFIX)) {
+          const [received, total] = line.slice(PROGRESS_PREFIX.length).trim().split(/\s+/).map(Number)
+          if (!done && Number.isFinite(received))
+            onProgress?.(Math.max(0, received), Number.isFinite(total) && total > 0 ? total : undefined)
+        } else err = (err + line + "\n").slice(-2000)
+      }
+    }
     const fail = (error: Error) => {
       if (done) return
       done = true
@@ -56,20 +74,23 @@ function proxiedDownload(url: string, limit: number, installer: boolean): Promis
       if (size > limit) return fail(Error("更新文件过大"))
       chunks.push(chunk)
     })
-    child.stderr.setEncoding("utf8").on("data", (chunk: string) => { err = (err + chunk).slice(-2000) })
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => { if (!done) readStderr(chunk) })
     child.stdin.on("error", () => {})
     child.on("close", (code) => {
       if (done) return
       done = true
       clearTimeout(timer)
-      if (code === 0) resolve(Buffer.concat(chunks))
-      else reject(Error(err.includes("更新文件过大") ? "更新文件过大" : "无法下载更新，请检查 GitHub 连接"))
+      readStderr("", true)
+      if (code === 0) {
+        onProgress?.(size, installer ? limit : undefined)
+        resolve(Buffer.concat(chunks))
+      } else reject(Error(err.includes("更新文件过大") ? "更新文件过大" : "无法下载更新，请检查 GitHub 连接"))
     })
     child.stdin.end(JSON.stringify({ url, limit, timeout, installer, userAgent: "Rooms/" + pkg.version }))
   })
 }
 
-async function directDownload(url: string, limit: number, installer: boolean): Promise<Buffer> {
+async function directDownload(url: string, limit: number, installer: boolean, onProgress?: DownloadProgress): Promise<Buffer> {
   const signal = AbortSignal.timeout(installer ? 95000 : 12000)
   for (let i = 0; i < 4; i++) {
     const res = await fetch(url, { signal, redirect: "manual", headers: { "User-Agent": "Rooms/" + pkg.version } })
@@ -81,24 +102,28 @@ async function directDownload(url: string, limit: number, installer: boolean): P
       url = dest.href
       continue
     }
-    if (res.status !== 200 || !res.body || Number(res.headers.get("content-length")) > limit) {
+    const declared = Number(res.headers.get("content-length"))
+    if (res.status !== 200 || !res.body || declared > limit) {
       await res.body?.cancel()
       break
     }
+    const total = Number.isFinite(declared) && declared > 0 ? declared : installer ? limit : undefined
     const chunks: Uint8Array[] = []
     let size = 0
     for await (const chunk of res.body) {
       if ((size += chunk.length) > limit) throw Error("更新文件过大")
       chunks.push(chunk)
+      onProgress?.(size, total)
     }
+    onProgress?.(size, total)
     return Buffer.concat(chunks)
   }
   throw Error("无法下载更新，请检查 GitHub 连接")
 }
 
-export async function download(url: string, limit: number, installer = false): Promise<Buffer> {
-  if (systemProxy()) return proxiedDownload(url, limit, installer)
-  return directDownload(url, limit, installer)
+export async function download(url: string, limit: number, installer = false, onProgress?: DownloadProgress): Promise<Buffer> {
+  if (systemProxy()) return proxiedDownload(url, limit, installer, onProgress)
+  return directDownload(url, limit, installer, onProgress)
 }
 
 function persist(file: string, value: unknown) {
@@ -125,6 +150,7 @@ export class Updates {
   installer?: Installer
   pack?: SkillPack
   applying = false
+  progress: UpdateProgress | null = null
   checking?: Promise<void>
   private cache: string
   private prefs: string
@@ -164,7 +190,7 @@ export class Updates {
 
   status() {
     return {
-      auto: this.auto, checked: this.checked, desktop: this.desktop, applying: this.applying,
+      auto: this.auto, checked: this.checked, desktop: this.desktop, applying: this.applying, progress: this.progress,
       app: { current: pkg.version, next: this.installer?.version, failed: this.appFailed },
       skills: { current: skillVersion, next: this.pack?.version, failed: this.skillsFailed },
     }
@@ -195,6 +221,7 @@ export class Updates {
 
   async apply(target: string, version: string, busy: () => boolean) {
     if (this.applying || this.checking) throw Error("正在检查或安装更新")
+    this.progress = null
     if (target === "skills" && this.pack && version === this.pack.version) {
       persist(this.cache, this.pack)
       activatePack(this.pack)
@@ -205,10 +232,16 @@ export class Updates {
     if (target !== "app" || !asset || version !== asset.version || !this.desktop) throw Error("请重新检查更新")
     if (busy()) throw Error("请等待所有房间的任务结束后再更新")
     this.applying = true
+    this.progress = { stage: "downloading", received: 0, total: asset.size }
     try {
-      const bytes = await this.get(asset.url, asset.size, true)
+      const bytes = await this.get(asset.url, asset.size, true, (received) => {
+        const value = Number.isFinite(received) ? Math.max(0, Math.min(asset.size, Math.floor(received))) : 0
+        if (this.applying) this.progress = { stage: "downloading", received: value, total: asset.size }
+      })
+      this.progress = { stage: "verifying", received: asset.size, total: asset.size }
       verifySetup(bytes, asset)
       if (busy()) throw Error("请等待所有房间的任务结束后再更新")
+      this.progress = { stage: "launching", received: asset.size, total: asset.size }
       const temp = join(this.root, ".tmp")
       mkdirSync(temp, { recursive: true })
       const dir = mkdtempSync(join(temp, "rooms-update-"))
@@ -220,6 +253,7 @@ export class Updates {
         })
         await once(child, "spawn")
         child.unref()
+        this.progress = { stage: "restarting", received: asset.size, total: asset.size }
         return true
       } catch {
         rmSync(dir, { recursive: true, force: true })
@@ -227,6 +261,7 @@ export class Updates {
       }
     } catch (error) {
       this.applying = false
+      this.progress = null
       if (error instanceof Error && (error.name === "TimeoutError" || error instanceof TypeError))
         throw Error("无法下载更新，请检查 GitHub 连接")
       throw error

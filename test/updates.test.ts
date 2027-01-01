@@ -54,10 +54,13 @@ test("代理环境优先读取 HTTPS_PROXY 并保留已有排除项和本地回�
 
 test("更新下载在配置代理时通过代理获取", async (t) => {
   const seen: string[] = []
+  const payload = Buffer.from('{"proxied":true}')
+  const split = Math.floor(payload.length / 2)
   const server = createServer((req, res) => {
     seen.push(req.method + " " + req.url)
-    res.writeHead(200, { "Content-Type": "application/json" })
-    res.end('{"proxied":true}')
+    res.writeHead(200, { "Content-Type": "application/json", "Content-Length": String(payload.length) })
+    res.write(payload.subarray(0, split))
+    setTimeout(() => res.end(payload.subarray(split)), 150)
   })
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
   t.after(() => server.close())
@@ -78,9 +81,14 @@ test("更新下载在配置代理时通过代理获取", async (t) => {
   delete process.env.all_proxy
   delete process.env.NO_PROXY
   delete process.env.no_proxy
-  const body = await download("http://update-probe.test/check.json", 1024)
+  const progress: Array<[number, number | undefined]> = []
+  const body = await download("http://update-probe.test/check.json", 1024, true, (received, total) =>
+    progress.push([received, total]),
+  )
   assert.equal(body.toString(), '{"proxied":true}')
   assert.deepEqual(seen, ["GET http://update-probe.test/check.json"])
+  assert.ok(progress.some(([received]) => received > 0 && received < body.length), "应回报下载中的中间进度")
+  assert.deepEqual(progress.at(-1), [body.length, 1024])
 })
 
 test("正式版比较、来源和文件摘要严格校验", () => {
@@ -159,4 +167,27 @@ test("软件更新在下载前后均检查任务，拒绝错误摘要和重复�
   await assert.rejects(up.apply("app", next, () => false), /校验失败/)
   assert.equal(up.applying, false)
   assert.equal(up.status().skills.next, undefined)
+})
+
+test("软件更新状态实时回报下载进度并在失败后清理", async (t) => {
+  const root = temp(t)
+  let up!: Updates
+  const snapshots: Array<{ applying: boolean; progress: unknown }> = []
+  up = new Updates(root, true, async (url, limit, binary, onProgress) => {
+    if (!binary) return json(url.includes("releases/latest") ? release : original)
+    onProgress?.(bytes.length >> 1, bytes.length)
+    snapshots.push({ applying: up.status().applying, progress: up.status().progress })
+    onProgress?.(bytes.length, bytes.length)
+    snapshots.push({ applying: up.status().applying, progress: up.status().progress })
+    return bytes
+  })
+  await up.check()
+  let checks = 0
+  await assert.rejects(up.apply("app", next, () => ++checks > 1), /任务结束/)
+  assert.deepEqual(snapshots, [
+    { applying: true, progress: { stage: "downloading", received: bytes.length >> 1, total: bytes.length } },
+    { applying: true, progress: { stage: "downloading", received: bytes.length, total: bytes.length } },
+  ])
+  assert.equal(up.status().applying, false)
+  assert.equal(up.status().progress, null)
 })
