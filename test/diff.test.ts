@@ -60,7 +60,7 @@ test("差异从本轮开始，保留已有暂存、未暂存和未跟踪内容�
   assert.deepEqual(index(), before)
 })
 
-test("拒绝敏感路径、越界、链接、二进制、忽略文件、超大内容及凭据", async (t) => {
+test("拒绝敏感路径、越界、二进制、忽略文件、超大内容及凭据", async (t) => {
   const { cwd, write } = repository(t)
   write(".gitignore", "ignored.txt\n")
   write("old.txt", "password = example-only\n")
@@ -74,12 +74,10 @@ test("拒绝敏感路径、越界、链接、二进制、忽略文件、超大�
   write("binary.dat", Buffer.from([1, 2, 0]))
   mkdirSync(join(cwd, "target"))
   write("target/inside", "不可展示")
-  symlinkSync(join(cwd, "target"), join(cwd, "link"), "junction")
   const result = await collectDiff(base, [
     "../outside",
     "a/../../outside",
     join(cwd, "target/inside"),
-    "link/inside",
     ".env",
     "foo.key",
     "old.txt",
@@ -89,6 +87,24 @@ test("拒绝敏感路径、越界、链接、二进制、忽略文件、超大�
     "binary.dat",
     ".git/config",
   ])
+  assert.deepEqual(result.files, [])
+  assert.equal(result.text, "")
+  assert.match(result.summary, /跳过/)
+})
+
+test("拒绝经目录链接读取差异", async (t) => {
+  const { cwd, write } = repository(t)
+  const base = await captureBaseline(cwd)
+  mkdirSync(join(cwd, "target"))
+  write("target/inside", "不可展示")
+  try {
+    symlinkSync(join(cwd, "target"), join(cwd, "link"), "junction")
+  } catch (error) {
+    if (process.platform === "win32" && (error as NodeJS.ErrnoException).code === "EPERM")
+      return t.skip("当前 Windows 环境禁止创建目录联接")
+    throw error
+  }
+  const result = await collectDiff(base, ["link/inside"])
   assert.deepEqual(result.files, [])
   assert.equal(result.text, "")
   assert.match(result.summary, /跳过/)

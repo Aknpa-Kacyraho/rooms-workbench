@@ -357,8 +357,8 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
         <span>${esc(en ? s.en : s.name)}<small>${esc(en ? s.preview : s.guide)}</small></span></label>`
     })
     return `<details class="st-skills">
-      <summary><span>岗位技能</span> · <span data-skill-count>${r.skills?.length || 0}</span> / ${gameSkills.length}<span data-notes-flag ${r.skillNotes ? "" : "hidden"}> + SKILL.md</span></summary>
-      <small>主策可见内置技能名称。具体方法随流程任务发给本岗位模型。</small>
+      <summary><span>主策自动分配 · 固定技能</span> · <span data-skill-count>${r.skills?.length || 0}</span> / ${gameSkills.length}<span data-notes-flag ${r.skillNotes ? "" : "hidden"}> + SKILL.md</span></summary>
+      <small>默认由主策按本轮任务自动选择。下方勾选项会额外固定给本岗位，可全部留空。</small>
       <div>${cards.join("")}</div>
       ${areaField("skillNotes", "自定义方法 · 粘贴 SKILL.md 摘要", r.skillNotes || "", 4000)}
       <small>最多 4000 字。仅粘贴已审阅的内容，勿含密钥。随团队和模板保存。</small>

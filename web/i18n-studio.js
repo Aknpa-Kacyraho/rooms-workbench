@@ -1,6 +1,6 @@
 window.roomsEnglish.push([
-  ["岗位技能","Role skills"],
-  ["主策可见内置技能名称。具体方法随流程任务发给本岗位模型。","The Manager sees built-in skill names. Guidance goes to this role’s model in workflow tasks."],
+  ["主策自动分配 · 固定技能","Manager auto-assigns · Pinned skills"],
+  ["默认由主策按本轮任务自动选择。下方勾选项会额外固定给本岗位，可全部留空。","The Manager chooses skills per task. Optionally pin additional skills below, or leave all unchecked."],
   ["自定义方法 · 粘贴 SKILL.md 摘要","Custom guidance · Paste a SKILL.md excerpt"],
   ["最多 4000 字。仅粘贴已审阅的内容，勿含密钥。随团队和模板保存。","Up to 4,000 characters. Paste reviewed content only, without secrets. Saved with the team and template."],
   ["本步重做 {0} 份，保留 {1} 份。后续已完成的 {2} 份交付将重新生成。回到当前验收点预计调用 {3} 次。","Redo {0} and keep {1} in this step. Regenerate {2} downstream deliveries. Estimated calls to return to review · {3}"],

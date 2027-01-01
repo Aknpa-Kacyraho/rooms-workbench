@@ -76,3 +76,12 @@ try {
 }
 Move-Item -LiteralPath $build -Destination $zip -Force
 Write-Output "Rooms ($version) · $zip"
+
+$releaseVersion = (Get-Content -LiteralPath "$root\package.json" -Raw -Encoding UTF8 | ConvertFrom-Json).version
+$installer = "$root\dist\Rooms-$releaseVersion-setup-x64.exe"
+Copy-Item -LiteralPath $zip -Destination "$root\dist\Rooms-$releaseVersion-windows-x64.zip" -Force
+& $compiler /nologo /target:winexe /platform:x64 /optimize+ /reference:System.Windows.Forms.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll /reference:Microsoft.CSharp.dll "/resource:$zip,Rooms.zip" "/win32icon:$tmp\Rooms.ico" "/out:$installer" "$PSScriptRoot\Setup.cs"
+if ($LASTEXITCODE -ne 0) { throw '编译安装程序失败。' }
+$check = Start-Process -FilePath $installer -ArgumentList '--verify' -Wait -PassThru -WindowStyle Hidden
+if ($check.ExitCode -ne 0) { throw '安装程序解包或升级自检失败。' }
+Write-Output "Rooms $releaseVersion · $installer"

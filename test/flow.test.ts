@@ -806,6 +806,7 @@ test("主骨架与执行计划分离：每轮由主策生成计划与 TASK，不
   assert.match(f.calls[0].context.后续步骤?.[0]?.说明 || "", /按本轮执行计划/)
   const workCalls = f.calls.filter((call) => call.context.环节 === "并行实施")
   assert.equal(workCalls.length, 2)
+  assert.ok(f.calls.at(-1)!.context.材料.some((m) => m.摘要.includes("共用约定：先读最新项目")))
   const planTexts = new Map(workCalls.map((call) => [call.context.会话, call.context.材料[0]?.摘要 || ""]))
   assert.match(planTexts.get("开发0") || "", /负责 A/)
   assert.match(planTexts.get("开发1") || "", /负责 B/)
@@ -881,4 +882,33 @@ test("岗位技能在重开后按岗位注入，主策分工只看到其他岗�
     assert.match(input.prompt, /renderer\.info/)
     assert.doesNotMatch(input.prompt, /核心循环/)
   }
+})
+
+test("主策按同岗会话分配技能，去重并过滤未知技能，固定技能保留，长共用说明不挤掉任务", async (t) => {
+  const spec = team(2)
+  spec.roles[1].skills = ["assets"]
+  const f = await setup(t, spec, async ({ context }) => context.环节 === "规划" ? [
+    "协议".repeat(4600),
+    'TASK {"to":" 开发0 ","text":"实现碰撞","skills":["feel","feel","bad","audio"]}',
+    'TASK {"to":"开发1","text":"制作地图","skills":["关卡设计"]}',
+  ].join("\n") : "完成")
+  await f.start()
+  await f.idle()
+  assert.match(f.calls[0].input.prompt, /可选技能/)
+  const workers = f.calls.filter((c) => c.context.环节 === "实现").sort((a,b) => a.context.会话.localeCompare(b.context.会话))
+  assert.equal(workers.length, 2)
+  const contexts = workers.map((c) => JSON.parse(c.input.prompt.split("\n").at(-1)!))
+  assert.deepEqual(Object.keys(contexts[0].岗位技能), ["操作手感", "游戏音频", "资产管线"])
+  assert.deepEqual(Object.keys(contexts[1].岗位技能), ["关卡设计", "资产管线"])
+  assert.match(contexts[0].材料[0].摘要, /实现碰撞/)
+  assert.doesNotMatch(contexts[0].材料[0].摘要, /制作地图/)
+  assert.deepEqual(f.flow().spec.roles[1].skills, ["assets"])
+})
+
+test("旧模型省略技能时按游戏任务匹配，显式空列表与常规工程不触发", async () => {
+  const { taskSkills } = await import("../src/game-skills.ts")
+  assert.deepEqual(taskSkills(undefined, "恐怖游戏", "音效"), ["audio"])
+  assert.deepEqual(taskSkills([], "恐怖游戏", "音效"), [])
+  assert.deepEqual(taskSkills(undefined, "报表", "性能优化"), [])
+  assert.deepEqual(taskSkills(["art","art","audio","level","design"], "", ""), ["art","audio","level"])
 })

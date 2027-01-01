@@ -57,3 +57,31 @@ export function skillContext(role: RoleSkills) {
     自定义: role.skillNotes,
   }
 }
+
+export const skillMenu = Object.fromEntries(gameSkills.map((s) => [s.id, s.name]))
+
+// A missing field is a legacy model response. An explicit [] opts out for this task.
+export function taskSkills(raw: unknown, objective: string, job: string): string[] {
+  if (Array.isArray(raw)) {
+    const ids = raw.flatMap((key) => {
+      const skill = gameSkills.find((s) => s.id === key || s.name === key)
+      return skill ? [skill.id] : []
+    })
+    if (!raw.length || ids.length) return [...new Set(ids)].slice(0, 3)
+  }
+  if (!/游戏|玩法|关卡|打击感|试玩|gameplay|\bgames?\b|three\.?js|godot|unity|unreal/i.test(objective + " " + job)) return []
+  const rules: [string, RegExp][] = [
+    ["playtest", /试玩|复验|游戏测试|playtest|\bQA\b/i],
+    ["feel", /手感|打击|命中|后摇|输入延迟|game feel/i],
+    ["level", /关卡|地图|迷宫|level design/i],
+    ["audio", /音效|音频|声音|audio|sound/i],
+    ["performance", /性能|帧率|优化帧|卡顿|fps|profil/i],
+    ["art", /美术|光照|材质|视觉|lighting|shader/i],
+    ["assets", /资产|导入模型|贴图|asset/i],
+    ["design", /玩法|策划|核心循环|game design/i],
+    ["architecture", /架构|状态机|模拟层|architecture/i],
+    ["three", /three\.?js/i],
+    ["godot", /godot/i],
+  ]
+  return rules.filter(([, pattern]) => pattern.test(job)).map(([id]) => id).slice(0, 3)
+}

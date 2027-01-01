@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { rm } from "node:fs/promises"
+import { mkdtempSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { test } from "node:test"
 import {
@@ -102,7 +103,7 @@ setTimeout(()=>{},15000)
   } finally {
     if (original === undefined) delete process.env.ROOMS_CODEX
     else process.env.ROOMS_CODEX = original
-    rmSync(dir, { recursive: true, force: true })
+    await rm(dir, { recursive: true, force: true, maxRetries: 18, retryDelay: 100 })
   }
 })
 
@@ -155,7 +156,7 @@ process.stdin.resume().once('end',()=>console.log(JSON.stringify({type:'final',r
   } finally {
     if (original === undefined) delete process.env.ROOMS_DSH
     else process.env.ROOMS_DSH = original
-    rmSync(dir, { recursive: true, force: true })
+    await rm(dir, { recursive: true, force: true, maxRetries: 18, retryDelay: 100 })
   }
 })
 
