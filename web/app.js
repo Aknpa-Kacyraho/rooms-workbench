@@ -690,19 +690,75 @@ function settingsToolsHTML() {
     "<p>已登录 DeepSeek 桌面版时，可在成员详情中选择使用已保存的登录。CLI 工具的登录与密钥由原工具管理；API 接入的密钥只保存在本机，不显示在页面。</p>"
   )
 }
+let updateState, updateMessage = "", updatePending = false
+function renderUpdates() {
+  const box = $("#updates")
+  const state = updateState
+  $("#update-dot").hidden = !state?.app.next && !state?.skills.next
+  if (!box) return
+  const t = uiLanguage.translate
+  const disabled = updatePending || state?.applying ? "disabled" : ""
+  const row = (label, item, target) => {
+    const status = item.failed ? "检查失败，请重试" : !state.checked ? "尚未检查" : "已是最新"
+    const action = target === "skills" ? "更新技能" : "更新并重启"
+    const button = target === "app" && !state.desktop
+      ? '<a href="https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/latest" target="_blank" rel="noopener noreferrer">下载桌面版</a>'
+      : `<button type="button" class="small" data-update="${target}" ${disabled}>${t(action)}</button>`
+    return `<div class="update-row"><span><strong>${t(label)}</strong>　v${esc(item.current)}</span>
+      ${item.next ? `<span>→ v${esc(item.next)}</span>${button}` : `<small>${t(status)}</small>`}</div>`
+  }
+  box.innerHTML = `<div class="update-row"><h3>检查更新</h3>
+    <button class="small muted" type="button" data-update="check" ${disabled}>立即检查</button></div>
+    ${state ? row("Rooms", state.app, "app") + row("内置技能", state.skills, "skills") : ""}
+    <label class="update-pref"><input type="checkbox" ${state?.auto ? "checked" : ""} ${disabled} ${!state ? "disabled" : ""}>
+    <span>启动时及每 12 小时自动检查 GitHub，仅提醒</span></label>
+    ${state?.checked ? `<small>${t("上次检查")}　${new Date(state.checked).toLocaleString(uiLanguage.locale)}</small>` : ""}
+    ${state?.app.next && state.desktop ? "<p>更新将关闭并重启 Rooms，请先保存编辑并结束运行中的任务。</p>" : ""}
+    <div role="status">${esc(t(updateMessage))}</div>`
+  box.onclick = (ev) => {
+    const target = ev.target.closest("[data-update]")?.dataset.update
+    if (target === "check") void updateRequest("updateCheck", { manual: true })
+    else if (target && state?.[target]?.next)
+      void updateRequest("updateApply", { target, version: state[target].next })
+  }
+  box.onchange = (ev) => void updateRequest("updatePreference", { auto: ev.target.checked })
+}
+async function updateRequest(op, fields = {}) {
+  if (updatePending) return
+  updatePending = true
+  updateMessage = op === "updateApply" ? "正在安装更新…" : op === "updateCheck" ? "正在检查更新…" : ""
+  renderUpdates()
+  try {
+    const result = await api(op, fields)
+    if (result.restart) {
+      updateMessage = "已校验安装包，正在重启…"
+      updateState.applying = true
+    } else {
+      updateState = result
+      updateMessage = op === "updateApply" ? "技能已更新，下次派工生效。" : ""
+    }
+  } catch (err) {
+    updateMessage = err.message
+  } finally {
+    updatePending = false
+    renderUpdates()
+  }
+}
 function openSettings() {
   modal(
     "设置与连接",
     `<label class="language-setting">界面语言 / Language<select id="ui-language">
           <option value="system">跟随系统 / System</option>
           <option value="zh-CN">简体中文</option><option value="en">English</option>
-        </select></label><h3>工具与连接</h3><p>使用本机安装的工具或下方直接接入的 API。检测到程序仅表示可启动，账户和模型连接在实际发消息时验证。</p><div id="settings-tools">` +
+        </select></label><section id="updates" aria-live="polite"></section><h3>工具与连接</h3><p>使用本机安装的工具或下方直接接入的 API。检测到程序仅表示可启动，账户和模型连接在实际发消息时验证。</p><div id="settings-tools">` +
       settingsToolsHTML() +
       `</div><div id="api-settings">` +
       apiSettingsHTML() +
       "</div>",
   )
   $("#ui-language").value = uiLanguage.preference
+  renderUpdates()
+  void updateRequest("updateStatus")
   bindApiSettings()
 }
 function bindApiSettings() {
@@ -2253,6 +2309,8 @@ window.addEventListener("rooms-language", () => {
 })
 refresh()
 setInterval(refresh, 1800)
+void updateRequest("updateCheck")
+setInterval(() => void updateRequest("updateCheck"), 60 * 60 * 1000)
 setInterval(guardUi, 1200)
 
 function rChief() {

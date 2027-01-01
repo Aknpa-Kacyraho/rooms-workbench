@@ -647,6 +647,9 @@ export class Workbench implements AgentAdapter {
       }
     }
   }
+  updateBusy() {
+    return !!(this.closing || this.jobs.size || this.operations.size || this.store.get("SELECT 1 FROM runs WHERE state='running' LIMIT 1"))
+  }
   async close() {
     this.closing = true
     for (const op of this.operations.values()) op.signal.abort()

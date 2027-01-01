@@ -1,6 +1,6 @@
-﻿Rooms 0.24.0 · Windows x64
+﻿Rooms 0.25.0 · Windows x64
 
-0.24.0 主策按本轮任务自动分配技能，固定技能可留空。安装版使用独立目录，原免安装版用户可备份后使用 ZIP 更新。
+0.25.0 可在「设置与连接 → 检查更新」一键更新 Rooms 或内置技能。启动时及每 12 小时自动检查，可关闭。安装版使用独立目录，原免安装版用户可备份后使用 ZIP 更新。
 
 Extract the entire ZIP to a writable folder, then open Rooms.exe. Rooms opens its own desktop window using the built-in Windows WebView2 Runtime (with a Microsoft Edge fallback), and needs at least one signed-in CLI or an API provider.
 Choose Settings → Language to use English, Simplified Chinese or the system default. Open Quick start in the Lobby to create your first team.

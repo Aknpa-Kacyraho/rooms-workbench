@@ -1,0 +1,187 @@
+import { createHash, randomUUID } from "node:crypto"
+import { lstatSync, readdirSync, statSync, unlinkSync, rmdirSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { spawn } from "node:child_process"
+import { once } from "node:events"
+import { activatePack, newer, skillVersion, validatePack, validVersion, type SkillPack } from "./game-skills.ts"
+import pkg from "../package.json" with { type: "json" }
+
+const repo = "Aknpa-Kacyraho/rooms-workbench"
+const releaseURL = "https://api.github.com/repos/" + repo + "/releases/latest"
+const packURL = "https://raw.githubusercontent.com/" + repo + "/main/src/skills.json"
+const maxSetup = 160 * 1024 * 1024
+type Installer = { version: string; url: string; digest: string; size: number }
+
+export function parseInstaller(release: any): Installer | undefined {
+  const tag = release?.tag_name
+  if (release?.draft || release?.prerelease || typeof tag !== "string" || !tag.startsWith("v") || !validVersion(tag.slice(1)))
+    throw Error("版本信息无效")
+  const version = tag.slice(1)
+  if (!newer(version, pkg.version)) return
+  const name = "Rooms-" + version + "-setup-x64.exe"
+  const url = "https://github.com/" + repo + "/releases/download/" + tag + "/" + name
+  const asset = release.assets?.find((a: any) => a?.name === name)
+  if (!asset || asset.browser_download_url !== url || !/^sha256:[a-f0-9]{64}$/.test(asset.digest) ||
+      !Number.isSafeInteger(asset.size) || asset.size < 1 || asset.size > maxSetup) throw Error("安装包信息无效")
+  return { version, url, digest: asset.digest, size: asset.size }
+}
+
+export async function download(url: string, limit: number, installer = false): Promise<Buffer> {
+  const signal = AbortSignal.timeout(installer ? 95000 : 12000)
+  for (let i = 0; i < 4; i++) {
+    const res = await fetch(url, { signal, redirect: "manual", headers: { "User-Agent": "Rooms/" + pkg.version } })
+    if (installer && [301, 302, 303, 307, 308].includes(res.status)) {
+      await res.body?.cancel()
+      const dest = new URL(res.headers.get("location") || "", url)
+      if (dest.protocol !== "https:" || dest.username || dest.password ||
+          !["release-assets.githubusercontent.com", "objects.githubusercontent.com"].includes(dest.host)) break
+      url = dest.href
+      continue
+    }
+    if (res.status !== 200 || !res.body || Number(res.headers.get("content-length")) > limit) {
+      await res.body?.cancel()
+      break
+    }
+    const chunks: Uint8Array[] = []
+    let size = 0
+    for await (const chunk of res.body) {
+      if ((size += chunk.length) > limit) throw Error("更新文件过大")
+      chunks.push(chunk)
+    }
+    return Buffer.concat(chunks)
+  }
+  throw Error("无法下载更新，请检查 GitHub 连接")
+}
+
+function persist(file: string, value: unknown) {
+  const temp = file + "." + randomUUID()
+  try {
+    writeFileSync(temp, JSON.stringify(value), { flag: "wx" })
+    renameSync(temp, file)
+  } finally { rmSync(temp, { force: true }) }
+}
+
+export function verifySetup(bytes: Buffer, asset: Installer) {
+  if (bytes.length !== asset.size || "sha256:" + createHash("sha256").update(bytes).digest("hex") !== asset.digest)
+    throw Error("安装包校验失败，已取消更新")
+}
+
+export class Updates {
+  root: string
+  desktop: boolean
+  get: typeof download
+  auto = true
+  checked = 0
+  appFailed = false
+  skillsFailed = false
+  installer?: Installer
+  pack?: SkillPack
+  applying = false
+  checking?: Promise<void>
+  private cache: string
+  private prefs: string
+
+  constructor(root: string, desktop: boolean, get = download) {
+    this.root = root
+    this.desktop = desktop
+    if (desktop) {
+      const temp = join(root, ".tmp")
+      try {
+        for (const name of readdirSync(temp)) {
+          if (!/^rooms-update-[a-zA-Z0-9]{6}$/.test(name)) continue
+          const dir = join(temp, name)
+          const file = join(dir, "Setup.exe")
+          try {
+            if (!lstatSync(dir).isSymbolicLink() && Date.now() - statSync(file).mtimeMs > 86400000) {
+              unlinkSync(file)
+              rmdirSync(dir)
+            }
+          } catch { /* Locked or already cleaned. */ }
+        }
+      } catch { /* No previous downloads. */ }
+    }
+    this.get = get
+    this.cache = join(root, "data", "skills-cache.json")
+    this.prefs = join(root, "data", "update-settings.json")
+    if (existsSync(this.prefs)) {
+      try { this.auto = JSON.parse(readFileSync(this.prefs, "utf8")).auto === true } catch { this.auto = false }
+    }
+    if (existsSync(this.cache)) {
+      try {
+        const pack = validatePack(JSON.parse(readFileSync(this.cache, "utf8")))
+        if (newer(pack.version, skillVersion)) activatePack(pack)
+      } catch { this.skillsFailed = true }
+    }
+  }
+
+  status() {
+    return {
+      auto: this.auto, checked: this.checked, desktop: this.desktop, applying: this.applying,
+      app: { current: pkg.version, next: this.installer?.version, failed: this.appFailed },
+      skills: { current: skillVersion, next: this.pack?.version, failed: this.skillsFailed },
+    }
+  }
+
+  preference(auto: boolean) {
+    if (typeof auto !== "boolean") throw Error("更新设置无效")
+    persist(this.prefs, { auto })
+    this.auto = auto
+  }
+
+  async check(manual = false) {
+    if (this.applying || (!manual && (!this.auto || Date.now() - this.checked < 43200000))) return
+    if (this.checking) return this.checking
+    const json = async (url: string) => JSON.parse((await this.get(url, 512 * 1024)).toString("utf8"))
+    this.checking = Promise.allSettled([
+      json(releaseURL).then(parseInstaller),
+      json(packURL).then(validatePack),
+    ]).then(([app, skills]) => {
+      this.checked = Date.now()
+      this.appFailed = app.status === "rejected"
+      this.skillsFailed = skills.status === "rejected"
+      this.installer = app.status === "fulfilled" ? app.value : undefined
+      this.pack = skills.status === "fulfilled" && newer(skills.value.version, skillVersion) ? skills.value : undefined
+    }).finally(() => { this.checking = undefined })
+    await this.checking
+  }
+
+  async apply(target: string, version: string, busy: () => boolean) {
+    if (this.applying || this.checking) throw Error("正在检查或安装更新")
+    if (target === "skills" && this.pack && version === this.pack.version) {
+      persist(this.cache, this.pack)
+      activatePack(this.pack)
+      this.pack = undefined
+      return false
+    }
+    const asset = this.installer
+    if (target !== "app" || !asset || version !== asset.version || !this.desktop) throw Error("请重新检查更新")
+    if (busy()) throw Error("请等待所有房间的任务结束后再更新")
+    this.applying = true
+    try {
+      const bytes = await this.get(asset.url, asset.size, true)
+      verifySetup(bytes, asset)
+      if (busy()) throw Error("请等待所有房间的任务结束后再更新")
+      const temp = join(this.root, ".tmp")
+      mkdirSync(temp, { recursive: true })
+      const dir = mkdtempSync(join(temp, "rooms-update-"))
+      try {
+        const exe = join(dir, "Setup.exe")
+        writeFileSync(exe, bytes, { flag: "wx" })
+        const child = spawn(exe, ["--update", String(process.pid), String(process.ppid)], {
+          cwd: dir, detached: true, windowsHide: true, stdio: "ignore",
+        })
+        await once(child, "spawn")
+        child.unref()
+        return true
+      } catch {
+        rmSync(dir, { recursive: true, force: true })
+        throw Error("无法启动安装程序，请检查目录权限")
+      }
+    } catch (error) {
+      this.applying = false
+      if (error instanceof Error && (error.name === "TimeoutError" || error instanceof TypeError))
+        throw Error("无法下载更新，请检查 GitHub 连接")
+      throw error
+    }
+  }
+}

@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { spawn } from "node:child_process"
+import { Updates } from "./updates.ts"
 import { Workbench } from "./workbench.ts"
 import { RoomError } from "./service.ts"
 
@@ -45,6 +46,9 @@ const types: Record<string, string> = {
   svg: "image/svg+xml",
 }
 let app: Workbench
+let updates: Updates
+let stopForUpdate: () => Promise<void>
+let pendingWrites = 0
 const server = createServer(async (req, res) => {
   res.setHeader("Cache-Control", "no-store")
   res.setHeader("X-Content-Type-Options", "nosniff")
@@ -59,6 +63,11 @@ const server = createServer(async (req, res) => {
   }
   if (!app || req.headers.host !== host) return end(403, { error: "无效的本地地址" })
   try {
+    if (updates?.applying && req.method === "POST" && req.url !== "/api") return end(409, { error: "正在检查或安装更新" })
+    if (req.method === "POST" && req.url !== "/api") {
+      pendingWrites++
+      res.once("close", () => pendingWrites--)
+    }
     const file = assets.get(req.url || "")
     if (req.method === "GET" && file) {
       if (hosted && file === "index.html") {
@@ -137,12 +146,33 @@ const server = createServer(async (req, res) => {
       chunks.push(chunk)
     }
     const p = JSON.parse(Buffer.concat(chunks).toString())
+    if (p.op === "updateStatus") return end(200, updates.status())
+    if (p.op === "updateCheck") {
+      await updates.check(p.manual === true)
+      return end(200, updates.status())
+    }
+    if (p.op === "updatePreference") {
+      updates.preference(p.auto)
+      return end(200, updates.status())
+    }
+    if (p.op === "updateApply") {
+      const restart = await updates.apply(p.target, p.version, () => pendingWrites > 0 || app.updateBusy())
+      if (restart) {
+        if (res.destroyed) void stopForUpdate()
+        else res.once("close", () => { void stopForUpdate() })
+        return end(200, { restart: true })
+      }
+      return end(200, updates.status())
+    }
+    if (p.op !== "state" && updates.applying) return end(409, { error: "正在检查或安装更新" })
     if (p.op === "setLanguage") {
       if (!["system", "zh-CN", "en"].includes(p.language)) return end(400, { error: "不支持的界面语言" })
       app.store.run("INSERT OR REPLACE INTO ui_preferences(id,language) VALUES(1,?)", p.language)
       return end(200, { language: p.language })
     }
-    end(200, await app.action(p))
+    if (p.op === "state") return end(200, await app.action(p))
+    pendingWrites++
+    try { end(200, await app.action(p)) } finally { pendingWrites-- }
   } catch (e) {
     const error =
       e instanceof RoomError
@@ -158,6 +188,7 @@ server.on("error", () => {
   process.exitCode = 1
 })
 server.listen(port, "127.0.0.1", async () => {
+  updates = new Updates(root, hosted && process.platform === "win32" && process.env.ROOMS_LAUNCHER_PID === String(process.ppid))
   app = await Workbench.open(join(root, "data"), join(root, "projects", "起始空间"))
   app.store.exec("CREATE TABLE IF NOT EXISTS ui_preferences(id INTEGER PRIMARY KEY, language TEXT NOT NULL)")
   const timer = setInterval(() => app.service.escalateStalledTasks(), 30000)
@@ -171,6 +202,11 @@ server.listen(port, "127.0.0.1", async () => {
     server.closeAllConnections()
     if (windowProcess?.exitCode === null && !windowProcess.killed) windowProcess.kill()
     await app.close()
+  }
+  stopForUpdate = async () => {
+    process.exitCode = 42
+    await stop()
+    process.exit(42)
   }
   process.on("SIGINT", stop)
   process.on("SIGTERM", stop)

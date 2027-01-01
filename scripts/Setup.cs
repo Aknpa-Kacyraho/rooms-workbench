@@ -51,10 +51,35 @@ internal static class Setup {
         }
     }
 
+    static void WaitForExit(string id) {
+        try {
+            using (var process = System.Diagnostics.Process.GetProcessById(int.Parse(id))) {
+                if (!process.WaitForExit(45000)) throw new IOException("Rooms 仍在运行，更新已取消。");
+            }
+        } catch (ArgumentException) { /* Already exited. */ }
+    }
+
+    static void Update(string[] args, string folder, bool restart) {
+        var dir = new DirectoryInfo(folder);
+        if (!dir.Name.StartsWith("rooms-update-") || dir.Parent == null || dir.Parent.Name != ".tmp")
+            throw new InvalidDataException();
+        string root = dir.Parent.Parent.FullName;
+        string exe = Path.Combine(root, "Rooms.exe");
+        if (!File.Exists(exe) || !File.Exists(Path.Combine(root, "src", "server.ts"))) throw new InvalidDataException();
+        WaitForExit(args[1]);
+        WaitForExit(args[2]);
+        Install(root);
+        if (!restart) return;
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe) {
+            WorkingDirectory = root, UseShellExecute = true
+        });
+    }
+
     [STAThread]
     static int Main(string[] args) {
         bool verify = args.Length == 1 && args[0] == "--verify";
         try {
+            if (args.Length == 3 && args[0] == "--update") { Update(args, AppDomain.CurrentDomain.BaseDirectory, true); return 0; }
             string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Rooms");
             if (verify) {
                 string temp = Path.Combine(Path.GetTempPath(), "Rooms-check-" + Guid.NewGuid().ToString("N"));
@@ -63,7 +88,9 @@ internal static class Setup {
                     Directory.CreateDirectory(Path.Combine(temp, "data"));
                     string marker = Path.Combine(temp, "data", "check");
                     File.WriteAllText(marker, "ok");
-                    Install(temp);
+                    string staging = Directory.CreateDirectory(Path.Combine(temp, ".tmp", "rooms-update-verify")).FullName;
+                    File.Delete(Path.Combine(temp,"src","game-skills.ts"));
+                    Update(new[] {"--update", "2147483646", "2147483645"}, staging + Path.DirectorySeparatorChar, false);
                     return File.ReadAllText(marker) == "ok" && File.Exists(Path.Combine(temp,"src","game-skills.ts")) ? 0 : 1;
                 } finally { if (Directory.Exists(temp)) Directory.Delete(temp, true); }
             }

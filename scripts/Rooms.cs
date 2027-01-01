@@ -132,6 +132,7 @@ internal static class Rooms {
     }
 
     static void ApplyEnv(ProcessStartInfo info, string runtime) {
+        info.EnvironmentVariables["ROOMS_LAUNCHER_PID"] = Process.GetCurrentProcess().Id.ToString();
         info.EnvironmentVariables["ROOMS_UI_CULTURE"] = System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName;
         info.EnvironmentVariables["PATH"] = Environment.GetEnvironmentVariable("PATH") + ";" + runtime;
     }
@@ -143,6 +144,7 @@ internal static class Rooms {
         bool exited;
         lock (stateLock) exited = nodeExited;
         if (!exited) return;
+        if (nodeExitCode == 42) { shuttingDown = true; form.Close(); return; }
         nodeExitNoticeShown = true;
         shuttingDown = true;
         try {
@@ -444,7 +446,7 @@ internal static class Rooms {
                     else if (line.Contains("Edge")) message = "无法打开桌面窗口。请确认 Microsoft Edge 已安装并可正常运行。\n\nCould not open the desktop window. Check your Microsoft Edge installation.";
                 }
                 legacy.WaitForExit();
-                return legacy.ExitCode == 0 ? 0 : Fail(message);
+                return legacy.ExitCode == 0 || legacy.ExitCode == 42 ? 0 : Fail(message);
             }
         } catch (Exception) {
             return Fail("无法启动 Rooms。请将完整文件夹解压到可写的本地目录，检查应用运行权限后重试。\n\nCould not start Rooms. Extract the entire folder to a writable location and check permissions.");
