@@ -949,6 +949,13 @@ test("旧模型省略技能时按游戏任务匹配，显式空列表与常规�
   assert.deepEqual(taskSkills([], "恐怖游戏", "音效"), [])
   assert.deepEqual(taskSkills(undefined, "报表", "性能优化"), [])
   assert.deepEqual(taskSkills(["art","art","audio","level","design"], "", ""), ["art","audio","level"])
+  assert.deepEqual(taskSkills(undefined, "", "修复触屏摇杆 scripts/ui/touch_controls.gd 后运行 project.godot 自测"), ["godot", "feel"])
+  assert.deepEqual(taskSkills(undefined, "修复 .tscn 场景加载", "检查节点"), ["godot"])
+  assert.deepEqual(taskSkills(undefined, "", "调整 Enemy.prefab 的组件"), ["unity"])
+  assert.deepEqual(taskSkills(undefined, "", "调整 Assets/Prefabs/Enemy.prefab 贴图"), ["unity", "assets"])
+  assert.deepEqual(taskSkills(undefined, "", "更新 Config/DefaultGame.ini 与 .uproject"), ["unreal"])
+  assert.deepEqual(taskSkills(undefined, "游戏程序岗 负责玩法逻辑", "复验"), ["playtest"])
+  assert.deepEqual(taskSkills([], "", "修改 scripts/ui/touch_controls.gd"), [])
 })
 
 test("Unity、虚幻引擎、Godot 技能在主策选择与执行提示词中实际生效", async (t) => {

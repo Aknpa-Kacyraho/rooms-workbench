@@ -189,7 +189,6 @@ nav em,
 #rooms {
   overflow: auto;
   flex: 1;
-  scrollbar-width: thin;
 }
 #rooms button {
   width: 100%;
@@ -339,10 +338,42 @@ header {
   flex: 1;
   overflow-y: auto;
   min-height: 0;
-  scrollbar-width: thin;
   display: flex;
   flex-direction: column;
   padding: 0 clamp(22px, 3.1vw, 68px);
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+}
+#feed > * {
+  flex-shrink: 0;
+}
+.chat-compressed {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  width: 100%;
+  max-width: 950px;
+  margin: 8px auto 4px;
+  padding: 7px 12px;
+  border: 1px solid #dbe7e1;
+  border-radius: 12px;
+  background: #f7faf9f2;
+  backdrop-filter: blur(6px);
+  color: var(--sub);
+  font-size: 12px;
+}
+.chat-compressed span {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.chat-compressed button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  padding: 4px 6px;
 }
 .welcome {
   margin: auto;
@@ -784,7 +815,6 @@ article .text {
   line-height: 1.55;
   font-size: 12.5px;
   color: #213a33;
-  scrollbar-width: thin;
 }
 .text.md .md-pre code {
   background: transparent;
@@ -813,7 +843,6 @@ article .text {
   overflow-x: auto;
   border: 1px solid #dce8e2;
   border-radius: 9px;
-  scrollbar-width: thin;
 }
 .text.md table {
   border-collapse: collapse;
@@ -890,6 +919,10 @@ article .text {
 }
 #bottom {
   padding: 8px clamp(20px, 2.6vw, 60px) 17px;
+  flex-shrink: 0;
+  max-height: 68dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 #activity {
   margin-bottom: 10px;
@@ -1144,7 +1177,6 @@ dialog {
   box-shadow: 0 30px 100px #071e2033;
   width: min(478px, 94vw);
   max-height: 90dvh;
-  scrollbar-width: thin;
 }
 dialog::backdrop,
 #veil {
@@ -2800,6 +2832,9 @@ main { container: workspace / inline-size; }
   border: 1px solid #dfe8e2;
   border-radius: 13px;
   background: #fbfdfc;
+  max-height: min(30dvh, 220px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 #queue[hidden] { display: none; }
 .queue-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 7px; margin-bottom: 5px; }
@@ -2850,3 +2885,52 @@ main { container: workspace / inline-size; }
 .clarify-other { margin-top: 7px; }
 .clarify-other textarea { min-height: 42px; }
 .clarify-foot { position: sticky; bottom: -12px; background: #fff; padding: 6px 0 2px; margin-top: 8px; z-index: 1; }
+
+/* Thin overlay-style scrollbars for every scroll area */
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  min-height: 28px;
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: rgba(28, 74, 62, 0.26);
+  background-clip: padding-box;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(28, 74, 62, 0.44);
+  background-clip: padding-box;
+}
+*::-webkit-scrollbar-thumb:active {
+  background: rgba(28, 74, 62, 0.58);
+  background-clip: padding-box;
+}
+*::-webkit-scrollbar-button,
+*::-webkit-scrollbar-corner {
+  display: none;
+  width: 0;
+  height: 0;
+  background: transparent;
+}
+nav::-webkit-scrollbar-thumb,
+nav *::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.22);
+  background-clip: padding-box;
+}
+nav::-webkit-scrollbar-thumb:hover,
+nav *::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.38);
+  background-clip: padding-box;
+}
+#mi-output::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.22);
+  background-clip: padding-box;
+}
+#mi-output::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.38);
+  background-clip: padding-box;
+}

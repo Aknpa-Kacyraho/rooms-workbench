@@ -140,6 +140,7 @@ async function studio(edit = false, gallery = false, proposal = null) {
   const tabs = { roles: "组织架构", sessions: "会话与模型", steps: "工作流程" }
   let clean,
     clipboard = null,
+    panelKey = "",
     submitting = false,
     generating = false,
     generatingRequest = 0,
@@ -664,6 +665,9 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
     root.querySelectorAll("[data-st=tab]").forEach((el) => el.classList.toggle("on", el.dataset.key === view))
     if (!uid(view, selected[view])) selected[view] = spec[view][0]?.id
     const obj = uid(view, selected[view])
+    const nextPanelKey = view + ":" + (obj?.id || "")
+    const panelScroll = panelKey === nextPanelKey ? panel.scrollTop : 0
+    panelKey = nextPanelKey
     panel.innerHTML =
       view === "roles"
         ? inspector(obj)
@@ -672,7 +676,7 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
           : view === "sessions"
             ? sessionEditor(obj)
             : stepEditor(obj)
-    panel.scrollTop = 0
+    panel.scrollTop = panelScroll
     draw()
   }
   function detach(s) {
@@ -1388,7 +1392,10 @@ async function runFlowAction(op, id) {
     const gate = $("#st-gate")
     const refreshDeliverables = () => {
       const wrap = $("#st-deliver-wrap")
-      if (wrap) wrap.innerHTML = deliverableSection()
+      if (!wrap) return
+      const top = $("#modal").scrollTop
+      wrap.innerHTML = deliverableSection()
+      $("#modal").scrollTop = top
     }
     gate.addEventListener("click", async (ev) => {
       const button = ev.target.closest("button")

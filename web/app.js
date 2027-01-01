@@ -40,6 +40,7 @@ const renderMarkdown = (v) =>
   window.RoomsMarkdown ? window.RoomsMarkdown.render(v) : esc(v).replace(/\n/g, "<br>")
 const expandedMessages = new Set()
 const LONG_MESSAGE = 800
+const FOLD_PREVIEW = 1400
 const moreMessagesLabel = (chars) =>
   uiLanguage.translate("展开全文（共 {0} 字）").replace("{0}", Number(chars).toLocaleString(uiLanguage.locale))
 const btn = (op, label, id = "", cls = "", title = "") =>
@@ -215,8 +216,10 @@ function toast(t) {
 function put(id, v) {
   const e = $(id)
   if (e._html !== v) {
+    const top = e.scrollTop
     e.innerHTML = v
     e._html = v
+    if (top) e.scrollTop = top
     return true
   }
 }
@@ -510,6 +513,9 @@ function render(next) {
     "#activity",
     (unread ? btn("latest", "↓ 回到最新消息", "", "tag") : "") +
       (d.messages.length > 8 ? btn("jumpList", icon("menu", 14) + " 消息目录", "", "tag") : "") +
+      (d.messages.length > CHAT_PAGE && chatVisible(d.messages.length) !== CHAT_PAGE
+        ? btn("foldChat", "压缩聊天记录", "", "tag")
+        : "") +
       (d.flow?.proposals.length
         ? btn("proposals", icon("spark", 15) + " 岗位建议 " + d.flow.proposals.length, "", "tag")
         : "") +
@@ -538,6 +544,10 @@ function render(next) {
   inspectorLastSync = Date.now()
   if (inspectorMemberId && changed) closeMemberInspector()
   if (inspectorMemberId) renderInspector()
+  if (stick) {
+    const feed = $("#feed")
+    feed.scrollTop = feed.scrollHeight
+  }
 }
 function hint() {
   const t = $("#target").value,
@@ -574,8 +584,11 @@ function fitInput() {
     return
   }
   inputFitLength = length
+  const top = box.scrollTop
+  const atBottom = box.scrollHeight - top - box.clientHeight <= 8
   box.style.height = "0px"
   box.style.height = Math.max(54, Math.min(180, box.scrollHeight)) + "px"
+  box.scrollTop = atBottom ? box.scrollHeight : top
 }
 function queueInputFit() {
   if (!inputFitFrame) inputFitFrame = requestAnimationFrame(fitInput)
@@ -592,26 +605,80 @@ function welcome() {
 let feedRows = new Map()
 let feedSignature = ""
 const markdownCache = new Map()
-function renderFeed(reset) {
+const CHAT_PAGE = 30
+const chatLimits = new Map()
+let feedAutoUntil = 0
+let feedLastId = ""
+let feedStartId = ""
+function isNearBottom(el) {
+  return el.scrollHeight - el.scrollTop - el.clientHeight <= 48
+}
+function chatVisible(total) {
+  const limit = chatLimits.has(room) ? chatLimits.get(room) : CHAT_PAGE
+  return Math.max(0, Math.min(total, limit))
+}
+function renderFeed(reset, keepPosition = false) {
   const feed = $("#feed")
+  const total = d.messages.length
+  if (!reset && !keepPosition && !stick && feedStartId) {
+    const index = d.messages.findIndex((m) => m.id === feedStartId)
+    if (index >= 0) {
+      const needed = total - index
+      const current = chatLimits.has(room) ? chatLimits.get(room) : CHAT_PAGE
+      if (current !== Infinity && needed > current) chatLimits.set(room, needed)
+    }
+  }
+  const visible = chatVisible(total)
+  const hidden = total - visible
   const signature = [
     room,
     uiLanguage.locale || "",
     d.room.archivedAt || "",
     d.flow ? "1" : "0",
     d.run ? (d.run.id || "") + ":" + (d.run.objective || "").length : "",
-    d.messages.map((m) => m.id + ":" + m.senderKind + ":" + (m.text || "").length + ":" + (m.targets || []).join(",")).join(","),
+    total + ":" + visible,
+    d.messages
+      .map(
+        (m) =>
+          m.id +
+          ":" +
+          m.senderKind +
+          ":" +
+          (m.text || "").length +
+          ":" +
+          (m.targets || []).join(",") +
+          (expandedMessages.has(m.id) ? ":x" : ""),
+      )
+      .join(","),
     d.deliveries.map((x) => x.id + ":" + x.state).join(","),
     d.members.map((m) => m.id + ":" + m.name + ":" + (m.leftAt || "")).join(","),
   ].join("|")
   if (!reset && signature === feedSignature && feedRows.size) return
   feedSignature = signature
-  if (!d.messages.length) {
+  if (!total) {
     feedRows.clear()
     markdownCache.clear()
+    feedLastId = ""
+    feedStartId = ""
     put("#feed", welcome())
     return
   }
+  const previousLast = reset ? -1 : d.messages.findIndex((m) => m.id === feedLastId)
+  const follow = reset || (!keepPosition && (stick || isNearBottom(feed)))
+  const feedTop = feed.getBoundingClientRect().top
+  let anchor = null
+  if (!reset && feedRows.size && !follow) {
+    for (const el of feed.children) {
+      const key = el.dataset.feedKey || ""
+      if (!key || key === "compress" || key.startsWith("day-")) continue
+      const rect = el.getBoundingClientRect()
+      if (rect.bottom > feedTop + 1) {
+        anchor = { key, top: rect.top - feedTop }
+        break
+      }
+    }
+  }
+  const beforeScroll = feed.scrollTop
   if (reset || !feedRows.size) {
     feed.replaceChildren()
     feed._html = null
@@ -631,6 +698,8 @@ function renderFeed(reset) {
       node = template.content.firstElementChild
       if (!saved && message && !reset) arrivals.push(node)
     }
+    if (!node) return
+    if (node.dataset.feedKey !== key) node.dataset.feedKey = key
     if (node !== cursor) {
       feed.insertBefore(node, cursor)
       modified = true
@@ -642,7 +711,15 @@ function renderFeed(reset) {
     if (node === cursor) cursor = cursor.nextElementSibling
     next.set(key, { node, html })
   }
-  messages(row)
+  if (hidden > 0) {
+    const older = Math.min(CHAT_PAGE, hidden)
+    row(
+      "compress",
+      `<div class="chat-compressed" id="chat-compressed"><span>已折叠较早的 ${hidden} 条消息</span><button type="button" class="small plain" data-do="chatOlder">展开更早的 ${older} 条</button><button type="button" class="small plain" data-do="chatOlderAll">全部展开</button></div>`,
+      false,
+    )
+  }
+  messages(row, total - visible, previousLast)
   for (const [key, saved] of feedRows) {
     if (!next.has(key)) {
       saved.node.remove()
@@ -650,12 +727,21 @@ function renderFeed(reset) {
     }
   }
   feedRows = next
-  if (reset || (modified && stick)) feed.scrollTop = feed.scrollHeight
+  feedLastId = d.messages[total - 1]?.id || ""
+  feedStartId = d.messages[total - visible]?.id || ""
+  if (reset || follow) {
+    feed.scrollTop = feed.scrollHeight
+    stick = true
+  } else if (modified) {
+    const mounted = anchor && [...feed.children].find((el) => el.dataset.feedKey === anchor.key)
+    if (mounted) feed.scrollTop += mounted.getBoundingClientRect().top - feedTop - anchor.top
+    else feed.scrollTop = beforeScroll
+  }
   if (!arrivals.length) return
-  if (!stick) unread = true
+  if (!follow) unread = true
   else arrivals.slice(-4).forEach((node, i) => enter(node, 0, 9, i * 28))
 }
-function messages(row) {
+function messages(row, start = 0, previousLast = -1) {
   const receiptsByMessage = new Map()
   const replyCounts = new Map()
   for (const receipt of d.deliveries) {
@@ -668,7 +754,8 @@ function messages(row) {
     if (id && message.senderKind === "member") replyCounts.set(id, (replyCounts.get(id) || 0) + 1)
   }
   let last = ""
-  for (const m of d.messages) {
+  for (let index = Math.max(0, start); index < d.messages.length; index++) {
+    const m = d.messages[index]
     const day = dayFormat.format(new Date(m.createdAt)),
       date = day === last ? "" : `<div class="day">${day}</div>`
     last = day
@@ -685,13 +772,15 @@ function messages(row) {
     let cached = markdownCache.get(m.id)
     const locale = uiLanguage.locale || ""
     if (!cached || cached.raw !== raw || cached.expanded !== expanded || cached.long !== long || cached.locale !== locale) {
+      const folded = long && !expanded
+      const rendered = folded && raw.length > FOLD_PREVIEW ? renderMarkdown(raw.slice(0, FOLD_PREVIEW)) : renderMarkdown(raw)
       cached = {
         raw,
         expanded,
         long,
         locale,
         html:
-          `<div class="md-body${long && !expanded ? " folded" : ""}">${renderMarkdown(raw)}</div>` +
+          `<div class="md-body${folded ? " folded" : ""}">${rendered}</div>` +
           (long
             ? `<button type="button" class="md-more" data-do="toggleMsg" data-id="${esc(m.id)}" data-chars="${raw.length}" aria-expanded="${expanded}">${expanded ? uiLanguage.translate("收起") : moreMessagesLabel(raw.length)}</button>`
             : ""),
@@ -705,7 +794,7 @@ function messages(row) {
       `<article id="msg-${esc(m.id)}" class="${sys ? "system" : ""}">${sys ? '<b class="avatar sys">' + icon("spark") + "</b>" : av(human ? "me" : who?.agent.runtime || "old")}<div><div class="by"><strong>${human ? "我" : sys ? "Rooms" : name(m.senderMemberId)}</strong><time>${time(m.createdAt)}</time>${btn("copy", icon("copy", 15), m.id, "small", "复制内容")}${!d.room.archivedAt && !sys ? btn("quote", "引用", m.id, "small") : ""}${human && !d.room.archivedAt && replyCounts.get(m.id) >= 2 ? btn("combine", "汇总回复", m.id, "small") : ""}${who && !who.leftAt && !d.room.archivedAt && !(d.flow && d.run) ? btn("reply", "@ 回复", who.id, "small") : ""}</div>
  ${m.targets.length ? `<div class="mentions">${m.targets.map((id) => "@" + name(id)).join("　")}</div>` : ""}
  <div class="text md">${body}</div>${receipts.length ? `<div class="receipts">${receipts.map((x) => `<span class="${x.state}">${name(x.memberId)} · ${state[x.state]}</span>`).join("")}</div>` : ""}</div></article>`,
-      true,
+      index > previousLast,
     )
   }
 }
@@ -2358,8 +2447,11 @@ function bottom(smooth = false) {
   stick = true
   unread = false
   const feed = $("#feed")
-  feed.scrollTo({ top: feed.scrollHeight, behavior: smooth && !reducedMotion.matches ? "smooth" : "instant" })
   render(data)
+  feedAutoUntil = performance.now() + 1500
+  if (smooth && !reducedMotion.matches && typeof feed.scrollTo === "function")
+    feed.scrollTo({ top: feed.scrollHeight, behavior: "smooth" })
+  else feed.scrollTop = feed.scrollHeight
 }
 async function send() {
   const box = $("#input"),
@@ -3071,6 +3163,8 @@ function updateInspector() {
   if (!el || el.hidden) return
   const m = member(inspectorMemberId)
   if (!m) return closeMemberInspector()
+  const body = el.querySelector(".mi-body")
+  const bodyTop = body?.scrollTop || 0
   const ws = miWorkState(m)
   const info = ws.info
   const f = ws.f
@@ -3215,6 +3309,7 @@ function updateInspector() {
   if (!d.run && !d.room.archivedAt) actions.push(btn("reply", "单独联系", m.id, "plain"))
   actions.push(btn("editStudio", d.run ? "查看设计" : "团队设计", "", "plain"))
   miSet("#mi-actions", actions.join(""))
+  if (body && body.scrollTop !== bodyTop) body.scrollTop = bodyTop
 }
 function info(m) {
   if (d.flow) return openMemberInspector(m.id)
@@ -3276,14 +3371,11 @@ async function click(op, id) {
       return send()
     case "toggleMsg": {
       const article = document.getElementById("msg-" + id)
-      const body = article?.querySelector(".md-body")
-      const more = article?.querySelector(".md-more")
-      if (!body || !more) return
-      const folded = body.classList.toggle("folded")
-      if (folded) expandedMessages.delete(id)
+      if (!article?.querySelector(".md-more")) return
+      if (expandedMessages.has(id)) expandedMessages.delete(id)
       else expandedMessages.add(id)
-      more.setAttribute("aria-expanded", String(!folded))
-      more.textContent = folded ? moreMessagesLabel(Number(more.dataset.chars) || 0) : uiLanguage.translate("收起")
+      stick = false
+      renderFeed(false, true)
       return
     }
     case "note":
@@ -3374,6 +3466,14 @@ async function click(op, id) {
       )
     case "jumpMsg": {
       $("#modal").close()
+      const index = d.messages.findIndex((m) => m.id === id)
+      if (index < 0) return
+      const total = d.messages.length
+      const start = total - chatVisible(total)
+      if (index < start) {
+        chatLimits.set(room, total - index + 2)
+        render(data)
+      }
       const message = document.getElementById("msg-" + id)
       if (!message) return
       message.scrollIntoView({ block: "center", behavior: reducedMotion.matches ? "instant" : "smooth" })
@@ -3517,6 +3617,21 @@ async function click(op, id) {
       break
     case "latest":
       return bottom(true)
+    case "chatOlder": {
+      const total = d.messages.length
+      const next = chatVisible(total) + CHAT_PAGE
+      chatLimits.set(room, next >= total ? Infinity : next)
+      render(data)
+      return
+    }
+    case "chatOlderAll":
+      chatLimits.set(room, Infinity)
+      render(data)
+      return
+    case "foldChat":
+      chatLimits.delete(room)
+      render(data)
+      return
     case "prompt":
       $("#input").value = uiLanguage.translate(id).replaceAll("\\n", "\n")
       $("#input").focus()
@@ -3614,11 +3729,19 @@ document.addEventListener("change", (e) => {
 })
 $("#feed").onscroll = () => {
   const el = $("#feed")
-  stick = el.scrollTop + el.clientHeight > el.scrollHeight - 50
+  if (performance.now() < feedAutoUntil) return
+  stick = isNearBottom(el)
   if (stick && unread) {
     unread = false
     render(data)
   }
+}
+$("#feed").addEventListener("scrollend", () => {
+  feedAutoUntil = 0
+  stick = isNearBottom($("#feed"))
+})
+for (const eventName of ["wheel", "touchstart", "pointerdown", "keydown"]) {
+  $("#feed").addEventListener(eventName, () => (feedAutoUntil = 0), { passive: true })
 }
 $("#input").onkeydown = (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {

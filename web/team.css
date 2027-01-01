@@ -74,7 +74,6 @@
 #team-seats {
   flex: 1 1 auto;
   overflow: auto;
-  scrollbar-width: thin;
   max-height: 320px;
   padding: 2px;
 }

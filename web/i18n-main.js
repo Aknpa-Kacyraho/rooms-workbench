@@ -601,4 +601,8 @@
   ["等待你审核需求复述","Waiting for you to review the requirement summary"],
   ["请在上方卡片选择或填写你的想法","Choose or write your answer in the card above"],
   ["请在上方卡片重试或修改答案","Retry or edit your answers in the card above"],
+  ["已折叠较早的 {0} 条消息","{0} older messages collapsed"],
+  ["展开更早的 {0} 条","Show {0} older"],
+  ["全部展开","Show all"],
+  ["压缩聊天记录","Compact chat"],
 ])

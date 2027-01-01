@@ -76,20 +76,21 @@ export function taskSkills(raw: unknown, objective: string, job: string): string
     })
     if (!raw.length || ids.length) return [...new Set(ids)].slice(0, 3)
   }
-  const unity = /\bunity(?:3d)?\b/i
-  const unreal = /\b(?:unreal(?:\s*engine)?|ue)[45]?\b|虚幻引擎|虚幻[45]/i
+  const unity = /\bunity(?:3d)?\b|\.unity\b|\.prefab\b|ProjectSettings\/ProjectVersion\.txt/i
+  const unreal = /\b(?:unreal(?:\s*engine)?|ue)[45]?\b|虚幻引擎|虚幻[45]|\.uproject\b|\.uasset\b|\.umap\b/i
+  const godot = /\bgodot\b|project\.godot\b|\.tscn\b|\.tres\b|\.gd\b/i
   const context = objective + " " + job
   if (!/游戏|玩法|关卡|打击感|试玩|gameplay|\bgames?\b|three\.?js|godot/i.test(context) &&
-      !unity.test(context) && !unreal.test(context)) return []
+      !godot.test(context) && !unity.test(context) && !unreal.test(context)) return []
   const engines: [string, RegExp][] = [
     ["three", /three\.?js/i],
-    ["godot", /godot/i],
+    ["godot", godot],
     ["unity", unity],
     ["unreal", unreal],
   ]
   const rules: [string, RegExp][] = [
     ["playtest", /试玩|复验|游戏测试|playtest|\bQA\b/i],
-    ["feel", /手感|打击|命中|后摇|输入延迟|game feel/i],
+    ["feel", /手感|打击|命中|后摇|输入延迟|触控|触屏|摇杆|虚拟摇杆|game feel/i],
     ["level", /关卡|地图|迷宫|level design/i],
     ["audio", /音效|音频|声音|audio|sound/i],
     ["performance", /性能|帧率|优化帧|卡顿|fps|profil/i],
