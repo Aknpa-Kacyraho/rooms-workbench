@@ -40,7 +40,7 @@
       <div class="label">我的房间<span id="count"></span></div>
       <div id="rooms"></div>
       <button class="settings" data-do="tools"><i data-i="sliders"></i>设置 / Settings<span id="update-dot" hidden>↑</span><span id="connected"></span></button>
-      <div class="foot"><span class="dot"></span>本地工作台<span>v0.27.7</span></div>
+      <div class="foot"><span class="dot"></span>本地工作台<span>v0.28.0</span></div>
     </nav>
     <main>
       <header>
@@ -49,8 +49,11 @@
         <div id="controls"></div>
         <button class="small desktop" data-do="panel" title="切换协作面板" data-i="panel"></button>
       </header>
+      <div id="runbar" hidden></div>
       <section id="feed" aria-label="房间消息"></section>
       <div id="bottom">
+        <section id="clarify" hidden aria-live="polite"></section>
+        <div id="queue" hidden aria-live="polite"></div>
         <div id="activity"></div>
         <div id="composer">
           <div id="files" hidden></div>

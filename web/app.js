@@ -98,7 +98,8 @@ let data,
   unread = false,
   hostReadySent = false,
   dialogRevision = 0,
-  lastStateText = ""
+  lastStateText = "",
+  lastActionError = ""
 const member = (id) => d.members.find((m) => m.id === id)
 const active = () => d.members.filter((m) => !m.leftAt)
 const name = (id) => esc(member(id)?.name || "已离开成员")
@@ -142,8 +143,51 @@ const state = {
 const drafts = new Map()
 const attachments = new Map()
 const uploading = new Map()
+const uploadProgress = new Map()
 let attached = []
+const DRAFTS_KEY = "rooms.drafts.v1"
+let draftSaveTimer = 0,
+  draftNoticeShown = false
+function readSavedDrafts() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(DRAFTS_KEY) || "{}")
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return
+    for (const [id, value] of Object.entries(parsed)) {
+      if (!value || typeof value !== "object") continue
+      const text = typeof value.text === "string" ? value.text : ""
+      const target = typeof value.target === "string" ? value.target : ""
+      drafts.set(id, [text, target])
+      const files = Array.isArray(value.files)
+        ? value.files
+            .filter((f) => f && typeof f.path === "string" && typeof f.name === "string")
+            .map((f) => ({ name: f.name, path: f.path, size: Number(f.size) || 0 }))
+        : []
+      if (files.length) attachments.set(id, files)
+    }
+  } catch {}
+}
+function persistDrafts() {
+  try {
+    if (d && room) drafts.set(room, [$("#input")?.value || "", $("#target")?.value || ""])
+    const ids = new Set([...drafts.keys(), ...attachments.keys()])
+    const out = {}
+    for (const id of ids) {
+      const [text = "", target = ""] = drafts.get(id) || []
+      const files = (attachments.get(id) || []).map((f) => ({ name: f.name, path: f.path, size: f.size || 0 }))
+      if (text || files.length) out[id] = { text, target, files, at: Date.now() }
+    }
+    localStorage.setItem(DRAFTS_KEY, JSON.stringify(out))
+  } catch {}
+}
+function saveDraftLater() {
+  if (draftSaveTimer) return
+  draftSaveTimer = setTimeout(() => {
+    draftSaveTimer = 0
+    persistDrafts()
+  }, 250)
+}
 window.addEventListener("beforeunload", (e) => {
+  persistDrafts()
   const unsent =
     $("#input").value.trim() ||
     uploading.size ||
@@ -309,6 +353,7 @@ async function act(op, p = {}) {
   const token = beginOp()
   if (!token) return false
   const originDialog = dialogRevision
+  lastActionError = ""
   try {
     const next = await api(op, p)
     if (activeOp !== token) return false
@@ -316,7 +361,10 @@ async function act(op, p = {}) {
     render(next)
     return true
   } catch (e) {
-    if (activeOp === token) toast(e.message)
+    if (activeOp === token) {
+      lastActionError = e.message || "操作失败，请重试"
+      toast(e.message)
+    }
     return false
   } finally {
     endOp(token)
@@ -335,6 +383,7 @@ function enter(element, x, y, delay = 0) {
 function render(next) {
   lastStateText = JSON.stringify(next)
   const previous = d
+  const firstLoad = !previous
   const oldTab = $("#tabs .current")?.dataset.id
   const changed = room !== next.detail.room.id
   const known = new Set(next.rooms.map((r) => r.id))
@@ -343,12 +392,14 @@ function render(next) {
   if (changed) {
     if (d && known.has(room)) drafts.set(room, [$("#input").value, $("#target").value])
     expandedMessages.clear()
-    attached = attachments.get(next.detail.room.id) ?? []
-    attachments.set(next.detail.room.id, attached)
-    renderFiles()
     tab = "成员"
     unread = false
     stick = true
+  }
+  if (changed || firstLoad) {
+    attached = attachments.get(next.detail.room.id) ?? []
+    attachments.set(next.detail.room.id, attached)
+    renderFiles()
   }
   data = next
   d = data.detail
@@ -388,7 +439,7 @@ function render(next) {
     foot.dataset.idle ??= foot.innerHTML.replace("Local workspace", "本地工作台")
     put(
       "nav .foot",
-      data.activeJobs ? '<span class="dot live"></span>' + data.activeJobs + " 项任务 · 关窗将停止" : foot.dataset.idle,
+      data.activeJobs ? '<span class="dot live"></span>' + data.activeJobs + " 项任务运行中" : foot.dataset.idle,
     )
   }
   put(
@@ -430,19 +481,30 @@ function render(next) {
     enter($("#head"), 0, 5 * direction)
     enter($("#feed"), 0, 10 * direction)
   }
-  const prev = changed ? drafts.get(room)?.[1] : $("#target").value
+  const prev = changed || firstLoad ? drafts.get(room)?.[1] : $("#target").value
   const options = `${d.lean || d.flow ? "" : '<option value="all">所有成员</option>'}${active()
     .map((m) => `<option value="${m.id}">${esc(m.name)}</option>`)
     .join("")}<option value="note">仅记录</option>`
-  if (put("#target", options) || changed)
-    $("#target").value =
-      prev && [...$("#target").options].some((o) => o.value === prev) ? prev : prev || d.lean || d.flow ? "note" : "all"
+  if (put("#target", options) || changed || firstLoad) {
+    const wanted = prev || (d.lean || d.flow ? "note" : "all")
+    $("#target").value = [...$("#target").options].some((o) => o.value === wanted)
+      ? wanted
+      : $("#target").options.some((o) => o.value === "all")
+        ? "all"
+        : "note"
+  }
   if (d.flow && d.run) $("#target").value = "note"
-  if (changed) {
-    $("#input").value = drafts.get(room)?.[0] || ""
+  if (changed || firstLoad) {
+    const savedText = drafts.get(room)?.[0] || ""
+    $("#input").value = savedText
     inputFitLength = -1
     queueInputFit()
+    if (firstLoad && (savedText.trim() || attached.length) && !draftNoticeShown) {
+      draftNoticeShown = true
+      setTimeout(() => toast("已恢复上次未发送的草稿"), 200)
+    }
   }
+  saveDraftLater()
   const jobs = d.jobs.filter((j) => j.started)
   put(
     "#activity",
@@ -468,6 +530,10 @@ function render(next) {
         ? btn("jobs", '<i class="dot"></i>' + jobs.map((j) => name(j.member)).join("、") + " 正在工作", "", "tag")
         : ""),
   )
+  renderClarify()
+  renderQueue()
+  renderRunbar()
+  updateNotifications(next)
   hint()
   inspectorLastSync = Date.now()
   if (inspectorMemberId && changed) closeMemberInspector()
@@ -478,15 +544,23 @@ function hint() {
     passive = t === "note"
   $("#note").hidden = !!(d.lean || d.flow) && passive
   $("#note").classList.toggle("on", passive)
-  $("#hint").textContent = passive
-    ? "仅保存在本地房间，不调用任何模型"
-    : t === "all"
-      ? "将同时唤醒 " + active().length + " 位成员，回复在房间内可见"
-      : "仅唤醒所选成员，回复在房间内可见"
-  if (uploading.has(room)) $("#hint").textContent = "正在上传附件，完成后即可发送"
+  const clarifyLock = !!d?.clarification && t !== "note"
+  const uploadTasks = uploadProgress.get(room) || []
+  const uploadPercent = uploadTasks.length
+    ? Math.round(uploadTasks.reduce((sum, task) => sum + (Number(task.percent) || 0), 0) / uploadTasks.length)
+    : 0
+  $("#hint").textContent = uploading.has(room)
+    ? "正在上传附件" + (uploadTasks.length ? " " + uploadPercent + "%" : "") + "，完成后即可发送"
+    : clarifyLock
+      ? "请先完成上方的需求确认，或选择仅记录"
+      : passive
+        ? "仅保存在本地房间，不调用任何模型"
+        : t === "all"
+          ? "将同时唤醒 " + active().length + " 位成员，回复在房间内可见"
+          : "仅唤醒所选成员，回复在房间内可见"
   const value = $("#input").value
   const hasText = value.length > 0 && /\S/.test(value)
-  $("#send").disabled = uploading.has(room) || !(hasText || attached.length) || (!passive && !active().length)
+  $("#send").disabled = uploading.has(room) || clarifyLock || !(hasText || attached.length) || (!passive && !active().length)
 }
 let inputFitFrame = 0,
   inputFitLength = -1
@@ -775,6 +849,7 @@ function settingsToolsHTML() {
   )
 }
 let updateState, updateMessage = "", updatePending = false, updateApplying = false, updatePoll = 0, updatePollSeq = 0, updatePollBusy = false
+let updateSpeedState = { total: 0, at: 0, received: 0, bytesPerSec: 0 }
 function stopUpdatePoll() {
   updatePollSeq++
   if (updatePoll) {
@@ -814,6 +889,36 @@ function updateBytes(n) {
   if (n >= 1024) return Math.max(1, Math.round(n / 1024)) + " KB"
   return Math.round(n) + " B"
 }
+function updateSpeedText(p, t) {
+  const now = Date.now()
+  const total = Number(p.total) || 0
+  const received = Number(p.received) || 0
+  if (!total) return ""
+  if (updateSpeedState.total !== total || now < updateSpeedState.at || received < updateSpeedState.received)
+    updateSpeedState = { total, at: now, received, bytesPerSec: 0 }
+  else if (now - updateSpeedState.at >= 350) {
+    const seconds = (now - updateSpeedState.at) / 1000
+    const delta = received - updateSpeedState.received
+    if (delta > 0) {
+      const instant = delta / seconds
+      updateSpeedState.bytesPerSec = updateSpeedState.bytesPerSec
+        ? updateSpeedState.bytesPerSec * 0.55 + instant * 0.45
+        : instant
+    }
+    updateSpeedState.at = now
+    updateSpeedState.received = received
+  }
+  if (!updateSpeedState.bytesPerSec) return ""
+  const rate = updateBytes(updateSpeedState.bytesPerSec) + "/s"
+  const remaining = Math.max(0, total - received)
+  if (!remaining) return rate
+  const seconds = Math.max(1, Math.round(remaining / updateSpeedState.bytesPerSec))
+  const eta =
+    seconds >= 60
+      ? t("约 {0} 分钟").replace("{0}", String(Math.max(1, Math.round(seconds / 60))))
+      : t("约 {0} 秒").replace("{0}", String(seconds))
+  return rate + " · " + eta
+}
 function updateProgress(state) {
   const t = uiLanguage.translate
   const p = state?.applying ? state.progress : null
@@ -830,8 +935,10 @@ function updateProgress(state) {
     const received = Number.isFinite(Number(p.received)) ? Math.max(0, Math.min(Number(p.received), total || Number.MAX_SAFE_INTEGER)) : 0
     const percent = total > 0 ? Math.min(100, Math.max(0, Math.round((received / total) * 100))) : 0
     const label = t("正在下载更新 {0} / {1}").replace("{0}", updateBytes(received)).replace("{1}", updateBytes(total))
+    const speed = updateSpeedText(p, t)
+    const speedHtml = speed ? `<small class="update-speed">${esc(speed)}</small>` : ""
     return {
-      html: `<div class="update-progress"><div class="update-progress-row"><span>${esc(label)}</span><b>${percent}%</b></div><div class="update-bar" role="progressbar" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><i></i></div></div>`,
+      html: `<div class="update-progress"><div class="update-progress-row"><span>${esc(label)}</span><b>${percent}%</b></div><div class="update-bar" role="progressbar" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><i></i></div>${speedHtml}</div>`,
       width: percent,
     }
   }
@@ -922,6 +1029,814 @@ async function updateRequest(op, fields = {}) {
     renderUpdates()
   }
 }
+let clarifyState = null, clarifySignature = "", clarifyBusy = "", clarifySaveTimer = 0, clarifySaveBusy = false, clarifySaveAgain = false
+function clarifyHasAnswer(answer) {
+  return !!answer && (answer.choice === "ai" || answer.choice === "option" || (answer.choice === "custom" && !!String(answer.text || "").trim()))
+}
+function clarifySaveLater() {
+  clearTimeout(clarifySaveTimer)
+  clarifySaveTimer = setTimeout(() => void saveClarifyDraft(), 350)
+}
+async function saveClarifyDraft() {
+  clearTimeout(clarifySaveTimer)
+  const state = clarifyState
+  const current = d?.clarification
+  if (!state || !current || state.id !== current.id || current.status !== "ask") return
+  if (clarifySaveBusy) {
+    clarifySaveAgain = true
+    return
+  }
+  clarifySaveBusy = true
+  try {
+    await api("saveClarification", {
+      id: state.id,
+      current: state.index,
+      answers: [...state.answers.values()].map((answer) => ({ ...answer })),
+    })
+  } catch {} finally {
+    clarifySaveBusy = false
+    if (clarifySaveAgain) {
+      clarifySaveAgain = false
+      clarifySaveLater()
+    }
+  }
+}
+function clarifyElapsed(since) {
+  const seconds = Math.max(0, Math.floor((Date.now() - Number(since || Date.now())) / 1000))
+  const h = Math.floor(seconds / 3600)
+  const m = Math.floor((seconds % 3600) / 60)
+  const s = seconds % 60
+  const two = (n) => String(n).padStart(2, "0")
+  return h ? h + ":" + two(m) + ":" + two(s) : m + ":" + two(s)
+}
+function clarifyOptionHTML(q, index, answer, value, label, detail = "", cls = "") {
+  const selected =
+    (value === "ai" && answer?.choice === "ai") ||
+    (value.startsWith("option:") && answer?.choice === "option" && answer.option === Number(value.slice(7)))
+  return `<label class="clarify-option ${cls}${selected ? " selected" : ""}"><input type="radio" name="clarify-choice" value="${value}" ${selected ? "checked" : ""}><span><b>${esc(label)}</b>${detail ? `<small>${esc(detail)}</small>` : ""}</span></label>`
+}
+function clarifyHTML(c) {
+  const t = uiLanguage.translate
+  const state = clarifyState
+  const cancelLabel = c.source === "plan" && c.run ? "取消本轮" : "取消"
+  const busy = clarifyBusy ? `<div class="clarify-busy"><span class="clarify-spinner"></span>${esc(t(clarifyBusy))}</div>` : ""
+  const disabled = clarifyBusy ? "disabled" : ""
+  const head = (title, extra = "") =>
+    `<div class="clarify-head"><strong>${esc(t(title))}</strong><span class="badge">${esc(t("需求澄清"))}</span>${extra}</div>`
+  if (c.status === "summary") {
+    return `${head("主策正在整理需求复述")}<p class="clarify-why">${esc(t("正在把你的回答和原始请求整理成一份可审核的成果复述，请稍候…"))}</p>
+      <div class="clarify-busy"><span class="clarify-spinner"></span><span>${esc(t("已用时"))} <span data-since="${c.updatedAt || Date.now()}">${esc(clarifyElapsed(c.updatedAt))}</span></span></div>
+      <div class="clarify-bar busy" aria-hidden="true"><i></i></div>
+      <div class="clarify-foot"><button type="button" class="small muted" data-clarify="cancel" ${disabled}>${esc(t(cancelLabel))}</button></div>`
+  }
+  if (c.status === "summary_failed") {
+    return `${head("需求复述没有生成成功")}<p class="clarify-error">${esc(c.error || t("请重试或修改答案后再次提交。"))}</p>${busy}
+      <div class="clarify-foot"><button type="button" class="small muted" data-clarify="cancel" ${disabled}>${esc(t(cancelLabel))}</button>
+      <button type="button" class="plain" data-clarify="revise" ${disabled}>${esc(t("修改答案"))}</button><span class="spacer"></span>
+      <button type="button" class="primary" data-clarify="retry" ${disabled}>${esc(t("重试生成复述"))}</button></div>`
+  }
+  if (c.status === "confirm" && c.summary) {
+    const summary = c.summary
+    const point = (p) => `<div class="clarify-point"><b>${esc(p.label)}</b><span>${esc(p.text)}</span></div>`
+    const decisions = summary.aiDecisions?.length
+      ? `<p class="clarify-note"><b>${esc(t("交给 AI 自行决定"))}：</b>${esc(summary.aiDecisions.join("；"))}</p>`
+      : ""
+    const remaining = summary.remaining?.length
+      ? `<p class="clarify-note"><b>${esc(t("仍需注意"))}：</b>${esc(summary.remaining.join("；"))}</p>`
+      : ""
+    const confirmLabel = c.source === "plan" && c.run ? "确认并继续执行" : "确认并开始执行"
+    return `${head("请审核主策对你需求的理解", `<span class="clarify-count">${esc(t("尚未开始执行"))}</span>`)}
+      <p class="clarify-why">${esc(t("确认后才会按下面的目标规划与派工；如有不符，可以修改目标或返回改答案。"))}</p>
+      <label class="clarify-goal-label" for="clarify-goal">${esc(t("我理解你要的成果"))}</label>
+      <textarea id="clarify-goal" class="clarify-goal" rows="4" maxlength="5000" ${disabled}>${esc(summary.goal)}</textarea>
+      <div class="clarify-summary">${summary.points.map(point).join("")}</div>${decisions}${remaining}${busy}
+      <div class="clarify-foot"><button type="button" class="small muted" data-clarify="cancel" ${disabled}>${esc(t(cancelLabel))}</button>
+      <button type="button" class="plain" data-clarify="revise" ${disabled}>${esc(t("返回修改答案"))}</button><span class="spacer"></span>
+      <button type="button" class="primary" data-clarify="approve" ${disabled}>${esc(t(confirmLabel))}</button></div>`
+  }
+  const questions = c.questions || []
+  const q = questions[state.index] || questions[0]
+  if (!q) return ""
+  const answer = state.answers.get(q.id)
+  const custom = state.custom.get(q.id) || ""
+  const options = q.options.map((option, i) => clarifyOptionHTML(q, i, answer, "option:" + i, option.label, option.detail || "")).join("")
+  const actions = state.index > 0 ? `<button type="button" class="plain" data-clarify="prev" ${disabled}>${esc(t("上一题"))}</button>` : ""
+  return `${head("主策想先确认你的需求", `<span class="clarify-count">${esc(t("第 {0} / {1} 题").replace("{0}", state.index + 1).replace("{1}", questions.length))}</span>`)}
+    <h3 class="clarify-question">${esc(q.question)}</h3>
+    ${q.why ? `<p class="clarify-why">${esc(q.why)}</p>` : ""}
+    <div class="clarify-options">${options}${clarifyOptionHTML(q, 0, answer, "ai", "交给 AI 决定", "由主策按专业判断选择，不再问你", "ai")}</div>
+    <label class="clarify-other${answer?.choice === "custom" && custom.trim() ? " selected" : ""}"><span>${esc(t("都不满意？直接写下你的想法（选项会保留）"))}</span>
+      <textarea id="clarify-custom" rows="2" maxlength="1000" placeholder="${esc(t("输入你自己的答案…"))}" ${disabled}>${esc(custom)}</textarea></label>${busy}
+    <div class="clarify-foot"><button type="button" class="small muted" data-clarify="cancel" ${disabled}>${esc(t(cancelLabel))}</button><span class="spacer"></span>${actions}
+      <button type="button" class="primary" data-clarify="next" ${disabled}>${esc(t(state.index >= questions.length - 1 ? "提交回答" : "下一题"))}</button></div>`
+}
+function renderClarify(force = false) {
+  const box = $("#clarify")
+  if (!box) return
+  const c = d?.clarification
+  if (!c) {
+    if (!box.hidden || box.innerHTML) {
+      box.hidden = true
+      box.innerHTML = ""
+    }
+    clarifyState = null
+    clarifySignature = ""
+    return
+  }
+  const signature = [room, c.id, c.status, uiLanguage.locale || "", c.error || "", c.summary?.goal || ""].join("|")
+  const fresh = !clarifyState || clarifyState.id !== c.id
+  const statusChanged = !fresh && clarifyState.status !== c.status
+  if (fresh || statusChanged) {
+    if (fresh)
+      clarifyState = {
+        id: c.id,
+        status: c.status,
+        index: Math.min(Math.max(0, Number(c.current) || 0), Math.max(0, (c.questions || []).length - 1)),
+        answers: new Map(),
+        custom: new Map(),
+      }
+    else clarifyState.status = c.status
+    if (c.status === "ask") {
+      clarifyState.index = Math.min(Math.max(0, Number(c.current) || 0), Math.max(0, (c.questions || []).length - 1))
+      clarifyState.answers = new Map((c.answers || []).map((answer) => [answer.id, { ...answer }]))
+      clarifyState.custom = new Map(
+        (c.questions || []).map((q) => {
+          const answer = (c.answers || []).find((item) => item.id === q.id)
+          return [q.id, answer?.choice === "custom" ? answer.text : ""]
+        }),
+      )
+    }
+    clarifySignature = signature
+  } else if (!force && signature === clarifySignature) return
+  else clarifySignature = signature
+  box.hidden = false
+  box.innerHTML = clarifyHTML(c)
+  const goal = box.querySelector("#clarify-goal")
+  if (goal && c.status === "confirm") {
+    goal.style.height = "0px"
+    goal.style.height = Math.max(72, Math.min(150, goal.scrollHeight)) + "px"
+  }
+}
+async function runClarifyAction(op, fields) {
+  if (clarifyBusy) return false
+  clarifyBusy =
+    op === "approveClarification"
+      ? "正在确认并启动流程…"
+      : op === "submitClarification" || op === "retryClarification"
+        ? "正在提交回答…"
+        : ""
+  if (op === "submitClarification" || op === "retryClarification") await saveClarifyDraft()
+  renderClarify(true)
+  let ok = false
+  try {
+    ok = await act(op, fields)
+  } finally {
+    clarifyBusy = ""
+    if (!ok) renderClarify(true)
+  }
+  return ok
+}
+{
+  const clarify = $("#clarify")
+  if (clarify) {
+    clarify.addEventListener("change", (ev) => {
+      const input = ev.target.closest?.('input[name="clarify-choice"]')
+      const c = d?.clarification
+      if (!input || !c || c.status !== "ask" || !clarifyState) return
+      const q = c.questions[clarifyState.index]
+      if (!q) return
+      const value = input.value
+      const answer =
+        value === "ai"
+          ? { id: q.id, choice: "ai", option: null, text: "交给 AI 决定" }
+          : { id: q.id, choice: "option", option: Number(value.slice(7)), text: q.options[Number(value.slice(7))]?.label || "" }
+      clarifyState.answers.set(q.id, answer)
+      for (const label of clarify.querySelectorAll(".clarify-option")) label.classList.toggle("selected", !!label.querySelector("input:checked"))
+      clarify.querySelector(".clarify-other")?.classList.remove("selected")
+      clarifySaveLater()
+    })
+    clarify.addEventListener("input", (ev) => {
+      if (ev.target?.id !== "clarify-custom" || !clarifyState) return
+      const c = d?.clarification
+      if (!c || c.status !== "ask") return
+      const q = c.questions[clarifyState.index]
+      if (!q) return
+      const value = ev.target.value
+      clarifyState.custom.set(q.id, value)
+      if (value.trim()) clarifyState.answers.set(q.id, { id: q.id, choice: "custom", option: null, text: value.slice(0, 2000) })
+      else clarifyState.answers.delete(q.id)
+      for (const radio of clarify.querySelectorAll('input[name="clarify-choice"]')) radio.checked = false
+      for (const label of clarify.querySelectorAll(".clarify-option")) label.classList.remove("selected")
+      clarify.querySelector(".clarify-other")?.classList.toggle("selected", !!value.trim())
+      clarifySaveLater()
+    })
+    clarify.addEventListener("click", async (ev) => {
+      const action = ev.target.closest?.("[data-clarify]")?.dataset.clarify
+      const c = d?.clarification
+      if (!action || !c || !clarifyState || clarifyBusy) return
+      if (action === "cancel") {
+        if (c.source === "plan" && c.run && !window.confirm("取消本轮流程？当前尚未派工，已填写答案不会保留。")) return
+        await runClarifyAction("cancelClarification", { id: c.id })
+        return
+      }
+      if (action === "approve") {
+        const goal = $("#clarify-goal")?.value.trim() || ""
+        if (!goal) {
+          toast("请填写或保留确认目标")
+          return
+        }
+        await runClarifyAction("approveClarification", { id: c.id, goal })
+        return
+      }
+      if (action === "revise") {
+        await runClarifyAction("reviseClarification", { id: c.id })
+        return
+      }
+      if (action === "retry") {
+        await runClarifyAction("retryClarification", { id: c.id })
+        return
+      }
+      if (action === "prev") {
+        clarifyState.index = Math.max(0, clarifyState.index - 1)
+        clarifySaveLater()
+        renderClarify(true)
+        return
+      }
+      if (action === "next") {
+        const q = c.questions[clarifyState.index]
+        if (!q) return
+        if (!clarifyHasAnswer(clarifyState.answers.get(q.id))) {
+          toast("请选择一个选项、交给 AI 决定，或写下你的想法")
+          return
+        }
+        if (clarifyState.index < c.questions.length - 1) {
+          clarifyState.index++
+          clarifySaveLater()
+          renderClarify(true)
+          return
+        }
+        const missing = c.questions.findIndex((item) => !clarifyHasAnswer(clarifyState.answers.get(item.id)))
+        if (missing >= 0) {
+          clarifyState.index = missing
+          renderClarify(true)
+          toast("还有题目未回答")
+          return
+        }
+        await runClarifyAction("submitClarification", {
+          id: c.id,
+          answers: [...clarifyState.answers.values()].map((answer) => ({ ...answer })),
+        })
+      }
+    })
+  }
+}
+const notifySeen = new Map()
+let notifyInitialized = false,
+  notifyLastAt = 0
+function systemNotify(title, body) {
+  if (!("Notification" in window) || Notification.permission !== "granted") return
+  const now = Date.now()
+  if (now - notifyLastAt < 1500) return
+  notifyLastAt = now
+  try {
+    const notice = new Notification(title, {
+      body,
+      icon: location.origin + "/mark.svg",
+      tag: "rooms-status",
+    })
+    notice.onclick = () => {
+      window.focus()
+      notice.close()
+    }
+  } catch {}
+}
+function updateNotifications(next) {
+  if (!next?.rooms) return
+  const enabled =
+    localStorage.getItem("rooms.notify") === "1" &&
+    "Notification" in window &&
+    Notification.permission === "granted"
+  const visible = document.visibilityState === "visible"
+  const currentRoom = next.detail?.room?.id
+  const nextSeen = new Map()
+  for (const item of next.rooms) {
+    const prev = notifySeen.get(item.id)
+    const cur = {
+      pending: Number(item.pending) || 0,
+      active: !!item.active,
+      runState: item.id === currentRoom ? next.detail?.run?.state || null : null,
+    }
+    if (notifyInitialized && enabled && prev && !(visible && item.id === currentRoom)) {
+      if (cur.pending > prev.pending)
+        systemNotify("Rooms：有任务需要你的确认", "打开 Rooms 回答澄清、确认交付或处理待决定事项。")
+      else if (prev.active && !cur.active && cur.pending === 0)
+        systemNotify("Rooms：一个房间的任务已结束或暂停", "点击查看结果或继续处理。")
+    }
+    nextSeen.set(item.id, cur)
+  }
+  notifySeen.clear()
+  for (const [key, value] of nextSeen) notifySeen.set(key, value)
+  notifyInitialized = true
+}
+function syncNotifyToggle() {
+  const box = $("#notify-toggle")
+  if (!box) return
+  const supported = "Notification" in window
+  const granted = supported && Notification.permission === "granted"
+  const denied = supported && Notification.permission === "denied"
+  box.checked = localStorage.getItem("rooms.notify") === "1" && granted
+  box.disabled = !supported || denied
+  const status = $("#notify-status")
+  if (status)
+    status.textContent = !supported
+      ? uiLanguage.translate("当前环境不支持系统通知")
+      : denied
+        ? uiLanguage.translate("系统通知已被浏览器禁止，请在浏览器设置中允许")
+        : granted
+          ? uiLanguage.translate("已授权；勾选后仅在任务完成、失败或需要确认时提醒")
+          : uiLanguage.translate("勾选时会请求系统通知权限")
+}
+{
+  document.addEventListener("click", async (ev) => {
+    const id = ev.target?.id
+    if (id !== "data-backup" && id !== "cache-clean") return
+    const button = ev.target
+    const status = $("#maintenance-status")
+    const label = button.textContent
+    if (button.disabled) return
+    button.disabled = true
+    button.textContent =
+      id === "data-backup" ? uiLanguage.translate("正在备份…") : uiLanguage.translate("正在清理…")
+    if (status) status.textContent = ""
+    try {
+      if (id === "data-backup") {
+        const result = await api("backupData")
+        const text = uiLanguage
+          .translate("备份完成：{0} · {1} 个文件 · {2}")
+          .replace("{0}", result.path)
+          .replace("{1}", String(result.files))
+          .replace("{2}", updateBytes(result.bytes))
+        if (status) status.textContent = text + (result.warnings?.length ? " " + result.warnings.join(" ") : "")
+        toast(uiLanguage.translate("备份完成"))
+      } else {
+        const result = await api("cleanupCache")
+        const text = result.removed.length
+          ? uiLanguage
+              .translate("已清理 {0} 个缓存目录 · {1}")
+              .replace("{0}", String(result.removed.length))
+              .replace("{1}", updateBytes(result.bytes))
+          : uiLanguage.translate("没有可清理的旧缓存")
+        if (status) status.textContent = text
+        toast(text)
+      }
+    } catch (err) {
+      if (status) status.textContent = err.message
+      toast(err.message)
+    } finally {
+      if (button.isConnected) {
+        button.disabled = false
+        button.textContent = label
+      }
+    }
+  })
+}
+{
+  document.addEventListener("change", async (ev) => {
+    if (ev.target?.id !== "notify-toggle") return
+    if (!("Notification" in window)) return
+    if (ev.target.checked) {
+      let permission = Notification.permission
+      if (permission === "default") permission = await Notification.requestPermission()
+      if (permission === "granted") {
+        localStorage.setItem("rooms.notify", "1")
+        toast(uiLanguage.translate("已开启系统通知"))
+      } else {
+        localStorage.setItem("rooms.notify", "0")
+        toast(uiLanguage.translate("未获得系统通知权限，可在浏览器设置中允许"))
+      }
+    } else {
+      localStorage.setItem("rooms.notify", "0")
+    }
+    syncNotifyToggle()
+  })
+}
+let runbarSignature = ""
+let queueSignature = ""
+let budgetNoticeRun = ""
+function formatBudgetNumber(n) {
+  const value = Number(n) || 0
+  if (value >= 1e6) return (value / 1e6).toFixed(1) + "M"
+  if (value >= 1e3) return (value / 1e3).toFixed(1) + "k"
+  return String(Math.round(value))
+}
+function budgetInfo() {
+  const usage = d?.controls?.usage
+  const settings = d?.controls?.settings
+  if (!usage || !d?.run) return null
+  const ratios = []
+  if (settings?.calls > 0) ratios.push(usage.calls / settings.calls)
+  if (settings?.tokens > 0) ratios.push(usage.tokens / settings.tokens)
+  if (settings?.cost > 0 && !usage.unpriced) ratios.push(usage.cost / settings.cost)
+  const ratio = ratios.length ? Math.min(1, Math.max(...ratios)) : null
+  const parts = [
+    uiLanguage.translate("调用") + " " + usage.calls + (settings?.calls ? "/" + settings.calls : ""),
+  ]
+  if (usage.tokens || settings?.tokens)
+    parts.push(
+      uiLanguage.translate("Token") +
+        " " +
+        formatBudgetNumber(usage.tokens) +
+        (settings?.tokens ? "/" + formatBudgetNumber(settings.tokens) : ""),
+    )
+  if (usage.cost || settings?.cost)
+    parts.push(
+      uiLanguage.translate("费用估算") +
+        " " +
+        (usage.unpriced ? "部分未知" : usage.cost.toFixed(3)) +
+        (settings?.cost && !usage.unpriced ? "/" + Number(settings.cost).toFixed(2) : ""),
+    )
+  if (usage.missing) parts.push(uiLanguage.translate("用量未知") + " " + usage.missing + " 次")
+  if (usage.unpriced) parts.push(uiLanguage.translate("部分模型未设单价"))
+  const tone = ratio !== null && ratio >= 0.9 ? "danger" : ratio !== null && ratio >= 0.7 ? "warn" : ""
+  return { text: parts.join(" · "), ratio, tone }
+}
+function renderQueue() {
+  const box = $("#queue")
+  if (!box) return
+  const messages = new Map((d?.messages || []).map((m) => [m.id, m]))
+  const waitingJobs = new Map(
+    (d?.jobs || [])
+      .filter((job) => !job.started)
+      .map((job) => [job.id, job]),
+  )
+  const isWaiting = (delivery) =>
+    delivery.state === "queued" ||
+    (["admitted", "unknown"].includes(delivery.state) && waitingJobs.has(delivery.id))
+  const byMessage = new Map()
+  for (const delivery of d?.deliveries || []) {
+    if (!delivery.messageId) continue
+    const list = byMessage.get(delivery.messageId) || []
+    list.push(delivery)
+    byMessage.set(delivery.messageId, list)
+  }
+  const items = []
+  for (const [messageId, deliveries] of byMessage) {
+    const message = messages.get(messageId)
+    if (!message || message.senderKind !== "human") continue
+    const queued = deliveries.filter(isWaiting)
+    if (!queued.length) continue
+    const active = deliveries.filter((item) => ["queued", "admitted", "unknown", "delivered"].includes(item.state))
+    const allQueued = active.every(isWaiting)
+    const who = [
+      ...new Set(
+        queued
+          .map((item) => d.members.find((member) => member.id === item.memberId)?.name || "")
+          .filter(Boolean),
+      ),
+    ]
+    items.push({ messageId, text: message.text || "", count: queued.length, allQueued, who })
+  }
+  if (!items.length) {
+    if (!box.hidden || box.innerHTML) {
+      box.hidden = true
+      box.innerHTML = ""
+    }
+    queueSignature = ""
+    return
+  }
+  const t = uiLanguage.translate
+  const signature = [
+    room,
+    uiLanguage.locale || "",
+    ...items.map((item) => item.messageId + ":" + item.count + ":" + item.allQueued + ":" + item.who.join(",") + ":" + item.text.length),
+  ].join("|")
+  if (signature === queueSignature && !box.hidden) return
+  queueSignature = signature
+  box.hidden = false
+  box.innerHTML =
+    `<div class="queue-head"><strong>${esc(t("待发送消息"))}</strong><small>${esc(t("当前任务结束后自动发送；排队中可撤回并编辑"))}</small></div>` +
+    items
+      .map(
+        (item) =>
+          `<div class="queue-item"><span class="queue-text">${esc(item.text.replace(/\s+/g, " ").slice(0, 130) || "（附件）")}</span><small>${esc(item.who.join("、") || t("队列"))}</small>${
+            item.allQueued
+              ? `<button type="button" class="small plain" data-queue-recall="${esc(item.messageId)}">${esc(t("撤回并编辑"))}</button>`
+              : `<span class="badge">${esc(t("等待处理"))}</span>`
+          }</div>`,
+      )
+      .join("")
+}
+{
+  const queue = $("#queue")
+  if (queue)
+    queue.addEventListener("click", async (ev) => {
+      const id = ev.target.closest?.("[data-queue-recall]")?.dataset.queueRecall
+      if (!id || !d) return
+      const message = d.messages.find((item) => item.id === id)
+      const waitingJobs = new Map(
+        (d?.jobs || []).filter((job) => !job.started).map((job) => [job.id, job]),
+      )
+      const delivery = (d.deliveries || []).find(
+        (item) =>
+          item.messageId === id &&
+          (item.state === "queued" || (["admitted", "unknown"].includes(item.state) && waitingJobs.has(item.id))),
+      )
+      const box = $("#input")
+      if (box.value.trim() && !window.confirm("输入框里已有草稿，要把撤回的消息追加在后面吗？")) return
+      const ok = await act("recallMessage", { messageId: id })
+      if (!ok || !message) return
+      const text = message.text || ""
+      box.value = box.value.trim() ? box.value.trimEnd() + "\n\n" + text : text
+      if (delivery?.memberId && [...$("#target").options].some((option) => option.value === delivery.memberId))
+        $("#target").value = delivery.memberId
+      saveDraftLater()
+      inputFitLength = -1
+      queueInputFit()
+      hint()
+      box.focus()
+      toast(uiLanguage.translate("已撤回并放回输入框，可修改后重新发送"))
+    })
+}
+function friendlyErrorText(message) {
+  const raw = String(message || "").trim()
+  const rules = [
+    [/timeout|超时|timed out|ETIMEDOUT/i, "等待响应超时", "可能是网络较慢、代理不稳定或模型服务繁忙；已成功的岗位不会重跑，可稍后恢复。"],
+    [/budget|预算|额度|quota|limit|上限|429|rate.?limit|too many requests/i, "请求受限或额度不足", "检查模型额度、代理或运行预算（Token/调用次数）后再恢复，已成功岗位会保留。"],
+    [/login|unauthor|401|403|登录|认证|凭据/i, "模型工具未登录或凭据失效", "打开对应工具重新登录，或在会话与模型里换一个可用模型后重试。"],
+    [/proxy|网络|connection|ECONN|ENOTFOUND|fetch failed|TLS|socket/i, "网络或代理连接失败", "检查系统代理与网络后重试；本地回环地址会自动绕过代理。"],
+    [/permission|EACCES|EPERM|权限|拒绝访问/i, "目录或文件权限不足", "检查项目目录写权限、关闭占用文件的程序，或更换项目目录。"],
+    [/ENOSPC|磁盘|空间不足/i, "磁盘空间不足", "清理磁盘或更换项目目录后再恢复。"],
+    [/not found|ENOENT|不存在|missing|未找到/i, "所需文件或程序不存在", "确认项目目录、工具路径和文件名存在后重试。"],
+    [/EADDRINUSE|端口|43721/i, "本地端口被占用", "可能已有 Rooms 在运行，请切换到已打开的窗口。"],
+  ]
+  const hit = rules.find(([pattern]) => pattern.test(raw))
+  return hit ? { title: hit[1], hint: hit[2] } : { title: raw || "操作未完成", hint: "" }
+}
+function jobActivity(job) {
+  const t = uiLanguage.translate
+  const raw = String(job.preview || "").trim()
+  if (!raw) return t("等待模型响应")
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+  const last = lines[lines.length - 1] || ""
+  if (/^思考中/.test(raw)) return t("正在思考")
+  if (/^请求受限/.test(raw)) return t("等待自动重试")
+  if (/^工具\s*/.test(last)) return t("使用工具") + " · " + last.replace(/^工具\s*/, "").slice(0, 70)
+  return last.slice(0, 80)
+}
+function runbarInfo() {
+  const t = uiLanguage.translate
+  const c = d?.clarification
+  const run = d?.run
+  const jobs = (d?.jobs || []).filter((job) => job.started)
+  const since = jobs.length ? Math.min(...jobs.map((job) => job.started)) : run?.createdAt
+  if (c) {
+    if (c.status === "summary")
+      return {
+        kind: "clarify",
+        tone: "wait",
+        title: t("主策正在整理需求复述") + "…",
+        detail: t("确认前不会开始执行"),
+        since: c.updatedAt,
+        action: "clarify",
+      }
+    if (c.status === "confirm")
+      return {
+        kind: "clarify",
+        tone: "wait",
+        title: t("等待你审核需求复述"),
+        detail: t("确认后才会开始执行"),
+        since: c.updatedAt,
+        action: "clarify",
+      }
+    if (c.status === "summary_failed")
+      return {
+        kind: "clarify",
+        tone: "warn",
+        title: t("需求复述没有生成成功"),
+        detail: t("请在上方卡片重试或修改答案"),
+        since: c.updatedAt,
+        action: "clarify",
+      }
+    const total = c.questions?.length || 0
+    const current = Math.min(total, (Number(c.current) || 0) + 1)
+    return {
+      kind: "clarify",
+      tone: "wait",
+      title: t("需求澄清") + " · " + t("第 {0} / {1} 题").replace("{0}", String(current)).replace("{1}", String(total)),
+      detail: t("请在上方卡片选择或填写你的想法"),
+      since: c.updatedAt,
+      action: "clarify",
+    }
+  }
+  if (d?.flow?.waiting) {
+    const step = d.flow.spec?.steps?.[d.flow.idx]
+    return {
+      kind: "gate",
+      tone: "wait",
+      title: t("等待你确认") + (step ? " · " + step.name : ""),
+      detail: t("查看交付并决定下一步"),
+      action: "gate",
+    }
+  }
+  if (run?.state === "paused") {
+    const p = d.pause
+    const friendly = friendlyErrorText(p?.detail || p?.title || "")
+    return {
+      kind: "pause",
+      tone: "bad",
+      title: p?.title ? t(p.title) : t("流程已暂停"),
+      detail: friendly.hint || p?.detail || "",
+      raw: p?.detail || "",
+      member: p?.member || null,
+      manual: p?.kind === "manual",
+      since: run.updatedAt,
+      action: "pause",
+    }
+  }
+  if (run?.state === "running" || jobs.length) {
+    const steps = d?.flow?.spec?.steps || []
+    const idx = d?.flow?.idx ?? 0
+    const step = steps[idx]
+    const title =
+      d?.flow && step
+        ? t("第 {0} / {1} 步").replace("{0}", String(idx + 1)).replace("{1}", String(steps.length)) + " · " + step.name
+        : t("正在工作")
+    const details = jobs.map((job) => {
+      const updatedAt = job.updatedAt || job.started || 0
+      const quiet = !!updatedAt && Date.now() - updatedAt > 30000
+      return {
+        name: name(job.member),
+        text: jobActivity(job),
+        quiet,
+        seconds: quiet ? Math.round((Date.now() - updatedAt) / 1000) : 0,
+      }
+    })
+    return {
+      kind: "run",
+      tone: "run",
+      title,
+      detail: jobs.length ? "" : t("等待下一步调度"),
+      jobs: details,
+      since,
+    }
+  }
+  return null
+}
+function copyDiagnostics() {
+  const lines = [`Rooms 诊断信息`, `房间：${d?.room?.name || ""}`, `状态：${d?.run?.state || "idle"}`]
+  if (d?.flow) lines.push(`流程步骤：${(d.flow.idx ?? 0) + 1} / ${d.flow.spec?.steps?.length || 0}`)
+  if (d?.pause) lines.push(`暂停：${d.pause.title}${d.pause.detail ? " · " + d.pause.detail : ""}`)
+  if (d?.clarification)
+    lines.push(
+      `需求澄清：${d.clarification.status}${d.clarification.error ? " · " + d.clarification.error : ""}`,
+    )
+  for (const job of d?.jobs || []) {
+    if (!job.started) continue
+    const member = d.members.find((m) => m.id === job.member)
+    lines.push(`岗位 ${member?.name || job.member}：${String(job.preview || "等待模型响应").replace(/\s+/g, " ").slice(0, 260)}`)
+  }
+  for (const message of (d?.messages || []).filter((m) => m.senderKind === "system").slice(-6))
+    lines.push(`记录：${String(message.text || "").replace(/\s+/g, " ").slice(0, 240)}`)
+  const text = lines.join("\n")
+  if (navigator.clipboard?.writeText)
+    navigator.clipboard
+      .writeText(text)
+      .then(() => toast(uiLanguage.translate("已复制脱敏诊断信息")))
+      .catch(() => toast(text))
+  else toast(text)
+}
+function renderRunbar() {
+  const box = $("#runbar")
+  if (!box) return
+  const info = runbarInfo()
+  if (!info) {
+    if (!box.hidden || box.innerHTML) {
+      box.hidden = true
+      box.innerHTML = ""
+    }
+    runbarSignature = ""
+    return
+  }
+  const t = uiLanguage.translate
+  const budget = budgetInfo()
+  const sig = [
+    room,
+    info.kind,
+    info.title,
+    info.detail,
+    info.raw || "",
+    info.since || 0,
+    (info.jobs || []).map((job) => job.name + ":" + job.text + ":" + job.quiet).join("|"),
+    budget?.text || "",
+    budget?.tone || "",
+    budget?.ratio ?? "",
+    uiLanguage.locale || "",
+  ].join("~")
+  if (sig === runbarSignature && !box.hidden) return
+  runbarSignature = sig
+  box.hidden = false
+  box.className = "runbar " + (info.tone || "")
+  const elapsedLabel = info.kind === "clarify" ? t("已等待") : info.kind === "pause" ? t("已暂停") : t("已用时")
+  const elapsed = info.since
+    ? `<span class="runbar-elapsed"> · ${esc(elapsedLabel)} <span data-since="${info.since}">${esc(clarifyElapsed(info.since))}</span></span>`
+    : ""
+  const jobs =
+    info.jobs && info.jobs.length
+      ? `<div class="runbar-jobs">${info.jobs
+          .map(
+            (job) =>
+              `<span class="runbar-job${job.quiet ? " quiet" : ""}"><b>${job.name}</b> ${esc(job.text)}${job.quiet ? ` · ${esc(t("已 {0} 秒无新输出").replace("{0}", String(job.seconds)))}` : ""}</span>`,
+          )
+          .join("")}</div>`
+      : ""
+  let actions = ""
+  if (info.kind === "gate") actions = btn("gate", t("查看交付"), "", "small")
+  else if (info.kind === "clarify")
+    actions = '<button type="button" class="small" data-runbar="clarify">' + esc(t("去回答")) + "</button>"
+  else if (info.kind === "pause") {
+    const failedMember = info.member && !info.manual && d?.members?.some((member) => member.id === info.member)
+    const resumeLabel = info.manual ? t("恢复") : t("只重试未完成岗位")
+    actions =
+      (failedMember
+        ? btn("resume", resumeLabel, "", "small") +
+          '<button type="button" class="small plain" data-runbar="retry-model">' +
+          esc(t("换模型后重试")) +
+          "</button>"
+        : btn("resume", resumeLabel, "", "small")) +
+      btn("controls", t("运行设置"), "", "small plain") +
+      '<button type="button" class="small plain" data-runbar="diagnose">' +
+      esc(t("复制诊断")) +
+      "</button>"
+  }
+  const raw =
+    info.raw && info.raw !== info.detail
+      ? `<details class="runbar-raw"><summary>${esc(t("原始信息"))}</summary><pre>${esc(info.raw)}</pre></details>`
+      : ""
+  const budgetHtml = budget
+    ? `<div class="runbar-budget ${budget.tone || ""}"><span>${esc(budget.text)}</span>${
+        budget.ratio !== null
+          ? `<span class="runbar-budget-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(budget.ratio * 100)}"><i></i></span><b>${Math.round(budget.ratio * 100)}%</b>`
+          : ""
+      }</div>`
+    : ""
+  box.innerHTML = `<div class="runbar-main"><span class="runbar-dot"></span><div class="runbar-text"><strong>${esc(info.title)}</strong>
+    <small>${esc(info.detail)}${info.detail && elapsed ? " ·" : ""}${elapsed}</small>${budgetHtml}${raw}</div><div class="runbar-actions">${actions}</div></div>${jobs}`
+  if (budget?.ratio !== null && budget?.ratio !== undefined) {
+    const fill = box.querySelector(".runbar-budget-bar i")
+    if (fill) fill.style.width = Math.round(budget.ratio * 100) + "%"
+  }
+  if (budget?.ratio !== null && budget?.ratio >= 0.9 && d?.run?.id && budgetNoticeRun !== d.run.id) {
+    budgetNoticeRun = d.run.id
+    toast(
+      uiLanguage.translate("本轮预算已使用 {0}%，请留意剩余额度").replace("{0}", String(Math.round(budget.ratio * 100))),
+    )
+  }
+}
+{
+  const runbar = $("#runbar")
+  if (runbar)
+    runbar.addEventListener("click", (ev) => {
+      const action = ev.target.closest?.("[data-runbar]")?.dataset.runbar
+      if (action === "clarify") $("#clarify")?.scrollIntoView({ block: "nearest", behavior: "smooth" })
+      else if (action === "diagnose") copyDiagnostics()
+      else if (action === "retry-model") {
+        const failed = d?.members?.find((member) => member.id === d.pause?.member)
+        if (!failed) {
+          toast(uiLanguage.translate("未找到失败岗位，请先在会话与模型里调整"))
+          return
+        }
+        modal(
+          uiLanguage.translate("换模型并重试") + " · " + name(failed.id),
+          `<div id="retry-model-box">${selectionHTML(failed.agent.runtime, failed.model || "", failed.effort || "", !!failed.login)}</div>
+          <p>${esc(uiLanguage.translate("保存模型后只重试未完成岗位，已成功的成果会保留。"))}</p>
+          <footer><button type="button" class="muted" data-do="dismiss">${esc(uiLanguage.translate("取消"))}</button><button type="button" class="primary" id="retry-model-go">${esc(uiLanguage.translate("保存并重试"))}</button></footer>`,
+        )
+        const go = $("#retry-model-go")
+        if (go)
+          go.onclick = async () => {
+            const box = $("#retry-model-box")
+            const model = box?.querySelector("[name=model]")?.value.trim() || ""
+            const effort = box?.querySelector("[name=effort]")?.value || ""
+            const saved = await act("models", {
+              updates: [
+                {
+                  member: failed.id,
+                  model,
+                  effort,
+                  previousModel: failed.model || "",
+                  previousEffort: failed.effort || "",
+                },
+              ],
+            })
+            if (!saved) return
+            if (await act("resume")) toast(uiLanguage.translate("已保存模型并只重试未完成岗位"))
+          }
+      }
+    })
+}
 function findRoom() {
   closeSides()
   modal("搜索房间", `<div id="room-search"><input type="search" autocomplete="off" aria-label="搜索房间" placeholder="输入房间名称…" />
@@ -962,7 +1877,7 @@ function openSettings(page = "general") {
     <section data-page="general"><label class="language-setting">界面语言 / Language<select id="ui-language">
           <option value="system">跟随系统 / System</option>
           <option value="zh-CN">简体中文</option><option value="en">English</option>
-        </select></label><section id="updates" aria-live="polite"></section></section><section data-page="tools"><p>使用本机安装的工具或下方直接接入的 API。检测到程序仅表示可启动，账户和模型连接在实际发消息时验证。</p><div id="settings-tools">` +
+        </select></label><label class="notify-setting"><span>任务完成、失败或需要确认时发送系统通知</span><input type="checkbox" id="notify-toggle"></label><small id="notify-status" class="notify-status"></small><section id="updates" aria-live="polite"></section><section id="maintenance" class="maintenance"><h3>数据与维护</h3><p>备份 Rooms 数据目录与默认 projects 文件夹到本地，不会上传到网络；外部路径的项目请自行备份。</p><div class="maintenance-actions"><button type="button" class="small" id="data-backup">备份当前数据</button><button type="button" class="small plain" id="cache-clean">清理旧更新缓存</button></div><small id="maintenance-status" role="status"></small></section></section><section data-page="tools"><p>使用本机安装的工具或下方直接接入的 API。检测到程序仅表示可启动，账户和模型连接在实际发消息时验证。</p><div id="settings-tools">` +
       settingsToolsHTML() +
       `</div></section><div data-page="api" id="api-settings">` +
       apiSettingsHTML() +
@@ -979,6 +1894,7 @@ function openSettings(page = "general") {
   renderUpdates()
   void updateRequest("updateStatus")
   startUpdatePoll()
+  if (typeof syncNotifyToggle === "function") syncNotifyToggle()
   bindApiSettings()
 }
 function bindApiSettings() {
@@ -988,10 +1904,20 @@ function bindApiSettings() {
   const providers = data.api?.providers || []
   const status = $("#api-status")
   const modelsBox = $("#api-models")
+  const fetchButton = form.querySelector('[data-api-action="fetch"]')
   let fetchedModels = null
+  let fetching = false,
+    fetchTimer = 0,
+    fetchStart = 0
   const setStatus = (text, kind = "") => {
     status.textContent = text
     status.className = kind
+  }
+  const stopFetchTimer = () => {
+    if (fetchTimer) {
+      clearInterval(fetchTimer)
+      fetchTimer = 0
+    }
   }
   const showModels = (models) => {
     fetchedModels = Array.isArray(models) && models.length ? models : null
@@ -1004,7 +1930,7 @@ function bindApiSettings() {
       : ""
   }
   const busy = (on) => {
-    for (const b of form.querySelectorAll("button")) b.disabled = on
+    for (const b of form.querySelectorAll("button")) b.disabled = on && !(fetching && b === fetchButton)
   }
   const refreshBlock = () => {
     const toolsBox = $("#settings-tools")
@@ -1050,11 +1976,27 @@ function bindApiSettings() {
   form.onsubmit = async (e) => {
     e.preventDefault()
     e.stopPropagation()
+    if (fetching) {
+      setStatus("正在取消获取模型列表…")
+      void api("stopCheck").catch(() => {})
+      return
+    }
     const body = payload()
     if (!body.name) return setStatus("请填写 API 名称", "err")
     if (!body.baseUrl) return setStatus("请填写 API 地址", "err")
+    fetching = true
+    fetchStart = Date.now()
     busy(true)
-    setStatus("正在获取模型列表…")
+    stopFetchTimer()
+    fetchTimer = setInterval(() => {
+      if (fetching) setStatus(uiLanguage.translate("正在获取模型列表…") + " " + clarifyElapsed(fetchStart))
+    }, 1000)
+    if (fetchButton) {
+      fetchButton.textContent = uiLanguage.translate("取消获取")
+      fetchButton.disabled = false
+    }
+    setStatus(uiLanguage.translate("正在获取模型列表…") + " 0:00")
+    let saved = false
     try {
       const result = await api("apiFetchModels", {
         protocol: body.protocol,
@@ -1067,10 +2009,18 @@ function bindApiSettings() {
       const next = await api("apiSaveProvider", { provider: { ...body, models: result.models } })
       render(next)
       toast("API 接入已保存")
-      refreshBlock()
+      saved = true
     } catch (err) {
       setStatus(err.message, "err")
+    } finally {
+      fetching = false
+      stopFetchTimer()
+      if (fetchButton && fetchButton.isConnected) {
+        fetchButton.textContent = uiLanguage.translate("保存并获取模型")
+        fetchButton.disabled = false
+      }
       busy(false)
+      if (saved) refreshBlock()
     }
   }
   form.querySelector('[data-api-action="save"]').onclick = async () => {
@@ -1443,18 +2393,49 @@ async function send() {
     queueInputFit()
     hint()
     bottom()
+    saveDraftLater()
     box.focus()
   }
 }
 function renderFiles() {
   const box = $("#files")
-  box.hidden = !attached.length
-  box.innerHTML = attached
-    .map(
-      (f, i) =>
-        `<span class="file-chip" title="${esc(f.path)}">${icon("file", 14)}<b>${esc(f.name)}</b><small>${Math.max(1, Math.round(f.size / 1024))} KB</small><button type="button" data-rm="${i}" aria-label="移除附件">${icon("close", 12)}</button></span>`,
-    )
-    .join("")
+  const tasks = (uploadProgress.get(room) || []).filter((task) => task.status === "uploading")
+  box.hidden = !attached.length && !tasks.length
+  if (box.hidden) {
+    box.innerHTML = ""
+    return
+  }
+  box.innerHTML =
+    attached
+      .map(
+        (f, i) =>
+          `<span class="file-chip" title="${esc(f.path)}">${icon("file", 14)}<b>${esc(f.name)}</b><small>${Math.max(1, Math.round(f.size / 1024))} KB</small><button type="button" data-rm="${i}" aria-label="移除附件">${icon("close", 12)}</button></span>`,
+      )
+      .join("") +
+    tasks
+      .map(
+        (task) =>
+          `<span class="file-chip upload-chip" data-upload="${esc(task.id)}" title="${esc(task.name)}">${icon("file", 14)}<b>${esc(task.name)}</b><small class="upload-meta"><progress class="upload-progress" max="100" value="${Math.max(0, Math.min(100, task.percent || 0))}" aria-label="${esc(task.name)}"></progress><span class="upload-pct">${Math.max(0, Math.min(100, task.percent || 0))}%</span></small><button type="button" data-cancel-upload="${esc(task.id)}" aria-label="${esc(uiLanguage.translate("取消上传"))}">${icon("close", 12)}</button></span>`,
+      )
+      .join("")
+}
+function updateUploadChip(task) {
+  const chip = document.querySelector(`#files [data-upload="${task.id}"]`)
+  if (!chip) return
+  const percent = Math.max(0, Math.min(100, Number(task.percent) || 0))
+  const bar = chip.querySelector("progress")
+  if (bar) bar.value = percent
+  const label = chip.querySelector(".upload-pct")
+  if (label) label.textContent = percent + "%"
+}
+function cancelUpload(id) {
+  for (const tasks of uploadProgress.values()) {
+    const task = tasks.find((item) => item.id === id)
+    if (task?.xhr) {
+      task.xhr.abort()
+      return
+    }
+  }
 }
 async function uploadDropped(files) {
   if (!d || d.room.archivedAt) return 0
@@ -1473,6 +2454,7 @@ async function uploadDropped(files) {
       renderFiles()
       hint()
     }
+    saveDraftLater()
   }
   return list.length - before
 }
@@ -1536,28 +2518,64 @@ async function uploadFiles(files, source, list) {
       toast(file.name + " 超过 20 MiB")
       continue
     }
-    const ctrl = new AbortController()
-    const timer = setTimeout(() => ctrl.abort(), 120000)
-    try {
-      const res = await fetch("/api/upload", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/octet-stream",
-          "X-Rooms": key,
-          "x-room": source,
-          "x-name": encodeURIComponent(file.name),
-        },
-        body: file,
-        signal: ctrl.signal,
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) throw Error(data.error || "上传失败")
-      list.push({ name: data.name || file.name, path: data.path, size: data.size ?? file.size })
-    } catch (err) {
-      toast(file.name + "：" + (err?.name === "AbortError" ? "上传超时，请重试" : err.message))
-    } finally {
-      clearTimeout(timer)
-    }
+    await new Promise((resolve) => {
+      const id = "up" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7)
+      const task = { id, name: file.name, percent: 0, status: "uploading", xhr: null }
+      const tasks = uploadProgress.get(source) || []
+      tasks.push(task)
+      uploadProgress.set(source, tasks)
+      if (room === source) renderFiles()
+      const xhr = new XMLHttpRequest()
+      task.xhr = xhr
+      let done = false
+      const finish = (error) => {
+        if (done) return
+        done = true
+        task.xhr = null
+        const current = uploadProgress.get(source) || []
+        const index = current.indexOf(task)
+        if (index >= 0) current.splice(index, 1)
+        if (!current.length) uploadProgress.delete(source)
+        if (room === source) {
+          renderFiles()
+          hint()
+        }
+        if (error) toast(error === "已取消上传" ? "已取消上传：" + file.name : file.name + "：" + error)
+        resolve()
+      }
+      xhr.open("POST", "/api/upload")
+      xhr.setRequestHeader("Content-Type", "application/octet-stream")
+      xhr.setRequestHeader("X-Rooms", key)
+      xhr.setRequestHeader("x-room", source)
+      xhr.setRequestHeader("x-name", encodeURIComponent(file.name))
+      xhr.responseType = "text"
+      xhr.timeout = 120000
+      xhr.upload.onprogress = (event) => {
+        if (!event.lengthComputable) return
+        task.percent = Math.min(99, Math.round((event.loaded / Math.max(1, event.total)) * 100))
+        if (room === source) {
+          updateUploadChip(task)
+          hint()
+        }
+      }
+      xhr.onload = () => {
+        let data = {}
+        try {
+          data = JSON.parse(xhr.responseText || "{}")
+        } catch {}
+        if (xhr.status < 200 || xhr.status >= 300) {
+          finish(data.error || "上传失败")
+          return
+        }
+        list.push({ name: data.name || file.name, path: data.path, size: data.size ?? file.size })
+        saveDraftLater()
+        finish(null)
+      }
+      xhr.onerror = () => finish("上传失败，请检查本地工作台")
+      xhr.ontimeout = () => finish("上传超时，请重试")
+      xhr.onabort = () => finish("已取消上传")
+      xhr.send(file)
+    })
   }
 }
 {
@@ -1608,11 +2626,17 @@ async function uploadFiles(files, source, list) {
     pasteAttachments(e)
   })
   $("#files").addEventListener("click", (e) => {
+    const cancel = e.target.closest("[data-cancel-upload]")
+    if (cancel) {
+      cancelUpload(cancel.dataset.cancelUpload)
+      return
+    }
     const b = e.target.closest("[data-rm]")
     if (!b) return
     attached.splice(Number(b.dataset.rm), 1)
     renderFiles()
     hint()
+    saveDraftLater()
   })
   window.addEventListener("dragover", (e) => {
     if (hasFiles(e)) e.preventDefault()
@@ -2583,7 +3607,10 @@ document.addEventListener("change", (e) => {
     $("#model").innerHTML = selectionHTML(e.target.value)
     $("[name=session]").value = ""
   }
-  if (e.target.id === "target") hint()
+  if (e.target.id === "target") {
+    hint()
+    saveDraftLater()
+  }
 })
 $("#feed").onscroll = () => {
   const el = $("#feed")
@@ -2601,6 +3628,7 @@ $("#input").onkeydown = (e) => {
 }
 $("#input").oninput = (e) => {
   const box = e.target
+  saveDraftLater()
   queueInputFit()
   if (e.data === "@" && box.value === "@" && !(d.flow && d.run)) {
     box.value = ""
@@ -2629,8 +3657,13 @@ window.addEventListener("rooms-language", () => {
   timeFormat = new Intl.DateTimeFormat(uiLanguage.locale, { hour: "2-digit", minute: "2-digit" })
   if (data) render(data)
 })
+readSavedDrafts()
 refresh()
 setInterval(refresh, 1800)
+setInterval(() => {
+  for (const el of document.querySelectorAll("[data-since]")) el.textContent = clarifyElapsed(el.dataset.since)
+  renderRunbar()
+}, 1000)
 void updateRequest("updateCheck")
 setInterval(() => void updateRequest("updateCheck"), 60 * 60 * 1000)
 setInterval(guardUi, 1200)

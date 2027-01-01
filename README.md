@@ -4,7 +4,7 @@
 
 Ask **Codex** to plan a feature, **OpenCode** to build the UI, and **DeepSeek Harness** to write the tests. Follow their work in one room, inspect the changes, and send a single task back for revision. You can also start with just one CLI.
 
-**[Windows x64 installer](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/download/v0.27.7/Rooms-0.27.7-setup-x64.exe)** · **[Download for Windows x64 (ZIP)](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/latest)** · [Direct download · v0.27.7](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/download/v0.27.7/Rooms-0.27.7-windows-x64.zip) · [Quick start](#quick-start) · [Run from source](#run-from-source)
+**[Windows x64 installer](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/download/v0.28.0/Rooms-0.28.0-setup-x64.exe)** · **[Download for Windows x64 (ZIP)](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/latest)** · [Direct download · v0.28.0](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/download/v0.28.0/Rooms-0.28.0-windows-x64.zip) · [Quick start](#quick-start) · [Run from source](#run-from-source)
 
 [![Rooms showing a planner assigning search and testing tasks to two agents, with the results awaiting review](docs/images/workbench-en.png)](docs/images/workbench-en.png)
 
@@ -44,7 +44,7 @@ node src/server.ts
 
 Keep the terminal open. Press Ctrl+C to stop the server. On Windows, you can also use `启动桌面版.cmd` for the desktop window.
 
-**Data and upgrades.** Rooms stores collaboration data locally. Your CLIs may send prompts and project content to providers and incur charges. Use trusted projects only. Close Rooms and back up `data/` and `projects/` before upgrading. Closing the desktop window stops active jobs.
+**Data and upgrades.** Rooms stores collaboration data locally. Your CLIs may send prompts and project content to providers and incur charges. Use trusted projects only. Close Rooms and back up `data/` and `projects/` before upgrading. Closing the desktop window minimizes Rooms to the system tray and keeps active jobs running; choose Exit from the tray menu to stop them.
 
 [Releases](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases) · [Full manual in Chinese](docs/guide.zh-CN.md) · [MIT license](LICENSE)
 

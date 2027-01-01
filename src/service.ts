@@ -1038,7 +1038,7 @@ export class RoomService {
 
   private reserveWake(roomId: ID, member: RoomMember, chainId: ID, depth: number, humanOrigin: string | null = null): { ok: true; run: WorkRun | null; deliveryId: ID } | { ok: false; reason: string } {
     const now = this.now()
-    if (member.role==="manager" && this.lean(roomId) && !["human_stage_start","human_manual","human_brief"].includes(humanOrigin??""))
+    if (member.role==="manager" && this.lean(roomId) && !["human_stage_start","human_manual","human_brief","system_clarify"].includes(humanOrigin??""))
       return {ok:false,reason:"planner_manual_only"}
     if (humanOrigin) {
       // Human-initiated wake (decision answer, human @mention) is not an automatic agent wake:

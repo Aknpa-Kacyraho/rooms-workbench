@@ -277,6 +277,8 @@ internal static class Rooms {
         Form form = null;
         WebView2 view = null;
         int reloadAttempts = 0;
+        bool allowClose = false;
+        bool trayHintShown = false;
         try {
             Directory.CreateDirectory(userData);
             form = new Form();
@@ -293,9 +295,57 @@ internal static class Rooms {
             form.Controls.Add(view);
             activeForm = form;
 
-            form.FormClosing += delegate(object sender, FormClosingEventArgs e) { shuttingDown = true; };
+            NotifyIcon tray = new NotifyIcon();
+            try {
+                tray.Icon = form.Icon ?? SystemIcons.Application;
+                tray.Text = "Rooms · 协作工作台";
+                ContextMenuStrip trayMenu = new ContextMenuStrip();
+                ToolStripMenuItem openItem = new ToolStripMenuItem("打开 Rooms");
+                openItem.Click += delegate(object s4, EventArgs e4) {
+                    try {
+                        if (!form.Visible) form.Show();
+                        if (form.WindowState == FormWindowState.Minimized) form.WindowState = FormWindowState.Normal;
+                        form.Activate();
+                    } catch (Exception) {}
+                };
+                ToolStripMenuItem exitItem = new ToolStripMenuItem("退出 Rooms");
+                exitItem.Click += delegate(object s4, EventArgs e4) {
+                    allowClose = true;
+                    shuttingDown = true;
+                    try { tray.Visible = false; } catch (Exception) {}
+                    try { form.Close(); } catch (Exception) {}
+                };
+                trayMenu.Items.Add(openItem);
+                trayMenu.Items.Add(exitItem);
+                tray.ContextMenuStrip = trayMenu;
+                tray.DoubleClick += delegate(object s4, EventArgs e4) {
+                    try {
+                        if (!form.Visible) form.Show();
+                        if (form.WindowState == FormWindowState.Minimized) form.WindowState = FormWindowState.Normal;
+                        form.Activate();
+                    } catch (Exception) {}
+                };
+                tray.Visible = true;
+            } catch (Exception) {}
+
+            form.FormClosing += delegate(object sender, FormClosingEventArgs e) {
+                if (shuttingDown) return;
+                if (!allowClose && ready && e.CloseReason == CloseReason.UserClosing) {
+                    e.Cancel = true;
+                    form.Hide();
+                    if (!trayHintShown) {
+                        trayHintShown = true;
+                        try {
+                            tray.ShowBalloonTip(3500, "Rooms 仍在后台运行", "任务会继续运行。右键托盘图标可退出 Rooms。", ToolTipIcon.Info);
+                        } catch (Exception) {}
+                    }
+                    return;
+                }
+                shuttingDown = true;
+            };
             form.FormClosed += delegate(object sender, FormClosedEventArgs e) {
                 shuttingDown = true;
+                try { tray.Visible = false; tray.Dispose(); } catch (Exception) {}
                 if (Object.ReferenceEquals(activeForm, form)) activeForm = null;
                 try { if (view != null) view.Dispose(); } catch (Exception) {}
                 suppressNodeExit = true;
@@ -351,7 +401,12 @@ internal static class Rooms {
                         try { Process.Start(new ProcessStartInfo(e2.Uri) { UseShellExecute = true }); } catch (Exception) {}
                     };
                     core.PermissionRequested += delegate(object s2, CoreWebView2PermissionRequestedEventArgs e2) {
-                        e2.State = CoreWebView2PermissionState.Deny;
+                        bool notifications = false;
+                        try {
+                            notifications = e2.PermissionKind == CoreWebView2PermissionKind.Notifications &&
+                                (e2.Uri ?? "").StartsWith("http://127.0.0.1:43721", StringComparison.OrdinalIgnoreCase);
+                        } catch (Exception) {}
+                        e2.State = notifications ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;
                     };
                     core.ProcessFailed += delegate(object s2, CoreWebView2ProcessFailedEventArgs e2) {
                         try {

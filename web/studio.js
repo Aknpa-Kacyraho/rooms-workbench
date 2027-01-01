@@ -144,6 +144,43 @@ async function studio(edit = false, gallery = false, proposal = null) {
     generating = false,
     generatingRequest = 0,
     closed = false
+  const clearProblem = () => {
+    const box = $("#st-problem")
+    if (!box) return
+    box.hidden = true
+    box.textContent = ""
+  }
+  const showProblem = (message) => {
+    const text = String(message || "保存失败，请检查配置")
+    const box = $("#st-problem")
+    if (!box) return toast(text)
+    box.hidden = false
+    box.innerHTML = `<span>${esc(text)}</span><button type="button" class="small plain" id="st-fix-problem">${esc(uiLanguage.translate("定位到问题"))}</button>`
+    const target = $("#st-fix-problem")
+    if (target)
+      target.onclick = () => {
+        const stepName = text.match(/步骤「([^」]+)」/)?.[1]
+        const roleName = text.match(/岗位「([^」]+)」/)?.[1]
+        const sessionName = text.match(/会话「([^」]+)」/)?.[1]
+        let nextView = "steps"
+        let nextId = null
+        if (stepName) nextId = spec.steps.find((item) => item.name === stepName)?.id || null
+        else if (roleName) {
+          nextView = "roles"
+          nextId = spec.roles.find((item) => item.name === roleName)?.id || null
+        } else if (sessionName) {
+          nextView = "sessions"
+          nextId = spec.sessions.find((item) => item.name === sessionName)?.id || null
+        } else if (/岗位|汇报|成环|下属/.test(text)) nextView = "roles"
+        else if (/会话|模型|工具|登录/.test(text)) nextView = "sessions"
+        view = nextView
+        if (nextId) selected[nextView] = nextId
+        hide()
+        render()
+        const entry = area.querySelector(".st-entry.st-active") || area.querySelector(".st-entry")
+        entry?.scrollIntoView({ block: "nearest" })
+      }
+  }
   modal(
     "团队设计器",
     `<div id="studio" class="${lock ? "st-locked" : ""}">
@@ -154,6 +191,7 @@ async function studio(edit = false, gallery = false, proposal = null) {
    .join("")}</div>
  <div class="st-actions">${b("save", "保存模板", "", "st-line")}${b("apply", edit ? (lock ? lockLabel : "保存团队") : "创建房间" + icon("arrow", 15), "", "primary")}${b("exit", icon("close"), "", "small")}</div></div>
 ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</span></div>` : ""}
+ <div id="st-problem" class="st-problem" role="alert" hidden></div>
  <div class="st-body"><div id="st-area"></div><div id="st-inspector"></div></div>
  <div class="st-foot"><span id="st-info"></span><button type="button" data-st="budget" class="plain st-budget"><span id="st-hint"></span>调用明细 ${icon("arrow", 13)}</button></div><div id="st-overlay" hidden></div></div>`,
   )
@@ -280,6 +318,7 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
   }
   function change() {
     dirty = true
+    clearProblem()
     sync()
   }
   function addSession(role, runtime = "", copy = null, label = "") {
@@ -813,7 +852,7 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
       case "aiWorkflow": {
         if (lock) return toast("只读预览时不能重新生成主骨架，请先结束本轮流程或先保存模板")
         if (!spec.roles.some((r) => !r.parent && assigned(r.id).some((s) => prof(s))))
-          return toast("请先为顶层主策岗位绑定会话与模型")
+          return showProblem("请先为顶层主策岗位绑定会话与模型")
         return pop(
           "Manager 生成主骨架",
           "<p>主策将根据当前岗位、职责与上下级关系，设计一套可长期复用的工作流程主骨架：第一步是每轮生成执行计划的步骤，其余是按职责划分的实施步骤。之后项目状态变化不需要重做主骨架，每轮启动后主策会读取最新项目并自动生成本轮执行计划与各岗位 TASK。</p>" +
@@ -834,7 +873,28 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
         generating = true
         const requestRoom = roomId
         const requestRevision = initial?.revision
-        if (status) status.textContent = "主策正在根据岗位职责设计可复用的工作流程主骨架…（按 Esc 可取消）"
+        const generateStarted = Date.now()
+        const paintStatus = () => {
+          if (!status) return
+          status.innerHTML =
+            esc(uiLanguage.translate("主策正在根据岗位职责设计可复用的工作流程主骨架…")) +
+            ' <span class="gen-elapsed">' +
+            esc(clarifyElapsed(generateStarted)) +
+            '</span> <button type="button" class="small plain" id="st-gen-cancel">' +
+            esc(uiLanguage.translate("取消生成")) +
+            "</button>"
+          const cancel = status.querySelector("#st-gen-cancel")
+          if (cancel)
+            cancel.onclick = () => {
+              cancelGenerate()
+              if (timer) clearInterval(timer)
+              timer = 0
+              if (status) status.textContent = "已取消生成，可重新开始。"
+              for (const el of buttons) el.disabled = false
+            }
+        }
+        let timer = setInterval(paintStatus, 1000)
+        paintStatus()
         try {
           const res = await api("generateWorkflow", {
             spec: { roles: spec.roles, profiles: spec.profiles, sessions: spec.sessions, steps: [] },
@@ -866,6 +926,9 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
           if (closed) return
           if (status) status.textContent = err.message || "生成失败，请重试"
           for (const el of buttons) el.disabled = false
+        } finally {
+          if (timer) clearInterval(timer)
+          timer = 0
         }
         return
       }
@@ -970,7 +1033,7 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
       }
       case "apply": {
         if (lock) return toast("运行中或已归档的团队可另存模板，结束后才能修改")
-        if (!spec.roles.length) return toast("请先创建岗位")
+        if (!spec.roles.length) return showProblem("请先创建岗位")
         if (edit) {
           const renewed = initial.seats.filter(
             (x) =>
@@ -1005,7 +1068,13 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
             name: overlay.querySelector("[name=title]").value,
             directory: overlay.querySelector("[name=directory]").value,
           })
-        return act(edit ? "saveFlow" : "createFlow", params)
+        if (await act(edit ? "saveFlow" : "createFlow", params)) {
+          clearProblem()
+          return true
+        }
+        hide()
+        showProblem(lastActionError || "保存失败，请检查配置")
+        return false
       }
     }
     render()
@@ -1038,6 +1107,8 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
 
 function flowControls() {
   const run = d.run
+  if (d.clarification && !d.room.archivedAt)
+    return '<span class="badge">等待需求确认</span>' + btn("roomMenu", icon("more"), "", "small", "房间选项")
   return (
     (run
       ? (d.flow.waiting
@@ -1106,7 +1177,7 @@ function flowWelcome() {
     .map((m) => av(m.agent.runtime))
     .join(
       "",
-    )}</div><h1 translate="no">${esc(d.room.name)}</h1><p>${f.spec.roles.length} 个岗位 · ${f.spec.sessions.length} 个会话 · ${f.spec.steps.length} 个步骤</p>${path ? btn("showSteps", path + (f.spec.steps.length > 4 ? "<span>…</span>" : ""), "", "step-preview", "查看工作流程") : ""}<div class="suggest">${btn("editStudio", icon("users", 16) + " 编辑团队", "", "st-line")}${btn("launch", icon("play", 15) + " 启动流程", "", "primary")}</div></div>`
+    )}</div><h1 translate="no">${esc(d.room.name)}</h1><p>${f.spec.roles.length} 个岗位 · ${f.spec.sessions.length} 个会话 · ${f.spec.steps.length} 个步骤</p>${path ? btn("showSteps", path + (f.spec.steps.length > 4 ? "<span>…</span>" : ""), "", "step-preview", "查看工作流程") : ""}<div class="suggest">${d.clarification ? '<span class="badge">请先完成下方需求确认</span>' : btn("editStudio", icon("users", 16) + " 编辑团队", "", "st-line") + btn("launch", icon("play", 15) + " 启动流程", "", "primary")}</div></div>`
 }
 function flowPath(steps) {
   if (!steps.some((step) => step.dependsOn)) return "<p>" + esc(steps.map((step) => step.name).join(" → ")) + "</p>"
@@ -1223,13 +1294,28 @@ async function runFlowAction(op, id) {
         `<input type="hidden" name="revision" value="${f.revision}">${flowPath(f.spec.steps)}
  <label>本轮目标<textarea name="goal" rows="5" placeholder="说明要交付什么、允许修改的范围和验收标准" required maxlength="5000"></textarea></label>
  <p>启动后主策会先读取最新项目现状与本轮目标，自动生成本轮执行计划并给各岗位分配 TASK；执行计划不会改动主骨架。</p>
- ${launchBanner()}<p>预计 ${f.calls} 次会话调用，最多 ${f.parallel} 个并行。使用本机账户，可能产生费用。</p>`,
+ ${launchBanner()}<div id="launch-preflight" class="preflight" hidden></div><p>预计 ${f.calls} 次会话调用，最多 ${f.parallel} 个并行。使用本机账户，可能产生费用。</p>`,
         "开始执行",
       ),
     )
     {
       const startForm = $("#dialog form[data-op=startFlow]")
       if (startForm) attachGoalDrop(startForm, startForm.querySelector("textarea[name=goal]"))
+      const pre = $("#launch-preflight")
+      if (pre)
+        void api("preflight")
+          .then((result) => {
+            const issues = (result?.checks || []).filter((item) => item.level !== "ok")
+            if (!issues.length) return
+            pre.hidden = false
+            pre.innerHTML = issues
+              .map(
+                (item) =>
+                  `<p class="preflight-item ${esc(item.level)}"><b>${esc(item.level === "block" ? "需先处理" : "注意")}</b> ${esc(item.title)}${item.detail ? "<small>" + esc(item.detail) + "</small>" : ""}</p>`,
+              )
+              .join("")
+          })
+          .catch(() => {})
     }
     return
   }
@@ -1239,19 +1325,51 @@ async function runFlowAction(op, id) {
       .slice(0, f.idx)
       .map((x, i) => (x.kind === "gate" ? "" : pick(i, x.name)))
       .join("")
-    const deliverables = (await api("listDeliverables").catch(() => ({ items: [] }))).items || []
+    let deliverables = (await api("listDeliverables").catch(() => ({ items: [] }))).items || []
     const sizeText = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB")
-    const runnable = deliverables.length
-      ? `<div class="st-deliver"><strong>可直接验收的运行文件</strong><small class="st-deliver-hint">${esc(uiLanguage.translate("按本轮目标筛选，可直接打开验收"))}</small>${deliverables
-          .map(
-            (x, i) =>
-              `<div class="st-run"><div><b title="${esc(x.path)}">${esc(x.path)}</b><small>${esc(x.kind.toUpperCase())} · ${esc(sizeText(x.size))}</small></div><button type="button" class="st-line" data-run="${i}">运行 / 打开</button><button type="button" class="plain" data-copyrun="${i}">复制路径</button></div>`,
-          )
-          .join("")}</div>`
-      : ""
+    const reviewKey = `rooms.deliverables.${d.run.id}`
+    let reviewStates = {}
+    try {
+      const parsed = JSON.parse(localStorage.getItem(reviewKey) || "{}")
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) reviewStates = parsed
+    } catch {}
+    const reviewOf = (item) => {
+      const saved = reviewStates[item.path]
+      if (!saved || saved.size !== item.size || saved.mtime !== item.mtime) return "unverified"
+      return ["ok", "problem", "unverified"].includes(saved.state) ? saved.state : "unverified"
+    }
+    const setReview = (item, state) => {
+      reviewStates[item.path] = { state, size: item.size, mtime: item.mtime }
+      try {
+        localStorage.setItem(reviewKey, JSON.stringify(reviewStates))
+      } catch {}
+    }
+    const reviewLabels = { ok: "通过", problem: "有问题", unverified: "未验证" }
+    const deliverableSection = () => {
+      if (!deliverables.length) return ""
+      const passed = deliverables.filter((item) => reviewOf(item) === "ok").length
+      const problems = deliverables.filter((item) => reviewOf(item) === "problem")
+      return `<div class="st-deliver"><div class="st-deliver-head"><strong>${esc(uiLanguage.translate("可直接验收的运行文件"))}</strong>
+        <small class="st-deliver-hint">${esc(uiLanguage.translate("按本轮目标筛选，可直接打开验收"))} · ${esc(uiLanguage.translate("已通过 {0} / {1} 项").replace("{0}", passed).replace("{1}", deliverables.length))}</small>
+        <button type="button" class="small plain" data-rescan="1">${esc(uiLanguage.translate("重新扫描"))}</button></div>
+        ${deliverables
+          .map((item, i) => {
+            const state = reviewOf(item)
+            return `<div class="st-run"><div><b title="${esc(item.path)}">${esc(item.path)}</b><small>${esc(item.kind.toUpperCase())} · ${esc(sizeText(item.size))} · ${esc(new Date(item.mtime).toLocaleString(uiLanguage.locale))}</small></div>
+            <div class="st-run-actions"><button type="button" class="st-line" data-run="${i}">${esc(uiLanguage.translate("运行 / 打开"))}</button><button type="button" class="plain" data-reveal="${i}">${esc(uiLanguage.translate("所在文件夹"))}</button><button type="button" class="plain" data-copyrun="${i}">${esc(uiLanguage.translate("复制路径"))}</button></div>
+            <div class="st-review" role="group" aria-label="${esc(uiLanguage.translate("验收状态"))}">${["ok", "problem", "unverified"]
+              .map(
+                (value) =>
+                  `<button type="button" class="review-btn ${value}${state === value ? " active" : ""}" data-review="${value}" data-path="${esc(item.path)}" aria-pressed="${state === value}">${esc(uiLanguage.translate(reviewLabels[value]))}</button>`,
+              )
+              .join("")}</div></div>`
+          })
+          .join("")}
+        ${problems.length ? `<div class="st-review-foot"><span>${esc(uiLanguage.translate("有 {0} 项标记为有问题").replace("{0}", problems.length))}</span><button type="button" class="small" id="st-rework-from-review">${esc(uiLanguage.translate("把问题项写入意见"))}</button></div>` : ""}</div>`
+    }
     modal(
       esc(step?.name || "交付验收"),
-      `<div id="st-gate" data-run="${d.run.id}" data-v="${f.version}">${qualityBanner()}${runnable}<p translate="no">${esc(step?.instruction || d.run.objective)}</p>
+      `<div id="st-gate" data-run="${d.run.id}" data-v="${f.version}">${qualityBanner()}<div id="st-deliver-wrap">${deliverableSection()}</div><p translate="no">${esc(step?.instruction || d.run.objective)}</p>
  ${f.spec.steps
    .slice(0, f.idx)
    .map((t, i) =>
@@ -1267,19 +1385,67 @@ async function runFlowAction(op, id) {
  ${choices ? `<label>退回步骤<select id="st-back"><option value="">选择步骤</option>${choices}</select></label><div id="st-rework"></div>` : ""}
  <footer>${choices ? btn("flowBack", "退回", "", "muted") : ""}${btn("flowConfirm", f.idx >= f.spec.steps.length - 1 ? "确认验收" : "确认并继续", "", "primary")}</footer></div>`,
     )
-    for (const button of document.querySelectorAll("#st-gate [data-run]"))
-      button.onclick = async () => {
-        const item = deliverables[Number(button.dataset.run)]
+    const gate = $("#st-gate")
+    const refreshDeliverables = () => {
+      const wrap = $("#st-deliver-wrap")
+      if (wrap) wrap.innerHTML = deliverableSection()
+    }
+    gate.addEventListener("click", async (ev) => {
+      const button = ev.target.closest("button")
+      if (!button) return
+      if (button.dataset.rescan !== undefined) {
+        button.disabled = true
+        button.textContent = uiLanguage.translate("正在扫描…")
+        try {
+          deliverables = (await api("listDeliverables")).items || []
+        } catch (err) {
+          toast(err.message)
+        }
+        refreshDeliverables()
+        return
+      }
+      if (button.dataset.review) {
+        const item = deliverables.find((x) => x.path === button.dataset.path)
+        if (item) {
+          setReview(item, button.dataset.review)
+          refreshDeliverables()
+        }
+        return
+      }
+      if (button.id === "st-rework-from-review") {
+        const field = $("#st-feedback")
+        if (!field) return
+        const lines = deliverables
+          .filter((item) => reviewOf(item) === "problem")
+          .map((item) => "- " + item.path + "：有问题")
+        field.value = [field.value.trim(), ...lines].filter(Boolean).join("\n").slice(0, 2000)
+        field.focus()
+        toast(uiLanguage.translate("已把问题项写入意见，请补充修改要求"))
+        return
+      }
+      const item =
+        button.dataset.run !== undefined
+          ? deliverables[Number(button.dataset.run)]
+          : button.dataset.reveal !== undefined
+            ? deliverables[Number(button.dataset.reveal)]
+            : button.dataset.copyrun !== undefined
+              ? deliverables[Number(button.dataset.copyrun)]
+              : null
+      if (!item) return
+      if (button.dataset.run !== undefined) {
         try {
           await api("launchDeliverable", { path: item.path })
           toast("已启动：" + item.path)
         } catch (err) {
           toast(err.message)
         }
-      }
-    for (const button of document.querySelectorAll("#st-gate [data-copyrun]"))
-      button.onclick = async () => {
-        const item = deliverables[Number(button.dataset.copyrun)]
+      } else if (button.dataset.reveal !== undefined) {
+        try {
+          await api("revealDeliverable", { path: item.path })
+        } catch (err) {
+          toast(err.message)
+        }
+      } else if (button.dataset.copyrun !== undefined) {
         try {
           await navigator.clipboard.writeText(item.full)
           toast("已复制路径：" + item.full)
@@ -1287,6 +1453,7 @@ async function runFlowAction(op, id) {
           toast(item.full)
         }
       }
+    })
     const back = $("#st-back")
     if (!back) return
     const container = $("#st-rework")

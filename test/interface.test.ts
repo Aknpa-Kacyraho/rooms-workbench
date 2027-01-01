@@ -86,8 +86,21 @@ test("Markdown 脚本同时包含在网页白名单与桌面分发清单", () =>
 test("更新代理与下载辅助脚本包含在桌面分发清单", () => {
   assert.match(read("scripts/build-desktop.ps1"), / proxy\.ts /)
   assert.match(read("scripts/build-desktop.ps1"), / update-fetch\.ts /)
+  assert.match(read("scripts/build-desktop.ps1"), / clarify\.ts /)
   assert.match(read("src/updates.ts"), /from "\.\/proxy\.ts"/)
   assert.match(read("src/updates.ts"), /--use-env-proxy/)
+})
+
+test("需求澄清面板、排队消息与运行状态栏已接线", () => {
+  const html = read("web/index.html")
+  assert.match(html, /id="clarify"/)
+  assert.match(html, /id="queue"/)
+  assert.match(html, /id="runbar"/)
+  assert.match(app, /submitClarification/)
+  assert.match(app, /approveClarification/)
+  assert.match(app, /recallMessage/)
+  assert.match(app, /updateNotifications/)
+  assert.match(read("src/workbench.ts"), /from "\.\/clarify\.ts"/)
 })
 
 test("聊天输入框接线覆盖粘贴附件、Markdown 渲染与长消息折叠", () => {

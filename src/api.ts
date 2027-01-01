@@ -234,9 +234,11 @@ export async function fetchModelsRemote(
   input: { protocol: ApiProtocol; baseUrl: string; apiKey?: string },
   env: Record<string, string | undefined> = process.env,
   timeoutMs = 40000,
+  signal?: AbortSignal,
 ): Promise<string[]> {
   const script = fileURLToPath(new URL("./api-fetch.ts", import.meta.url))
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(Error("已取消获取模型列表"))
     const child = spawn(process.execPath, ["--use-env-proxy", script], {
       windowsHide: true,
       env: workerEnv(env),
@@ -245,11 +247,19 @@ export async function fetchModelsRemote(
     let out = "",
       err = "",
       done = false
+    const cleanup = () => signal?.removeEventListener("abort", cancel)
     const finish = (fn: () => void) => {
       if (done) return
       done = true
       clearTimeout(timer)
+      cleanup()
       fn()
+    }
+    const cancel = () => {
+      try {
+        child.kill()
+      } catch {}
+      finish(() => reject(Error("已取消获取模型列表")))
     }
     const timer = setTimeout(() => {
       try {
@@ -257,6 +267,7 @@ export async function fetchModelsRemote(
       } catch {}
       finish(() => reject(Error("获取模型超时，请检查服务地址或网络代理")))
     }, timeoutMs)
+    signal?.addEventListener("abort", cancel, { once: true })
     child.stdin.on("error", () => {})
     child.once("error", () => {
       try {

@@ -16,10 +16,29 @@ import {
   pump,
   launchFlow,
   confirmFlow,
+  setRunPause,
+  clearRunPause,
+  getRunPause,
 } from "./flow.ts"
+import {
+  activeClarification,
+  getClarification,
+  initClarify,
+  recoverClarify,
+  saveClarifyDraft,
+  submitClarifyAnswers,
+  failClarifySummary,
+  completeClarifySummary,
+  reviseClarify,
+  approveClarify,
+  setClarifyRun,
+  cancelClarify,
+  summaryNote,
+  clarifySummaryPrompt,
+} from "./clarify.ts"
 import { randomUUID } from "node:crypto"
 import { spawn } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs"
+import { accessSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, statfsSync } from "node:fs"
 import { basename, dirname, isAbsolute, join, resolve } from "node:path"
 import type { AgentAdapter, DeliveryEnvelope, DeliveryReceipt } from "./adapter.ts"
 import {
@@ -60,7 +79,7 @@ import type { RuntimeKind } from "./types.ts"
 
 const RETRY_DELAYS = [15000, 30000, 60000, 120000, 300000]
 type Link = { session: string | null; model: string; login: number }
-type Job = { e: DeliveryEnvelope; controller: AbortController; preview: string; started: number; done: Promise<void> }
+type Job = { e: DeliveryEnvelope; controller: AbortController; preview: string; started: number; previewAt: number; done: Promise<void> }
 function retryableFailure(err: unknown) {
   const message = err instanceof Error ? err.message : ""
   return (
@@ -136,6 +155,7 @@ export class Workbench implements AgentAdapter {
     )
     initBlueprints(db)
     initFlow(db)
+    initClarify(db)
     db.exec(`
       CREATE TABLE IF NOT EXISTS timeout_recovery(run TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE);
       CREATE TRIGGER IF NOT EXISTS clear_timeout_recovery AFTER UPDATE OF state ON runs
@@ -158,6 +178,7 @@ export class Workbench implements AgentAdapter {
       "SELECT id,room_id FROM deliveries WHERE state IN ('queued','admitted','unknown')",
     )
     for (const row of interrupted) app.service.finishDelivery(row.id, "failed")
+    recoverClarify(db)
     for (const roomId of new Set(interrupted.map((d) => d.room_id))) {
       const run = app.service.getActiveRun(roomId)
       if (run?.state === "running") app.service.pauseRun(run.id)
@@ -330,7 +351,7 @@ export class Workbench implements AgentAdapter {
     if (!this.valid(e)) throw Error("投递已取消")
     const queue = [...this.jobs.values()].filter((j) => j.e.member.id === e.member.id)
     if (queue.length >= 12) throw Error("队列已满")
-    const job: Job = { e, controller: new AbortController(), preview: "", started: 0, done: Promise.resolve() }
+    const job: Job = { e, controller: new AbortController(), preview: "", started: 0, previewAt: 0, done: Promise.resolve() }
     this.jobs.set(e.deliveryId, job)
     job.done = (queue.at(-1)?.done ?? Promise.resolve())
       .then(() => new Promise<void>((resolve) => setImmediate(resolve)))
@@ -346,7 +367,10 @@ export class Workbench implements AgentAdapter {
             else await advance(this.service, e.roomId)
           } catch {
             const flowRun = this.service.getActiveRun(e.roomId)
-            if (flowRun?.state === "running" && design(this.store, e.roomId)) this.service.pauseRun(flowRun.id)
+            if (flowRun?.state === "running" && design(this.store, e.roomId)) {
+              this.service.pauseRun(flowRun.id)
+              setRunPause(this.store, e.roomId, flowRun.id, "summary_failed", "汇总未能完成", "请检查任务证据后恢复协作。")
+            }
             await this.service
               .sendMessage({
                 roomId: e.roomId,
@@ -375,8 +399,10 @@ export class Workbench implements AgentAdapter {
     job.started = Date.now()
     let received = false
     const lean = s.lean(roomId)
-    const purpose = String(e.metadata.purpose ?? (lean && taskFor(s, e) ? "execute" : "chat"))
-    const briefOnly = purpose === "brief" || purpose === "digest"
+    const clarifyId = typeof e.metadata.clarify === "string" ? e.metadata.clarify : ""
+    const clarifyRecord = clarifyId ? getClarification(this.store, clarifyId) : undefined
+    const purpose = clarifyId ? "clarify" : String(e.metadata.purpose ?? (lean && taskFor(s, e) ? "execute" : "chat"))
+    const briefOnly = purpose === "brief" || purpose === "digest" || purpose === "clarify"
     const flowId = e.metadata.flow ? String(e.metadata.flow) : ""
     const rules = limits(this.store, roomId)
     const access = rules.seats[member.id]?.access ?? "native"
@@ -385,7 +411,7 @@ export class Workbench implements AgentAdapter {
     const restricted = runtime !== "codex" && access !== "native"
     const localOnly = !!flowId && !!rules.localOnly
     const flowDesign = design(this.store, roomId)
-    const routeChat = !!flowDesign && !e.metadata.flow && isFlowManager(this.store, roomId, member.id)
+    const routeChat = !!flowDesign && !e.metadata.flow && !clarifyId && isFlowManager(this.store, roomId, member.id)
     const mcp = rules.seats[member.id]?.mcp ?? []
     const separate = (!!isolated || restricted) && !briefOnly
     const persistent = !!isolated && !restricted && !briefOnly
@@ -416,6 +442,10 @@ export class Workbench implements AgentAdapter {
     const valid = () => this.valid(e) && !controller.signal.aborted
     let base: Baseline | null = null
     try {
+      if (clarifyId && (!clarifyRecord || clarifyRecord.status !== "summary")) {
+        s.finishDelivery(deliveryId, "cancelled")
+        return
+      }
       if (flowId && rules.isolated && !isolated) throw Error("隔离目录缺失，已阻止在原目录执行")
       if (restricted && access === "workspace-write" && !isolated && !briefOnly)
         throw Error("可写权限仅限隔离工作树中的流程任务")
@@ -464,7 +494,9 @@ export class Workbench implements AgentAdapter {
         session: briefOnly ? undefined : session || undefined,
         login: !!link.login,
         model: link.model,
-        prompt: e.metadata.flow
+        prompt: clarifyId
+          ? clarifySummaryPrompt(clarifyRecord!)
+          : e.metadata.flow
           ? (isolated
               ? "本轮在独立工作树中，只操作当前工作目录。禁止提交、切换分支或操作其他工作树。请以当前工作树和所附交付材料为准。\n"
               : "") + flowPrompt(s, e)
@@ -473,6 +505,7 @@ export class Workbench implements AgentAdapter {
                 ? "你是本团队的主策。你只负责路由和管理，不亲自执行任务。\n" +
                   "收到消息后，请在第一段回复里直接输出管理指令，并立即结束本轮：禁止调用任何工具或子代理，禁止修改任何文件，禁止自己把任务做完。\n" +
                   "当用户提出实际修改、实现、修复、优化、验证、继续开发等任务时，你必须输出 START 启动流程，把工作分给下属执行。只有用户明确只问问题、或明确只要你自己做时才直接回答，不输出 START。\n" +
+                  "如果用户本轮派发的任务不够详细，或存在会显著改变成果、范围、成本或不可逆操作的重大歧义，而无法从现有上下文确定，请不要输出 START，改为只输出一行 ASK 指令：ASK {\"questions\":[{\"id\":\"q1\",\"question\":\"问题\",\"why\":\"为什么需要确认\",\"options\":[{\"label\":\"选项A\",\"detail\":\"说明\"},{\"label\":\"选项B\",\"detail\":\"说明\"}]}]}（1-3 道单选，每题 2-4 个选项；用户可选或自己填写）。用户回答后工作台会请你复述并让用户确认，确认前不会启动。不要问能从项目或上下文确定的问题，不要每次任务都提问。\n" +
                   "管理指令需单独占一行：\n" +
                   'STAFF {"name":"岗位名","duty":"职责","reason":"原因","count":1}\n' +
                   'WORKSPACE {"directory":"新的绝对路径"}\n' +
@@ -486,6 +519,7 @@ export class Workbench implements AgentAdapter {
         preview: (t) => {
           const marker = t.search(/(?:^|\n)ROOMS\//)
           job.preview = marker >= 0 ? t.slice(0, marker) : t
+          job.previewAt = Date.now()
         },
       }
       let result: Awaited<ReturnType<typeof runCli>>
@@ -505,6 +539,7 @@ export class Workbench implements AgentAdapter {
             "（" +
             Math.max(1, Math.round(delay / 1000)) +
             " 秒后）…"
+          job.previewAt = Date.now()
           await retryPause(delay, controller.signal)
           if (!this.valid(e)) throw Error("投递已取消")
         }
@@ -549,7 +584,15 @@ export class Workbench implements AgentAdapter {
       )
         await captureIsolation(tree, member.id, idx)
       if (!valid()) return
-      if (e.metadata.flow) await flowReply(s, e, result.text, base, valid)
+      if (clarifyId) {
+        const done = completeClarifySummary(this.store, clarifyId, result.text)
+        if (done?.status === "confirm")
+          await s.sendMessage({
+            roomId,
+            senderKind: "system",
+            text: "主策已复述本轮需求，请在上方卡片审核确认；确认后才会开始执行。",
+          })
+      } else if (e.metadata.flow) await flowReply(s, e, result.text, base, valid)
       else if (flowDesign)
         await designChatReply(
           s,
@@ -570,6 +613,15 @@ export class Workbench implements AgentAdapter {
         : err instanceof Error && !("code" in err)
           ? err.message
           : "请检查会话是否已绑定或项目目录是否可用"
+      if (clarifyId) {
+        failClarifySummary(this.store, clarifyId, detail)
+        await s.sendMessage({
+          roomId,
+          senderKind: "system",
+          text: "整理需求复述失败：" + clip(detail, 160) + "。请在上方卡片重试或修改答案。",
+        })
+        return
+      }
       await s.sendMessage({
         roomId,
         senderKind: "system",
@@ -599,10 +651,16 @@ export class Workbench implements AgentAdapter {
         }
         const timeout = err instanceof TurnTimeoutError
         if (run?.id !== flowId) return
+        const pauseKind = timeout ? "timeout" : /预算|额度|调用次数|上限/.test(detail) ? "budget" : "call_failed"
+        const pauseTitle = timeout ? "单轮等待超时" : pauseKind === "budget" ? "已达到运行预算" : "岗位调用失败"
         if (run.state === "running") {
           this.store.transaction(() => {
             s.pauseRun(run.id)
             if (timeout) this.store.run("INSERT INTO timeout_recovery(run) VALUES(?)", run.id)
+            setRunPause(s.store, roomId, run.id, pauseKind, pauseTitle, member.name + " · " + detail, {
+              member: member.id,
+              step: Number.isInteger(Number(e.metadata.index)) ? Number(e.metadata.index) : null,
+            })
           })
         } else if (!timeout) this.store.run("DELETE FROM timeout_recovery WHERE run=?", run.id)
         await s.sendMessage({
@@ -687,6 +745,9 @@ export class Workbench implements AgentAdapter {
     for (const row of this.store.all<{ room_id: string }>(
       "SELECT DISTINCT room_id FROM runs JOIN flow_runs ON flow_runs.run=runs.id WHERE state='waiting_decision'",
     )) pendingCounts.set(row.room_id, 1)
+    for (const row of this.store.all<{ room: string }>(
+      "SELECT DISTINCT room FROM clarifications WHERE status IN ('ask','summary','confirm','summary_failed')",
+    )) pendingCounts.set(row.room, (pendingCounts.get(row.room) ?? 0) + 1)
     for (const d of pending) pendingCounts.set(d.roomId, (pendingCounts.get(d.roomId) ?? 0) + 1)
     const activeRooms = new Set([...this.jobs.values()].map((job) => job.e.roomId))
     const rooms = [...s.listRooms(), ...s.listArchivedRooms()].map((r) => ({
@@ -714,8 +775,16 @@ export class Workbench implements AgentAdapter {
     })
     const jobs = [...this.jobs.values()]
       .filter((j) => j.e.roomId === id)
-      .map((j) => ({ member: j.e.member.id, started: j.started, preview: j.preview }))
+      .map((j) => ({
+        id: j.e.deliveryId,
+        member: j.e.member.id,
+        started: j.started,
+        preview: j.preview,
+        updatedAt: j.previewAt || j.started || 0,
+      }))
     const members = s.listMembers(id, true).map((m) => ({ ...m, ...this.link(m.id), ...position(s, m.id) }))
+    const run = s.getActiveRun(id) ?? null
+    const clarification = activeClarification(this.store, id) ?? null
     return {
       tools,
       api: { providers: this.apiProviders().map(publicProvider) },
@@ -724,10 +793,10 @@ export class Workbench implements AgentAdapter {
       workspace: this.workspace,
       detail: {
         ...s.getRoomState(id),
-        run: s.getActiveRun(id) ?? null,
+        run,
         room: s.getRoom(id),
         directory: this.project(id),
-        closed: !s.getActiveRun(id) && !!this.store.get("SELECT 1 FROM runs WHERE room_id=? LIMIT 1", id),
+        closed: !run && !!this.store.get("SELECT 1 FROM runs WHERE room_id=? LIMIT 1", id),
         flow: flowState(s, id),
         controls: this.controls.snapshot(id),
         lean: s.lean(id),
@@ -737,6 +806,8 @@ export class Workbench implements AgentAdapter {
         jobs,
         members,
         artifacts: s.listArtifacts(id),
+        clarification,
+        pause: run ? getRunPause(this.store, id, run.id) ?? null : null,
         reports: s.listTasks(id).flatMap((t) =>
           s.listReports(t.id).map((r) => ({
             ...r,
@@ -754,7 +825,24 @@ export class Workbench implements AgentAdapter {
       return this.snapshot(key)
     }
     if (p.op !== "state" && this.operations.has(key)) throw Error("该房间正在处理请求")
-    if (!["startFlow", "confirmFlow", "checkProject", "cleanTrees", "restoreTrees", "keepTrees", "generateWorkflow"].includes(p.op))
+    if (
+      ![
+        "startFlow",
+        "confirmFlow",
+        "checkProject",
+        "cleanTrees",
+        "restoreTrees",
+        "keepTrees",
+        "generateWorkflow",
+        "apiFetchModels",
+        "submitClarification",
+        "retryClarification",
+        "reviseClarification",
+        "approveClarification",
+        "cancelClarification",
+        "recallMessage",
+      ].includes(p.op)
+    )
       return this.perform(p)
     const signal = new AbortController()
     const done = Promise.resolve().then(() => this.perform(p, signal.signal))
@@ -765,7 +853,7 @@ export class Workbench implements AgentAdapter {
     } finally {
       this.operations.delete(key)
     }
-    return p.op === "generateWorkflow" ? (result as Record<string, unknown>) : this.snapshot(key)
+    return p.op === "generateWorkflow" || p.op === "apiFetchModels" ? (result as Record<string, unknown>) : this.snapshot(key)
   }
   private browseDirectory(input: string) {
     if (input.length > 2048) throw Error("路径过长")
@@ -956,11 +1044,14 @@ export class Workbench implements AgentAdapter {
       .slice(0, hasObjective ? 4 : 20)
       .map((x) => ({ path: x.path, full: x.full, kind: x.kind, size: x.size, mtime: Math.round(x.mtime) }))
   }
-  private async startFlowFromChat(id: string, goal: string) {
+  private async startFlowFromChat(id: string, goal: string, note = "") {
     const s = this.service
+    if (activeClarification(this.store, id)) throw Error("请先完成或取消当前需求澄清")
     if (s.getActiveRun(id)) throw Error("已有流程运行中")
     const flow = design(this.store, id)
     if (!flow) throw Error("房间没有团队设计")
+    const check = this.preflight(id)
+    if (!check.ok) throw Error(check.checks.find((item) => item.level === "block")?.detail || "启动前检查未通过")
     const text = field(goal, 5000)
     normalize(flow.spec, true)
     const members = s.listMembers(id)
@@ -970,11 +1061,161 @@ export class Workbench implements AgentAdapter {
       members.map((m) => ({ id: m.id, runtime: m.agent.runtime })),
     )
     try {
-      await launchFlow(s, id, text, flow.revision)
+      await launchFlow(s, id, text, flow.revision, note)
     } finally {
       const started = s.getActiveRun(id)
       if (started) this.controls.write(id, { run: started.id, isolation, syncCode: !!isolation })
       else if (isolation) await cleanupIsolation(isolation)
+    }
+  }
+  private preflight(id: string) {
+    const checks: Array<{ id: string; level: "ok" | "warn" | "block"; title: string; detail: string }> = []
+    const add = (key: string, level: "ok" | "warn" | "block", title: string, detail = "") =>
+      checks.push({ id: key, level, title, detail })
+    const project = this.project(id)
+    try {
+      if (!statSync(project).isDirectory()) throw Error("不是目录")
+      accessSync(project, constants.W_OK)
+      add("directory", "ok", "项目目录可写", project)
+    } catch (err) {
+      add("directory", "block", "项目目录不可用", "目录不存在、不是文件夹或不可写：" + project)
+    }
+    try {
+      const info = statfsSync(project)
+      const free = Number(info.bavail) * Number(info.bsize)
+      const mb = Math.round(free / 1024 / 1024)
+      if (free < 100 * 1024 * 1024) add("disk", "block", "磁盘空间不足", "项目盘剩余约 " + mb + " MB，至少保留 100 MB")
+      else if (free < 500 * 1024 * 1024) add("disk", "warn", "磁盘空间偏紧", "项目盘剩余约 " + mb + " MB")
+      else add("disk", "ok", "磁盘空间充足", "项目盘剩余约 " + mb + " MB")
+    } catch {}
+    const flow = design(this.store, id)
+    const providers = this.apiProviders()
+    if (flow) {
+      const missing = new Set<string>()
+      for (const seat of flow.spec.sessions) {
+        const profile = flow.spec.profiles.find((item) => item.id === seat.profile)
+        if (!profile) continue
+        if (profile.runtime.startsWith("api-")) {
+          if (!providers.some((provider) => provider.runtime === profile.runtime)) missing.add(runtimeName(profile.runtime))
+        } else if (!detect(profile.runtime)) {
+          missing.add(runtimeName(profile.runtime))
+        }
+      }
+      if (missing.size) add("tools", "warn", "有会话的工具未检测到", [...missing].join("、") + "。请确认已安装，或在团队里改选工具。")
+      else add("tools", "ok", "参与会话的工具已检测到")
+      const prefs = limits(this.store, id)
+      if (prefs.isolated && !existsSync(join(project, ".git"))) add("git", "warn", "未发现 Git 仓库", "已开启 Git 隔离，但项目目录下没有 .git。")
+    }
+    const active = activeClarification(this.store, id)
+    if (active) add("clarify", "warn", "有待确认的需求澄清", "请先完成或取消当前澄清。")
+    return { ok: !checks.some((item) => item.level === "block"), checks }
+  }
+  private dirStats(path: string) {
+    let bytes = 0,
+      files = 0
+    const stack = [path]
+    while (stack.length) {
+      const dir = stack.pop()!
+      let entries
+      try {
+        entries = readdirSync(dir, { withFileTypes: true })
+      } catch {
+        continue
+      }
+      for (const entry of entries) {
+        const full = join(dir, entry.name)
+        if (entry.isDirectory()) stack.push(full)
+        else if (entry.isFile()) {
+          try {
+            bytes += statSync(full).size
+            files++
+          } catch {}
+        }
+      }
+    }
+    return { bytes, files }
+  }
+  private backupData() {
+    const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15)
+    const dir = join(this.data, "backups", "rooms-" + stamp + "-" + randomUUID().slice(0, 4))
+    mkdirSync(dir, { recursive: true })
+    const dbFile = join(dir, "workbench.sqlite")
+    this.store.exec("VACUUM INTO '" + dbFile.replaceAll("'", "''") + "'")
+    const skipped = new Set(["backups", "workbench.sqlite", "workbench.sqlite-wal", "workbench.sqlite-shm"])
+    for (const entry of readdirSync(this.data, { withFileTypes: true })) {
+      if (skipped.has(entry.name)) continue
+      try {
+        cpSync(join(this.data, entry.name), join(dir, entry.name), { recursive: true })
+      } catch {}
+    }
+    const warnings: string[] = []
+    const projectsDir = dirname(this.workspace)
+    if (basename(projectsDir) === "projects" && existsSync(projectsDir)) {
+      try {
+        cpSync(projectsDir, join(dir, "projects"), { recursive: true })
+      } catch {
+        warnings.push("projects 文件夹未能完整复制，请手动备份。")
+      }
+    } else {
+      warnings.push("未发现默认 projects 文件夹；外部路径的项目请自行备份。")
+    }
+    const stats = this.dirStats(dir)
+    return { ok: true, path: dir, bytes: stats.bytes, files: stats.files, warnings }
+  }
+  private cleanupCache() {
+    const removed: string[] = []
+    let bytes = 0
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000
+    const clean = (dir: string, prefix: string) => {
+      if (!existsSync(dir)) return
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !entry.name.startsWith(prefix)) continue
+        const full = join(dir, entry.name)
+        try {
+          const info = statSync(full)
+          if (info.mtimeMs >= cutoff) continue
+          const stats = this.dirStats(full)
+          rmSync(full, { recursive: true, force: true })
+          bytes += stats.bytes
+          removed.push(entry.name)
+        } catch {}
+      }
+    }
+    clean(join(this.data, "briefs"), "workflow-")
+    if (basename(this.data) === "data") clean(join(dirname(this.data), ".tmp"), "rooms-update-")
+    return { ok: true, removed, bytes }
+  }
+  private abortClarifyJob(clarifyId: string) {
+    for (const job of this.jobs.values()) {
+      if (job.e.metadata.clarify !== clarifyId) continue
+      this.service.finishDelivery(job.e.deliveryId, "cancelled")
+      job.controller.abort()
+    }
+  }
+  private async queueClarifySummary(roomId: string, record: ReturnType<typeof getClarification>) {
+    if (!record) throw Error("需求确认已不存在")
+    const manager = this.service.listMembers(roomId).find((m) => m.id === record.member)
+    if (!manager || manager.leftAt !== null) {
+      failClarifySummary(this.store, record.id, "主策会话已不存在")
+      throw Error("主策会话已不存在，无法整理需求复述")
+    }
+    let sent: Awaited<ReturnType<RoomService["sendMessage"]>>
+    try {
+      sent = await this.service.sendMessage({
+        roomId,
+        senderKind: "system",
+        text: "已收到你的回答，正在整理需求复述，请稍候…",
+        targets: [manager.id],
+        wakeOrigin: "system_clarify",
+        metadata: { clarify: record.id, purpose: "clarify" },
+      })
+    } catch (err) {
+      failClarifySummary(this.store, record.id, err instanceof Error ? err.message : "无法启动需求复述")
+      throw err
+    }
+    if (!sent.deliveries.queued) {
+      failClarifySummary(this.store, record.id, "主策会话暂时无法启动")
+      throw Error("无法启动主策整理需求复述，请检查主策会话后重试")
     }
   }
   private changeDirectory(id: string, path: string, ignoreDelivery?: string) {
@@ -1014,6 +1255,13 @@ export class Workbench implements AgentAdapter {
   }
   private async perform(p: Record<string, any>, signal?: AbortSignal) {
     const s = this.service
+    if (p.op === "preflight") {
+      const roomId = field(p.room)
+      s.getRoom(roomId)
+      return this.preflight(roomId)
+    }
+    if (p.op === "backupData") return this.backupData()
+    if (p.op === "cleanupCache") return this.cleanupCache()
     if (p.op === "browseDirectory") return this.browseDirectory(typeof p.path === "string" ? p.path : "")
     if (p.op === "templates") return { gameSkills, templates: listTemplates(this.store) }
     if (p.op === "saveTemplate")
@@ -1031,7 +1279,7 @@ export class Workbench implements AgentAdapter {
       if (key.length > 500 || /[\r\n]/.test(key)) throw Error("API Key 格式不正确")
       const env: Record<string, string | undefined> = { ...process.env }
       apiProxyEnv(env)
-      const models = await fetchModelsRemote({ protocol, baseUrl, apiKey: key }, env)
+      const models = await fetchModelsRemote({ protocol, baseUrl, apiKey: key }, env, 40000, signal)
       return { models }
     }
     if (p.op === "apiSaveProvider") {
@@ -1161,20 +1409,29 @@ export class Workbench implements AgentAdapter {
           this.store.run(`DELETE FROM ${table} WHERE member IN (${members}) OR run IN (${runs})`, id, id)
         this.store.run(`DELETE FROM control_history WHERE run IN (${runs})`, id)
         this.store.run(`DELETE FROM control_seats WHERE member IN (${members})`, id)
+        this.store.run("DELETE FROM clarifications WHERE room=?", id)
+        this.store.run("DELETE FROM run_pauses WHERE room=?", id)
       })
       return this.snapshot()
     }
     if (p.op === "listDeliverables") return { items: this.deliverables(id) }
-    if (p.op === "launchDeliverable") {
+    if (p.op === "launchDeliverable" || p.op === "revealDeliverable") {
       const item = this.deliverables(id).find((x) => x.path === p.path)
       if (!item) throw Error("验收程序不存在或已变更，请重新打开验收页")
+      const reveal = p.op === "revealDeliverable"
       const open: [string, string[]] =
         process.platform === "win32"
-          ? [join(process.env.SystemRoot || "C:\\Windows", "explorer.exe"), [item.full]]
-          : [process.platform === "darwin" ? "open" : "xdg-open", [item.full]]
+          ? reveal
+            ? [join(process.env.SystemRoot || "C:\\Windows", "explorer.exe"), ["/select,", item.full]]
+            : [join(process.env.SystemRoot || "C:\\Windows", "explorer.exe"), [item.full]]
+          : process.platform === "darwin"
+            ? ["open", reveal ? ["-R", item.full] : [item.full]]
+            : ["xdg-open", reveal ? [dirname(item.full)] : [item.full]]
       await new Promise<void>((resolve, reject) => {
         const child = spawn(open[0], open[1], { detached: true, stdio: "ignore" })
-        child.once("error", () => reject(Error("无法启动系统打开工具，请复制路径后手动打开")))
+        child.once("error", () =>
+          reject(Error(reveal ? "无法打开所在文件夹，请复制路径后手动打开" : "无法启动系统打开工具，请复制路径后手动打开")),
+        )
         child.once("spawn", () => {
           child.unref()
           resolve()
@@ -1186,8 +1443,132 @@ export class Workbench implements AgentAdapter {
       this.changeDirectory(id, p.directory)
       return this.snapshot(id)
     }
+    if (p.op === "saveClarification") {
+      const record = getClarification(this.store, field(p.id, 80))
+      if (!record || record.room !== id) throw Error("需求确认已不存在")
+      saveClarifyDraft(this.store, record.id, p.answers, p.current)
+      return { ok: true }
+    }
+    if (p.op === "submitClarification") {
+      const record = getClarification(this.store, field(p.id, 80))
+      if (!record || record.room !== id) throw Error("需求确认已不存在")
+      const updated = submitClarifyAnswers(this.store, record.id, p.answers)
+      await this.queueClarifySummary(id, updated)
+      return
+    }
+    if (p.op === "retryClarification") {
+      const record = getClarification(this.store, field(p.id, 80))
+      if (!record || record.room !== id) throw Error("需求确认已不存在")
+      if (record.status !== "summary_failed") throw Error("当前无需重试需求复述")
+      const updated = submitClarifyAnswers(this.store, record.id, record.answers)
+      await this.queueClarifySummary(id, updated)
+      return
+    }
+    if (p.op === "reviseClarification") {
+      const record = getClarification(this.store, field(p.id, 80))
+      if (!record || record.room !== id) throw Error("需求确认已不存在")
+      reviseClarify(this.store, record.id)
+      return
+    }
+    if (p.op === "cancelClarification") {
+      const record = getClarification(this.store, field(p.id, 80))
+      if (!record || record.room !== id) throw Error("需求确认已不存在")
+      const wasPlan = record.source === "plan" && !!record.run
+      cancelClarify(this.store, record.id)
+      this.abortClarifyJob(record.id)
+      if (wasPlan) {
+        const activeRun = s.getActiveRun(id)
+        if (activeRun && activeRun.id === record.run) {
+          this.stop(id)
+          s.cancelRun(activeRun.id)
+        }
+        clearRunPause(this.store, id, record.run)
+      }
+      return
+    }
+    if (p.op === "approveClarification") {
+      const record = getClarification(this.store, field(p.id, 80))
+      if (!record || record.room !== id) throw Error("需求确认已不存在")
+      if (!record.summary) throw Error("需求复述尚未生成")
+      if (record.status !== "confirm") throw Error("请先确认需求复述")
+      const goal = p.goal === undefined ? record.summary.goal : field(p.goal, 5000)
+      const summary = { ...record.summary, goal }
+      const note = summaryNote(summary)
+      if (record.run) {
+        const linked = s.getActiveRun(id)
+        if (!linked || linked.id !== record.run || linked.state !== "paused")
+          throw Error("本轮流程状态已变化，请重新开始")
+        if (s.listDecisions({ roomId: id, state: "pending" }).length) throw Error("请先处理待决定事项")
+        approveClarify(this.store, record.id, goal)
+        this.store.transaction(() => {
+          this.store.run("UPDATE runs SET objective=?, updated_at=? WHERE id=?", goal, Date.now(), linked.id)
+          this.store.run("UPDATE flow_runs SET note=?, version=version+1 WHERE run=?", note, linked.id)
+          clearRunPause(this.store, id, linked.id)
+        })
+        s.resumeRun(linked.id)
+        await pump(s, id)
+        await s.sendMessage({ roomId: id, senderKind: "system", text: "已确认本轮需求，继续执行计划。" })
+      } else {
+        const flow = design(this.store, id)
+        if (!flow) throw Error("房间没有团队设计")
+        if (record.revision && flow.revision !== record.revision)
+          throw Error("团队配置已更新，请取消本次澄清后重新开始")
+        if (s.getActiveRun(id)) throw Error("已有流程运行中")
+        approveClarify(this.store, record.id, goal)
+        try {
+          await this.startFlowFromChat(id, goal, note)
+          const started = s.getActiveRun(id)
+          if (started) setClarifyRun(this.store, record.id, started.id)
+        } catch (err) {
+          this.store.run(
+            "UPDATE clarifications SET status='confirm', summary=?, error=?, updated_at=? WHERE id=?",
+            JSON.stringify(summary),
+            err instanceof Error ? err.message : "启动流程失败",
+            Date.now(),
+            record.id,
+          )
+          throw err
+        }
+      }
+      return
+    }
+    if (p.op === "recallMessage") {
+      const messageId = field(p.messageId, 80)
+      const message = this.store.get<{ id: string; room_id: string; sender_kind: string }>(
+        "SELECT id,room_id,sender_kind FROM messages WHERE id=?",
+        messageId,
+      )
+      if (!message || message.room_id !== id || message.sender_kind !== "human")
+        throw Error("只能撤回自己发送的消息")
+      const pendingDeliveries = this.store.all<{ id: string; state: string }>(
+        "SELECT id,state FROM deliveries WHERE message_id=? AND state IN ('queued','admitted','unknown')",
+        messageId,
+      )
+      const cancellable = pendingDeliveries.filter((row) => {
+        if (row.state === "queued") return true
+        const job = this.jobs.get(row.id)
+        return !!job && job.started === 0
+      })
+      if (!cancellable.length) throw Error("消息已被处理，无法撤回")
+      for (const row of cancellable) {
+        const job = this.jobs.get(row.id)
+        if (job) job.controller.abort()
+        s.finishDelivery(row.id, "cancelled")
+      }
+      const active = this.store.get<{ n: number }>(
+        "SELECT COUNT(*) n FROM deliveries WHERE message_id=? AND state IN ('queued','admitted','unknown','delivered')",
+        messageId,
+      )!.n
+      if (!active) this.store.run("DELETE FROM messages WHERE id=?", messageId)
+      return
+    }
     if (flow) {
       const seats = members.map((m) => ({ id: m.id, runtime: m.agent.runtime }))
+      if (
+        activeClarification(this.store, id) &&
+        ["saveFlow", "saveControls", "startFlow", "confirmFlow", "checkProject", "pause", "resume", "archive", "renameMember"].includes(p.op)
+      )
+        throw Error("请先完成或取消当前需求澄清")
       if (p.op === "saveControls") {
         if (busy() || p.revision !== flow.revision) throw Error("请等待任务结束并刷新团队设置")
         if (typeof p.settings?.directory === "string" && p.settings.directory !== this.project(id))
@@ -1224,9 +1605,12 @@ export class Workbench implements AgentAdapter {
           "artifact",
           "login",
           "renameMember",
+          "models",
         ].includes(p.op)
       )
         throw Error("请在团队设计器中修改岗位、模型和会话")
+      if (p.op === "send" && activeClarification(this.store, id) && p.target !== "note")
+        throw Error("请先完成或取消当前需求澄清，或使用仅记录")
       if (p.op === "send" && (p.target === "all" || (run && p.target !== "note")))
         throw Error("流程运行时请使用仅记录，空闲时可单独联系会话")
       if (
@@ -1252,6 +1636,8 @@ export class Workbench implements AgentAdapter {
       case "startFlow": {
         if (run || flow!.revision !== p.revision) throw Error("已有流程或团队已更新")
         const goal = field(p.goal, 5000)
+        const check = this.preflight(id)
+        if (!check.ok) throw Error(check.checks.find((item) => item.level === "block")?.detail || "启动前检查未通过")
         normalize(flow!.spec, true)
         const isolation = await this.controls.prepare(
           id,
@@ -1471,26 +1857,39 @@ export class Workbench implements AgentAdapter {
         await s.resumeStage(id)
         break
       case "pause":
-        if (run) s.pauseRun(run.id)
-        else s.pauseRun(s.startRun(id, "").id)
+        if (flow && activeClarification(this.store, id)) throw Error("请先完成或取消当前需求澄清")
+        if (run) {
+          s.pauseRun(run.id)
+          setRunPause(this.store, id, run.id, "manual", "已手动暂停", "点击恢复继续未完成的步骤。")
+        } else s.pauseRun(s.startRun(id, "").id)
         break
-      case "resume":
+      case "resume": {
         if (run) {
           if (run.usedWakes >= run.maxAutoWakes) {
             if (s.listDecisions({ roomId: id, state: "pending" }).length) throw Error("请先处理待决策事项")
             s.addBudget(run.id, 30)
           }
+          clearRunPause(this.store, id, run.id)
           s.resumeRun(run.id)
         } else s.startRun(id, "")
         if (lean && !busy()) await advance(s, id)
         if (flow && !busy()) await pump(s, id)
         break
+      }
       case "stop":
         if (flow || !p.member) s.pauseRun(run?.id ?? s.startRun(id, "").id)
         this.stop(id, p.member)
         break
       case "cancel":
         this.stop(id)
+        if (flow) {
+          const active = activeClarification(this.store, id)
+          if (active) {
+            cancelClarify(this.store, active.id)
+            this.abortClarifyJob(active.id)
+          }
+          clearRunPause(this.store, id)
+        }
         if (run) s.cancelRun(run.id)
         break
       case "resolve":

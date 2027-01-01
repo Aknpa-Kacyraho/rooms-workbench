@@ -214,7 +214,7 @@ server.listen(port, "127.0.0.1", async () => {
   process.on("SIGTERM", stop)
   if (webview) {
     console.log(origin + "/#" + key)
-    console.error("Rooms 独立窗口模式已启动。关闭窗口会停止工作台和运行中的任务。")
+    console.error("Rooms 独立窗口模式已启动。关闭窗口会隐藏到系统托盘并继续运行，右键托盘图标可退出。")
     const stopOnClose = () => {
       void stop()
     }

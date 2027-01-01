@@ -1,6 +1,6 @@
-Rooms 0.27.7 · Windows x64
+Rooms 0.28.0 · Windows x64
 
-0.27.7 更新时显示下载进度条、已下载/总大小和百分比，随后显示校验安装包、启动安装程序与重启状态，不再只停留在“正在安装更新…”。可在「设置与连接 → 检查更新」一键更新 Rooms 或内置技能。启动时及每 12 小时自动检查，可关闭。安装版使用独立目录，原免安装版用户可备份后使用 ZIP 更新。
+0.28.0 新增需求澄清：主策可在派工前先出选择题（始终可自由输入或交给 AI 决定），答完复述目标，经你确认后才开始执行。运行顶栏显示步骤、岗位、正在做什么和耗时，暂停时给出原因与只重试未完成岗位/换模型重试；上传、获取模型、生成流程、检查项目都可看耗时并取消；草稿与附件自动保存，排队消息可撤回编辑，桌面关闭最小化到托盘继续运行；验收页支持标记与重新扫描，设置页支持备份数据。可在「设置与连接 → 检查更新」一键更新 Rooms 或内置技能。启动时及每 12 小时自动检查，可关闭。
 
 Extract the entire ZIP to a writable folder, then open Rooms.exe. Rooms opens its own desktop window using the built-in Windows WebView2 Runtime (with a Microsoft Edge fallback), and needs at least one signed-in CLI or an API provider.
 Choose Settings → Language to use English, Simplified Chinese or the system default. Open Quick start in the Lobby to create your first team.
@@ -9,7 +9,7 @@ Back up data and projects before upgrading. Only open trusted projects. Model ca
 默认跟随系统语言。左下角「设置 / Settings」可切换简体中文和 English，选择会保存在本机。
 
 升级前请退出旧版并备份 data 和 projects。旧版已暂停的流程请检查后手动恢复。
-切换房间会保留当前窗口内的草稿和附件，关闭窗口前请先发送或另行保存。
+切换房间会保留当前窗口内的草稿和附件；聊天草稿、附件与目标选择会按房间自动保存，关闭或重启后恢复。桌面版关闭窗口会最小化到系统托盘并继续运行任务，右键托盘图标选择「退出 Rooms」才会停止；升级前请先退出并备份。
 
 完整解压到可写的本地文件夹，双击 Rooms.exe。请保留 runtime、src、web 文件夹。
 Rooms 使用独立桌面窗口（Windows 内置 WebView2 运行时；缺失时自动回退到 Microsoft Edge）。工作台内置 Node.js，无需另装。
@@ -32,6 +32,6 @@ Rooms 使用独立桌面窗口（Windows 内置 WebView2 运行时；缺失时�
    退回不会自动撤销文件，后续步骤会重新生成。
 
 退出与更新
-关闭窗口会终止正在执行的任务，请先等交付完成。网页和桌面不能同时占用端口 43721。
+桌面版关闭窗口会最小化到系统托盘并继续运行，右键托盘图标选择「退出 Rooms」才会终止任务；网页版关闭页面后服务仍在运行。网页和桌面不能同时占用端口 43721。
 数据明文保存在本目录 data，默认项目位于 projects。升级前关闭程序并备份两个目录。
 请勿直接分享用过的目录。需要分发时使用原始压缩包。

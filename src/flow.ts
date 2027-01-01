@@ -9,6 +9,7 @@ import type { DeliveryEnvelope } from "./adapter.ts"
 import type { RuntimeKind } from "./types.ts"
 import { clip } from "./handoff.ts"
 import { collectDiff, type Baseline } from "./diff.ts"
+import { activeClarification, extractAsk, openClarification } from "./clarify.ts"
 
 type Design = { revision: number; spec: Blueprint }
 type Binding = { sid: string; member: string }
@@ -24,9 +25,61 @@ export function initFlow(db: RoomStore) {
       "CREATE TABLE IF NOT EXISTS flow_revisions(run TEXT REFERENCES runs(id),idx INTEGER,member TEXT REFERENCES members(id),note TEXT,previous TEXT,PRIMARY KEY(run,idx,member));" +
       "CREATE TABLE IF NOT EXISTS flow_corrections(run TEXT REFERENCES runs(id),idx INTEGER,member TEXT REFERENCES members(id),issue TEXT,PRIMARY KEY(run,idx,member));" +
       "CREATE TABLE IF NOT EXISTS flow_review_rounds(run TEXT PRIMARY KEY REFERENCES runs(id),rounds INTEGER NOT NULL DEFAULT 0);" +
-      "CREATE TABLE IF NOT EXISTS flow_results(run TEXT REFERENCES runs(id),idx INTEGER,member TEXT REFERENCES members(id),body TEXT,artifact TEXT,PRIMARY KEY(run,idx,member));",
+      "CREATE TABLE IF NOT EXISTS flow_results(run TEXT REFERENCES runs(id),idx INTEGER,member TEXT REFERENCES members(id),body TEXT,artifact TEXT,PRIMARY KEY(run,idx,member));" +
+      "CREATE TABLE IF NOT EXISTS run_pauses(room TEXT PRIMARY KEY REFERENCES rooms(id),run TEXT,kind TEXT NOT NULL,title TEXT NOT NULL,detail TEXT,member TEXT,step INTEGER,created_at INTEGER NOT NULL);",
   )
   db.run("UPDATE runs SET state='paused' WHERE state='running' AND id IN (SELECT run FROM flow_runs)")
+}
+export type RunPause = { run: string | null; kind: string; title: string; detail: string; member: string | null; step: number | null; createdAt: number }
+export function setRunPause(
+  db: RoomStore,
+  room: string,
+  run: string | null,
+  kind: string,
+  title: string,
+  detail = "",
+  extra: { member?: string | null; step?: number | null } = {},
+) {
+  db.run(
+    "INSERT OR REPLACE INTO run_pauses(room,run,kind,title,detail,member,step,created_at) VALUES(?,?,?,?,?,?,?,?)",
+    room,
+    run,
+    kind,
+    clip(title, 120),
+    clip(detail, 1200),
+    extra.member ?? null,
+    extra.step ?? null,
+    Date.now(),
+  )
+}
+export function clearRunPause(db: RoomStore, room: string, run?: string | null) {
+  if (run === undefined) db.run("DELETE FROM run_pauses WHERE room=?", room)
+  else db.run("DELETE FROM run_pauses WHERE room=? AND (run IS NULL OR run=?)", room, run)
+}
+export function getRunPause(db: RoomStore, room: string, run?: string | null): RunPause | undefined {
+  const row = db.get<{
+    run: string | null
+    kind: string
+    title: string
+    detail: string | null
+    member: string | null
+    step: number | null
+    created_at: number
+  }>(
+    "SELECT run,kind,title,detail,member,step,created_at FROM run_pauses WHERE room=? ORDER BY created_at DESC LIMIT 1",
+    room,
+  )
+  if (!row) return undefined
+  if (run && row.run && row.run !== run) return undefined
+  return {
+    run: row.run,
+    kind: row.kind,
+    title: row.title,
+    detail: row.detail || "",
+    member: row.member,
+    step: row.step === null || row.step === undefined ? null : Number(row.step),
+    createdAt: row.created_at,
+  }
 }
 export function design(db: RoomStore, id: string): Design | undefined {
   const row = db.get<{ spec: string; revision: number }>("SELECT revision,spec FROM designs WHERE room=?", id)
@@ -375,8 +428,13 @@ export function flowPrompt(s: RoomService, e: DeliveryEnvelope) {
         : autoSpecial
           ? '严格按本步骤的【指令】执行，只读取本步骤必需的文件与证据，不整份读入大文件，不重复其他岗位的调研；不要改动不属于本步骤职责的文件或代码；交付说明遵守指令中的结构与字数要求，不复述计划或历史材料。'
           : '先读后写，只改本岗位负责的文件，遵守共用约定里的接口和文件边界，不重复或覆盖其他岗位的改动。只读取完成本岗位任务必需的文件片段：大文件用搜索/摘录定位，不要整份读入上下文；长命令输出重定向到文件或只看关键片段与末尾摘要，不要整份打印大文件或测试日志；不要重复其他岗位的调研，也不要在回复里粘贴代码、日志或整份文档。涉及文件修改时必须实际调用工具写入并核对文件存在，自测后报告改动、验证、风险；报告控制在 500 字以内，只写改动的文件、关键实现、验证命令与结果、遗留问题。完成后可将你负责的文件用 git add + git commit 提交到当前本地分支（不要 push，不要提交或暂存其他会话的文件；遇到并发冲突不要强行处理，在交付里说明）。本地提交是可选的，不是交付条件：git add/commit 如因并发锁、.git/index.lock、权限或冲突失败，不要反复争抢，也不要把提交失败当作任务阻塞或输出 BLOCKED；保留工作区改动并照常完成交付，在交付里说明未提交即可。若产出可运行的程序、网页或安装/压缩包，请把最终可直接验收的产物写进 FILES：未要求打包时优先交付可直接运行的入口（例如 .exe、dist/index.html）；要求打包、安装包或 APK 时交付对应 .zip/.7z/.apk/.msi 等安装或压缩产物，并放到 builds/、dist/ 或 release/ 等交付目录。不要申报 tools/、scripts/、SDK 构建工具或测试探针等内部文件，只提交与用户本轮目标对应的最终产物让用户直接验收。末尾单独一行 FILES 后跟改动的相对路径 JSON 数组，例如 FILES ["src/main.ts"]。只有在你完全无法推进（缺少关键上游交付、文件权限或工具不可用，且没有任何可交付进展）时，才在回复开头写 BLOCKED 说明阻塞点、影响和需要的支援；只要完成了部分工作或只剩人工验收、截图、可选本地提交，就按正常交付输出，把未完成项写在遗留里，不要写 BLOCKED。'
+  const askRule =
+    step.kind === "plan"
+      ? '如果本轮目标存在会显著改变交付成果、工作范围、成本或不可逆操作的重大歧义，且无法从项目文件、现有配置或上下文确定，请不要输出 TASK 或 STAFF，也不要开始分工；只输出一行 ASK 指令（可附简短说明）：ASK {"questions":[{"id":"q1","question":"问题文本","why":"为什么需要确认","options":[{"label":"选项A","detail":"简短说明"},{"label":"选项B","detail":"简短说明"}]}]}。问题 1 到 3 道（最多 5 道），每题 2 到 5 个互斥单选项，用户会看到选择题和自由输入框；不要问能从项目文件或现有上下文直接确定的问题，不要为了确认而确认。明确、低风险或可自行决定细节的任务直接按原流程输出 TASK，不要输出 ASK。若人工意见或目标中已包含用户确认的需求复述，直接据此规划，不要再次 ASK。'
+      : ""
   return [
     mode,
+    ...(askRule ? [askRule] : []),
     ...(policy.localOnly && step.kind === "work"
       ? [
           "优先用专用文件工具。遵守本步指定的自测方式；简单写入只需写入并读取核对一次，核对通过后结束，不重复用 Shell 检查相同事项。遇到失败或复杂改动仍须充分排查、自测。" +
@@ -970,6 +1028,44 @@ export async function designChatReply(
   let body = text
   const notes: string[] = []
   if (isFlowManager(s.store, e.roomId, e.member.id)) {
+    const active = activeClarification(s.store, e.roomId)
+    const asked = extractAsk(body)
+    if (asked.questions.length || active) {
+      if (asked.questions.length && !active) {
+        try {
+          const original =
+            s.store.get<{ text: string }>("SELECT text FROM messages WHERE id=?", String(e.metadata.messageId))?.text?.trim() || ""
+          openClarification(s.store, {
+            roomId: e.roomId,
+            memberId: e.member.id,
+            source: "chat",
+            original,
+            questions: asked.questions,
+            revision: design(s.store, e.roomId)?.revision ?? 0,
+          })
+          body = asked.text || "我想先确认几个需求问题，确认后再开始执行。"
+          notes.push("已生成需求澄清问题，请在上方卡片回答；确认复述后才会启动流程。")
+        } catch (err) {
+          body = asked.text
+          notes.push("创建需求澄清失败：" + (err instanceof Error ? err.message : "请稍后重试"))
+        }
+      } else {
+        if (asked.questions.length) body = asked.text
+        notes.push("当前有待确认的需求澄清，请先完成或取消。")
+      }
+      if (!valid()) return
+      if (body.trim())
+        await s.sendMessage({
+          roomId: e.roomId,
+          senderKind: "member",
+          senderMemberId: e.member.id,
+          kind: "reply",
+          parentMessageId: String(e.metadata.messageId),
+          text: body,
+        })
+      for (const note of notes) await s.sendMessage({ roomId: e.roomId, senderKind: "system", text: note })
+      return
+    }
     const staff = extractStaff(body)
     body = staff.text
     if (staff.items.length) {
@@ -1036,6 +1132,7 @@ export async function flowReply(
   if (!run || run.id !== e.metadata.flow || !valid()) return
   const idx = Number(e.metadata.index)
   if (!Number.isInteger(idx) || idx < cursor(db, run.id).idx) return
+  if (e.metadata.purpose === "plan" && activeClarification(db, e.roomId)) return
   const stepDef = design(db, e.roomId)?.spec.steps[idx]
   let verdict: { pass: boolean; summary: string; issues: string[]; instructions: string } | null = null
   if (stepDef?.id === "auto-review") {
@@ -1067,6 +1164,43 @@ export async function flowReply(
       kept.push(line)
     }
     text = kept.join("\n").trim()
+  }
+  if (e.metadata.purpose === "plan" && stepDef?.kind === "plan") {
+    const asked = extractAsk(text)
+    if (asked.questions.length) {
+      const explanation = clip(asked.text || "我想先确认几个需求问题，确认后再安排分工。", 12000)
+      await s.sendMessage({
+        roomId: e.roomId,
+        senderKind: "member",
+        senderMemberId: e.member.id,
+        text: explanation,
+        kind: "reply",
+        parentMessageId: String(e.metadata.messageId),
+      })
+      try {
+        openClarification(s.store, {
+          roomId: e.roomId,
+          memberId: e.member.id,
+          source: "plan",
+          original: run.objective,
+          questions: asked.questions,
+          run: run.id,
+          idx,
+          revision: design(db, e.roomId)?.revision ?? 0,
+        })
+        clearRunPause(db, e.roomId, run.id)
+        if (run.state === "running") s.pauseRun(run.id)
+        await status(s, e.roomId, "主策想先确认几个需求问题，请在上方卡片选择；确认前不会派工。")
+      } catch (err) {
+        if (run.state === "running") s.pauseRun(run.id)
+        setRunPause(db, e.roomId, run.id, "clarify_failed", "需求澄清未能创建", err instanceof Error ? err.message : "请恢复后重试", {
+          member: e.member.id,
+          step: idx,
+        })
+        await status(s, e.roomId, "主策提问未能创建：" + (err instanceof Error ? err.message : "请恢复后重试"))
+      }
+      return
+    }
   }
   let staff: StaffRequest[] = []
   if (e.metadata.purpose === "plan") {
@@ -1122,6 +1256,7 @@ export async function flowReply(
           note,
           clip(body, 1200),
         )
+        setRunPause(db, e.roomId, run.id, "missing_files", "未找到申报文件", note, { member: e.member.id, step: idx })
         if (s.getActiveRun(e.roomId)?.state === "running") s.pauseRun(run.id)
         await status(s, e.roomId, e.member.name + " · " + note + " 已暂停，恢复时仅重试未完成会话。")
         return
@@ -1243,6 +1378,10 @@ export async function flowReply(
   }
   const blocked = /^(?:\*{1,2})?\s*BLOCKED\b/i.test(body)
   if (blocked && e.metadata.purpose === "plan") {
+    setRunPause(db, e.roomId, run.id, "plan_blocked", "主策执行计划遇阻", clip(body, 900), {
+      member: e.member.id,
+      step: idx,
+    })
     if (run.state === "running") s.pauseRun(run.id)
     await status(s, e.roomId, "主策执行计划遇阻，已暂停。请处理后恢复，已交付的会话不会重跑。")
     return
@@ -1251,6 +1390,10 @@ export async function flowReply(
     const issue = assignmentIssue(design(db, e.roomId)!.spec, idx, body)
     if (issue) {
       db.run("INSERT OR REPLACE INTO flow_corrections VALUES(?,?,?,?)", run.id, idx, e.member.id, clip(issue, 500))
+      setRunPause(db, e.roomId, run.id, "plan_incomplete", "派工前已暂停", issue, {
+        member: e.member.id,
+        step: idx,
+      })
       if (run.state === "running") s.pauseRun(run.id)
       await status(s, e.roomId, "派工前已暂停 · " + issue + "。恢复后重新请求未完成的规划，已交付的会话不会重跑。")
       return
@@ -1320,6 +1463,7 @@ async function dispatch(s: RoomService, id: string) {
   if (run.usedWakes >= run.maxAutoWakes) {
     if (occupied.size) return
     s.pauseRun(run.id)
+    setRunPause(db, id, run.id, "wake_budget", "已达到本轮调用上限", "自动唤醒次数已用完，可手动追加 30 次后继续。")
     await status(s, id, "已达到本轮调用上限，手动追加预算后再继续。")
     return
   }
@@ -1361,12 +1505,15 @@ async function dispatch(s: RoomService, id: string) {
     })
     if (receipt.deliveries.queued !== batch.length && s.getActiveRun(id)?.state === "running") {
       s.pauseRun(run.id)
+      setRunPause(db, id, run.id, "dispatch_failed", "有会话未能启动", "请检查工具、登录状态与并发限制后恢复。", {
+        step: idx,
+      })
       await status(s, id, "有会话未能启动，请检查后恢复。")
       return
     }
   }
 }
-export async function launchFlow(s: RoomService, id: string, goal: string, revision: number) {
+export async function launchFlow(s: RoomService, id: string, goal: string, revision: number, note = "") {
   if (s.getActiveRun(id)) throw Error("已有流程运行中")
   const row = design(s.store, id)!
   if (row.revision !== revision) throw Error("团队已更新，请重新确认")
@@ -1384,7 +1531,8 @@ export async function launchFlow(s: RoomService, id: string, goal: string, revis
     maxChainWakes: budget,
     maxConcurrentWakes: rules.parallel,
   })
-  s.store.run("INSERT INTO flow_runs(run) VALUES(?)", run.id)
+  s.store.run("INSERT INTO flow_runs(run,note) VALUES(?,?)", run.id, clip(note, 4500))
+  clearRunPause(s.store, id)
   await s.sendMessage({ roomId: id, senderKind: "human", passive: true, text: "启动流程 · " + goal })
   await pump(s, id)
 }

@@ -4,7 +4,7 @@
 
 让 **Codex** 负责规划，**OpenCode** 开发界面，**DeepSeek Harness** 编写测试；也可以换用 **Claude Code**、**Gemini CLI**、**Qwen Code**、**GitHub Copilot CLI**、**Cursor CLI**、**Goose**，或通过 `data/agents/` 清单接入其他命令行 Agent。你可以在一个房间里看分工、查改动、验收结果，也可以只退回需要修改的任务。只装了一种工具，也能用两个独立会话开始协作。
 
-**[Windows x64 安装版](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/download/v0.27.7/Rooms-0.27.7-setup-x64.exe)** · **[下载最新版 · Windows x64 免安装包](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/latest)** · [直接下载 v0.27.7 ZIP](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/download/v0.27.7/Rooms-0.27.7-windows-x64.zip) · [快速开始](#快速开始) · [使用手册](docs/guide.zh-CN.md)
+**[Windows x64 安装版](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/download/v0.28.0/Rooms-0.28.0-setup-x64.exe)** · **[下载最新版 · Windows x64 免安装包](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/latest)** · [直接下载 v0.28.0 ZIP](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/download/v0.28.0/Rooms-0.28.0-windows-x64.zip) · [快速开始](#快速开始) · [使用手册](docs/guide.zh-CN.md)
 
 [![书签管理器示例，主策分工，前端和测试并行交付，等待人工验收](docs/images/workbench.png)](docs/images/workbench.png)
 
@@ -46,7 +46,7 @@ node src/server.ts
 
 保留终端窗口，按 Ctrl+C 停止服务。Windows 也可双击 `启动桌面版.cmd`。
 
-**数据与升级。** 协作记录保存在本机，所用工具可能将提示词和项目内容发送给模型服务商并产生费用。请只使用可信项目。关闭桌面窗口会停止运行中的任务。升级前请退出 Rooms，备份 `data/` 和 `projects/`。
+**数据与升级。** 协作记录保存在本机，所用工具可能将提示词和项目内容发送给模型服务商并产生费用。请只使用可信项目。桌面版关闭窗口会最小化到系统托盘并继续运行任务，从托盘菜单选择退出才会停止；升级前请退出 Rooms，备份 `data/` 和 `projects/`。
 
 [完整使用手册](docs/guide.zh-CN.md) · [更新记录](docs/changelog.zh-CN.md) · [全部版本](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases) · [MIT 许可证](LICENSE)
 

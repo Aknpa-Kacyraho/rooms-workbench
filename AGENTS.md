@@ -13,14 +13,15 @@
 
 - `src/workbench.ts`：核心协调层；`Workbench.open(data, workspace, execute)` 打开 SQLite（`<data>/workbench.sqlite`，`node:sqlite`）与工作区，`snapshot()` 供前端刷新，`action()` 分发操作，`operations` 跟踪可中止长操作（`generateWorkflow`、`stopCheck` 等）。
 - **流程交付会话隔离**：带 `flowId` 的投递每次使用全新会话，不写回 `links.session`、`control_seats`、`control_sessions`、`usage_base`；经典房间与主策空闲聊天仍续接原会话。移除隔离会让每轮重新累积全部流程历史，Token 消耗暴涨；测试在 `test/flow.test.ts`、`test/controls.test.ts`。
+- 派发前需求澄清（`src/clarify.ts`）：主策空闲聊天或规划步骤可输出 `ASK` 选择题；用户逐题回答后通过 `clarify` 摘要任务生成 `RESTATE` 复述，**必须由界面 `approveClarification` 确认后才可 `launchFlow` 或恢复规划**。`clarifications` 表保存状态/问题/答案/摘要；`run_pauses` 保存结构化暂停原因。确认前不要创建正式 run 或派工；流程房间测试在 `test/flow.test.ts`。
 - 流程状态机：`src/flow.ts` + `src/blueprint.ts` + `src/workflow-ai.ts`，分两层：持久「主骨架」（只依据岗位职责，不读项目文件）和每轮「执行计划」（主策生成 TASK，不写回骨架）。`normalize`/`buildGeneratedFlow` 强制一个规划步骤、实施步骤直接依赖规划、覆盖除主策外全部可分配岗位，并自动追加集成构建/最终复验/最终审查/交付验收。执行岗位 `BLOCKED` 记录为交付并继续；仅主策 `plan` 的 `BLOCKED` 才暂停。改前先读这三文件和 `test/flow.test.ts`、`test/workflow-ai.test.ts`。
 - `src/cli.ts`：各 CLI Agent（Codex/OpenCode/DeepSeek Harness/Claude Code 等）的探测、模型列表与参数；新增 runtime 需同步 `src/cli.ts`、`src/flow.ts`、`src/protocol.ts`、`src/types.ts`。`src/adapter.ts`、`src/api*.ts` 负责 API 接入，`src/isolation.ts` 负责 Git 隔离工作树。
 - 实时输出：`Stream` 公开字段是最终结果；`live()` 只拼 `activity`/`thinking`/`text` 给预览，不要把思考、工具调用或重试文本并入最终正文。OpenCode 以 `--thinking` 运行并增量解析 `reasoning`/`text`/`tool_use`/`retry`；Codex 的思考与 `command_execution` 也进预览。
 - 网络与更新：`src/proxy.ts` 提供 `systemProxy()`/`apiProxyEnv()`（环境变量或 Windows 注册表代理，并给 `NO_PROXY` 补 localhost）。`src/updates.ts` 的 `download()` 检测到系统代理时用 `--use-env-proxy` 启动 `src/update-fetch.ts` 子进程（含重定向白名单与 Range 续传），无代理才直连；不要绕过这套逻辑。
 - 交付筛选：`src/workbench.ts` 的 `deliverables()`/`listDeliverables` 结合最新一轮 `runs.objective` 与最近 `flow_results` 提到的路径，按目标优先选 `.apk`/安装程序/压缩包/`.exe`/入口 HTML；排除 `tools/`、`scripts/`、测试、SDK/构建工具与中间目录，并按去版本号名称去重保留最新。流程提示要求执行岗位把最终产物放 `builds/`、`dist/` 或 `release/` 并写进 `FILES`；改筛选同步 `test/controls.test.ts` 与 `web/studio.js`。
 - `src/server.ts`：静态资源白名单 `assets`（同源 CSP，无外链）+ JSON API + 启动；默认数据目录 `data/`、工作区 `projects/起始空间`。新增 `web/` 文件必须同时加入 `src/server.ts` 的 `assets` 和 `scripts/build-desktop.ps1` 的 `$files` 列表，否则网页或桌面包会 404/缺文件。
-- `web/`：无打包，直接由 `server.ts` 提供。`app.js` 主界面与岗位抽屉、`studio.js` 团队设计器/工作流编辑、`org.js` 组织画布；文案在 `web/i18n*.js`，新增文案同时补中英文；聊天 Markdown 统一走 `web/markdown.js`（`window.RoomsMarkdown`），测试在 `test/markdown.test.ts`。`app.js` 已针对长聊天做快照跳过、消息签名重建、Markdown 缓存和输入框 rAF 自适应（最大 180px），改这些路径不要退回全量重绘；改 DOM/ID 前先 grep `web/` 与 `src/`。
-- 桌面壳：`scripts/Rooms.cs`、`scripts/Restricted.cs`、`scripts/Setup.cs` 与 `scripts/webview2/` 由 `scripts/build-desktop.ps1` 调用系统 .NET Framework `csc.exe` 编译。
+- `web/`：无打包，直接由 `server.ts` 提供。`app.js` 主界面与岗位抽屉、运行顶栏/暂停原因卡、需求澄清卡、排队消息条、草稿自动保存与通知；`studio.js` 团队设计器/工作流编辑/交付验收（打开文件夹、三态标记与返工写入）；`org.js` 组织画布；文案在 `web/i18n*.js`，新增文案同时补中英文；聊天 Markdown 统一走 `web/markdown.js`（`window.RoomsMarkdown`），测试在 `test/markdown.test.ts`。`app.js` 已针对长聊天做快照跳过、消息签名重建、Markdown 缓存和输入框 rAF 自适应（最大 180px），改这些路径不要退回全量重绘；改 DOM/ID 前先 grep `web/` 与 `src/`。
+- 桌面壳：`scripts/Rooms.cs`、`scripts/Restricted.cs`、`scripts/Setup.cs` 与 `scripts/webview2/` 由 `scripts/build-desktop.ps1` 调用系统 .NET Framework `csc.exe` 编译。WebView2 桌面窗口关闭会隐藏到托盘继续运行（托盘菜单退出才停止），仅允许本地 origin 的通知权限；`--desktop` Edge 回退窗口关闭仍停止服务。
 
 ## 数据与安全边界
 

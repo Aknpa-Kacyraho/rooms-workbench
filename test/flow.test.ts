@@ -1057,3 +1057,152 @@ test("TASK 行被截断时暂停并指出格式与缺失会话，恢复后重新
   assert.match(correction, /缺少分工 开发1/)
   assert.doesNotMatch(correction, /缺少分工 开发0/)
 })
+
+test("空闲主策先提问澄清，逐题保存答案，复述确认后启动流程", async (t) => {
+  const ask = JSON.stringify({
+    questions: [
+      { id: "q1", question: "这次优化主要针对哪一端？", why: "决定测试与布局范围", options: [{ label: "移动端", detail: "手机触控与竖屏" }, { label: "桌面端", detail: "键鼠与宽屏" }] },
+      { id: "q2", question: "是否允许改变现有交互方式？", options: ["允许调整", "保持现有交互"] },
+    ],
+  })
+  const f = await setup(t, team(1), async ({ input, context }) => {
+    if (input.prompt.includes("用户刚回答了需求澄清问题"))
+      return 'RESTATE {"goal":"优化移动端触控和竖屏布局，保留现有交互","points":[{"label":"目标","text":"优化移动端体验"},{"label":"验收标准","text":"触控操作不冲突"}],"aiDecisions":["具体断点"]}'
+    if (!context.环节)
+      return "我想先确认两个关键点，再安排执行。\nASK " + ask
+    if (context.环节 === "规划") return 'TASK {"to":"开发0","text":"完成移动端优化"}'
+    return "已完成"
+  })
+  const owner = f.flow().seats.find((x) => x.sid === "owner")!.member
+  await f.act("send", { target: owner, text: "帮我优化一下体验" })
+  await f.idle()
+  assert.equal(f.run(), undefined)
+  let snap = (await f.act("state")) as any
+  const clarify = snap.detail.clarification
+  assert.equal(clarify.status, "ask")
+  assert.equal(clarify.source, "chat")
+  assert.equal(clarify.questions.length, 2)
+  assert.equal(clarify.questions[1].options[1].label, "保持现有交互")
+  assert.ok(snap.detail.messages.some((m: any) => m.text.includes("已生成需求澄清问题")))
+  await assert.rejects(f.act("send", { target: owner, text: "直接开始吧" }), /需求澄清/)
+  await assert.rejects(f.start(), /需求澄清/)
+
+  await f.act("saveClarification", {
+    id: clarify.id,
+    current: 1,
+    answers: [{ id: "q1", choice: "custom", text: "优先手机端触控，不改变桌面键鼠" }],
+  })
+  await f.act("submitClarification", {
+    id: clarify.id,
+    answers: [
+      { id: "q1", choice: "custom", text: "优先手机端触控，不改变桌面键鼠" },
+      { id: "q2", choice: "option", option: 1 },
+    ],
+  })
+  await f.idle()
+  snap = (await f.act("state")) as any
+  assert.equal(snap.detail.clarification.status, "confirm")
+  assert.match(snap.detail.clarification.summary.goal, /移动端/)
+  assert.equal(snap.detail.clarification.answers[0].choice, "custom")
+  assert.equal(snap.detail.clarification.answers[1].text, "保持现有交互")
+  assert.equal(f.run(), undefined)
+  await assert.rejects(
+    f.act("approveClarification", { id: clarify.id, goal: " " }),
+    /内容为空|超过长度/,
+  )
+  await f.act("approveClarification", { id: clarify.id, goal: "按确认稿优化移动端触控与竖屏布局" })
+  await f.idle()
+  assert.equal(f.run()?.state, "waiting_decision")
+  assert.equal(f.run()?.objective, "按确认稿优化移动端触控与竖屏布局")
+  const plan = f.calls.find((c) => c.context.环节 === "规划")!
+  assert.match(plan.input.prompt, /按确认稿优化移动端触控与竖屏布局/)
+  assert.match(plan.input.prompt, /用户已审核确认本轮需求复述/)
+  assert.equal(f.calls.filter((c) => c.context.环节 === "规划").length, 1)
+  await assert.rejects(f.act("approveClarification", { id: clarify.id }), /需求复述|需求澄清/)
+})
+
+test("直接启动流程时主策规划可先输出 ASK，确认后继续同一轮规划", async (t) => {
+  const ask = JSON.stringify({
+    questions: [
+      {
+        id: "scope",
+        question: "本轮允许改动现有玩法规则吗？",
+        options: [{ label: "只改表现层" }, { label: "可以改玩法" }],
+      },
+    ],
+  })
+  const f = await setup(t, team(1), async ({ context }) => {
+    if (context.环节 === "规划") {
+      if (!String(context.人工意见 || "").includes("用户已审核确认")) return "我先确认一个范围问题。\nASK " + ask
+      return 'TASK {"to":"开发0","text":"按已确认需求实现并自测"}'
+    }
+    return "已完成"
+  })
+  await f.start("优化游戏氛围")
+  await f.idle()
+  assert.equal(f.run()?.state, "paused")
+  let snap = (await f.act("state")) as any
+  const clarify = snap.detail.clarification
+  assert.equal(clarify.source, "plan")
+  assert.equal(clarify.status, "ask")
+  assert.equal(clarify.questions.length, 1)
+  assert.equal(f.flow().results.length, 0)
+  assert.equal(f.calls.filter((c) => c.context.环节 === "规划").length, 1)
+  await f.act("submitClarification", {
+    id: clarify.id,
+    answers: [{ id: "scope", choice: "option", option: 0 }],
+  })
+  await f.idle()
+  snap = (await f.act("state")) as any
+  assert.equal(snap.detail.clarification.status, "confirm")
+  assert.equal(f.run()?.state, "paused")
+  await f.act("approveClarification", { id: clarify.id, goal: "只优化表现层，不改变现有玩法规则" })
+  await f.idle()
+  assert.equal(f.run()?.state, "waiting_decision")
+  assert.equal(f.run()?.objective, "只优化表现层，不改变现有玩法规则")
+  const plans = f.calls.filter((c) => c.context.环节 === "规划")
+  assert.equal(plans.length, 2)
+  assert.match(String(plans[1].context.人工意见 || ""), /用户已审核确认/)
+  assert.match(plans[1].input.prompt, /只优化表现层/)
+  assert.equal(f.flow().results.some((x) => x.idx === 0), true)
+})
+
+test("需求澄清在重开后保留答案，可返回修改或取消且不会启动流程", async (t) => {
+  const f = await setup(t, team(1), async ({ input, context }) => {
+    if (input.prompt.includes("用户刚回答了需求澄清问题"))
+      return 'RESTATE {"goal":"只调整界面样式","points":[{"label":"范围","text":"只改视觉，不改玩法"}]}'
+    if (!context.环节)
+      return '我想先确认范围。\nASK ' + JSON.stringify({ questions: [{ id: "scope", question: "改动范围？", options: [{ label: "只改视觉" }, { label: "含玩法逻辑" }] }] })
+    return "已完成"
+  })
+  const owner = f.flow().seats.find((x) => x.sid === "owner")!.member
+  await f.act("send", { target: owner, text: "微调一下" })
+  await f.idle()
+  let snap = (await f.act("state")) as any
+  const id = snap.detail.clarification.id
+  await f.act("saveClarification", {
+    id,
+    current: 0,
+    answers: [{ id: "scope", choice: "custom", text: "只改视觉，不改玩法" }],
+  })
+  await f.reopen()
+  snap = (await f.act("state")) as any
+  assert.equal(snap.detail.clarification.status, "ask")
+  assert.equal(snap.detail.clarification.answers[0].choice, "custom")
+  assert.equal(snap.detail.clarification.answers[0].text, "只改视觉，不改玩法")
+  await f.act("submitClarification", {
+    id,
+    answers: [{ id: "scope", choice: "option", option: 0 }],
+  })
+  await f.idle()
+  snap = (await f.act("state")) as any
+  assert.equal(snap.detail.clarification.status, "confirm")
+  await f.act("reviseClarification", { id })
+  snap = (await f.act("state")) as any
+  assert.equal(snap.detail.clarification.status, "ask")
+  assert.equal(snap.detail.clarification.summary, null)
+  await f.act("cancelClarification", { id })
+  snap = (await f.act("state")) as any
+  assert.equal(snap.detail.clarification, null)
+  assert.equal(f.run(), undefined)
+})

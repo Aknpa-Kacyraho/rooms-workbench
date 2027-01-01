@@ -196,7 +196,33 @@ async function checkProject() {
   const r = room,
     run = d.run.id,
     version = d.flow.version
-  modal("检查交付", "<p>正在检查文件与验证结果，请保留窗口。</p>" + btn("stopCheck", "停止验证", "", "line"))
+  const started = Date.now()
+  modal(
+    "检查交付",
+    `<p id="check-progress" role="status">${esc(uiLanguage.translate("正在检查文件与验证结果，请保留窗口。"))} <span class="gen-elapsed">0:00</span></p>
+    <div class="clarify-bar busy" aria-hidden="true"><i></i></div>
+    <footer><button type="button" id="check-stop" class="plain">${esc(uiLanguage.translate("停止验证"))}</button></footer>`,
+  )
+  const progress = $("#check-progress")
+  const stop = $("#check-stop")
+  const paint = () => {
+    if (!progress) return
+    progress.innerHTML =
+      esc(uiLanguage.translate("正在检查文件与验证结果，请保留窗口。")) +
+      ' <span class="gen-elapsed">' +
+      esc(clarifyElapsed(started)) +
+      "</span>"
+  }
+  let timer = setInterval(paint, 1000)
+  paint()
+  if (stop)
+    stop.onclick = async () => {
+      stop.disabled = true
+      stop.textContent = uiLanguage.translate("正在停止…")
+      try {
+        await api("stopCheck")
+      } catch {}
+    }
   try {
     const next = await api("checkProject", { run, version })
     if (room === r && activeOp === token) {
@@ -209,6 +235,8 @@ async function checkProject() {
       toast(e.message)
     }
   } finally {
+    if (timer) clearInterval(timer)
+    timer = 0
     endOp(token)
   }
 }
