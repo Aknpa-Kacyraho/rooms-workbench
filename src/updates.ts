@@ -32,7 +32,14 @@ const PROGRESS_PREFIX = "@rooms-progress "
 type DownloadProgress = (received: number, total?: number) => void
 type UpdateProgress = { stage: "downloading" | "verifying" | "launching" | "restarting"; received: number; total: number }
 
-function proxiedDownload(url: string, limit: number, installer: boolean, onProgress?: DownloadProgress): Promise<Buffer> {
+function proxiedDownload(
+  url: string,
+  limit: number,
+  installer: boolean,
+  onProgress?: DownloadProgress,
+  signal?: AbortSignal,
+): Promise<Buffer> {
+  if (signal?.aborted) return Promise.reject(Error("更新已取消"))
   const timeout = installer ? 150000 : 12000
   const env = { ...process.env }
   apiProxyEnv(env)
@@ -61,9 +68,13 @@ function proxiedDownload(url: string, limit: number, installer: boolean, onProgr
       }
     }
     let timer: ReturnType<typeof setTimeout> | undefined
+    const onAbort = () => fail(Error("更新已取消"))
+    const cleanup = () => signal?.removeEventListener("abort", onAbort)
+    signal?.addEventListener("abort", onAbort, { once: true })
     const fail = (error: Error) => {
       if (done) return
       done = true
+      cleanup()
       if (timer) clearTimeout(timer)
       try { child.kill() } catch {}
       reject(error)
@@ -90,6 +101,7 @@ function proxiedDownload(url: string, limit: number, installer: boolean, onProgr
     child.on("close", (code) => {
       if (done) return
       done = true
+      cleanup()
       if (timer) clearTimeout(timer)
       readStderr("", true)
       if (code === 0) {
@@ -102,9 +114,16 @@ function proxiedDownload(url: string, limit: number, installer: boolean, onProgr
   })
 }
 
-async function directDownload(url: string, limit: number, installer: boolean, onProgress?: DownloadProgress): Promise<Buffer> {
+async function directDownload(
+  url: string,
+  limit: number,
+  installer: boolean,
+  onProgress?: DownloadProgress,
+  signal?: AbortSignal,
+): Promise<Buffer> {
   const idle = installer ? 95000 : 12000
   for (let i = 0; i < 4; i++) {
+    if (signal?.aborted) throw Error("更新已取消")
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
     const arm = () => {
@@ -113,7 +132,8 @@ async function directDownload(url: string, limit: number, installer: boolean, on
     }
     arm()
     try {
-      const res = await fetch(url, { signal: controller.signal, redirect: "manual", headers: { "User-Agent": "Rooms/" + pkg.version } })
+      const requestSignal = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal
+      const res = await fetch(url, { signal: requestSignal, redirect: "manual", headers: { "User-Agent": "Rooms/" + pkg.version } })
       if (installer && [301, 302, 303, 307, 308].includes(res.status)) {
         await res.body?.cancel()
         const dest = new URL(res.headers.get("location") || "", url)
@@ -139,6 +159,7 @@ async function directDownload(url: string, limit: number, installer: boolean, on
       onProgress?.(size, total)
       return Buffer.concat(chunks)
     } catch (error) {
+      if (signal?.aborted) throw Error("更新已取消")
       if (controller.signal.aborted) {
         const timeout = Error("无法下载更新，请检查 GitHub 连接")
         timeout.name = "TimeoutError"
@@ -152,9 +173,15 @@ async function directDownload(url: string, limit: number, installer: boolean, on
   throw Error("无法下载更新，请检查 GitHub 连接")
 }
 
-export async function download(url: string, limit: number, installer = false, onProgress?: DownloadProgress): Promise<Buffer> {
-  if (systemProxy()) return proxiedDownload(url, limit, installer, onProgress)
-  return directDownload(url, limit, installer, onProgress)
+export async function download(
+  url: string,
+  limit: number,
+  installer = false,
+  onProgress?: DownloadProgress,
+  signal?: AbortSignal,
+): Promise<Buffer> {
+  if (systemProxy()) return proxiedDownload(url, limit, installer, onProgress, signal)
+  return directDownload(url, limit, installer, onProgress, signal)
 }
 
 function persist(file: string, value: unknown) {
@@ -183,6 +210,7 @@ export class Updates {
   applying = false
   progress: UpdateProgress | null = null
   checking?: Promise<void>
+  private abortController?: AbortController
   private cache: string
   private prefs: string
 
@@ -250,6 +278,10 @@ export class Updates {
     await this.checking
   }
 
+  cancel() {
+    this.abortController?.abort()
+  }
+
   async apply(target: string, version: string, busy: () => boolean) {
     if (this.applying || this.checking) throw Error("正在检查或安装更新")
     this.progress = null
@@ -264,11 +296,20 @@ export class Updates {
     if (busy()) throw Error("请等待所有房间的任务结束后再更新")
     this.applying = true
     this.progress = { stage: "downloading", received: 0, total: asset.size }
+    const controller = new AbortController()
+    this.abortController = controller
     try {
-      const bytes = await this.get(asset.url, asset.size, true, (received) => {
-        const value = Number.isFinite(received) ? Math.max(0, Math.min(asset.size, Math.floor(received))) : 0
-        if (this.applying) this.progress = { stage: "downloading", received: value, total: asset.size }
-      })
+      const bytes = await this.get(
+        asset.url,
+        asset.size,
+        true,
+        (received) => {
+          const value = Number.isFinite(received) ? Math.max(0, Math.min(asset.size, Math.floor(received))) : 0
+          if (this.applying) this.progress = { stage: "downloading", received: value, total: asset.size }
+        },
+        controller.signal,
+      )
+      this.abortController = undefined
       this.progress = { stage: "verifying", received: asset.size, total: asset.size }
       verifySetup(bytes, asset)
       if (busy()) throw Error("请等待所有房间的任务结束后再更新")
@@ -293,6 +334,7 @@ export class Updates {
     } catch (error) {
       this.applying = false
       this.progress = null
+      this.abortController = undefined
       if (error instanceof Error && (error.name === "TimeoutError" || error instanceof TypeError))
         throw Error("无法下载更新，请检查 GitHub 连接")
       throw error

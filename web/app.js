@@ -612,6 +612,7 @@ let feedSignature = ""
 const markdownCache = new Map()
 const CHAT_PAGE = 30
 const chatLimits = new Map()
+const chatAutoGrow = new Set()
 let feedAutoUntil = 0
 let feedLastId = ""
 let feedStartId = ""
@@ -638,7 +639,10 @@ function renderFeed(reset, keepPosition = false) {
     if (index >= 0) {
       const needed = total - index
       const current = chatLimits.has(room) ? chatLimits.get(room) : CHAT_PAGE
-      if (current !== Infinity && needed > current) chatLimits.set(room, needed)
+      if (current !== Infinity && needed > current && needed <= CHAT_PAGE * 4) {
+        chatLimits.set(room, needed)
+        chatAutoGrow.add(room)
+      }
     }
   }
   const visible = chatVisible(total)
@@ -1140,7 +1144,7 @@ async function updateRequest(op, fields = {}) {
     renderUpdates()
   }
 }
-let clarifyState = null, clarifySignature = "", clarifyBusy = "", clarifySaveTimer = 0, clarifySaveBusy = false, clarifySaveAgain = false
+let clarifyState = null, clarifySignature = "", clarifyBusy = "", clarifySaveTimer = 0, clarifySaveBusy = false, clarifyPending = null
 function clarifyHasAnswer(answer) {
   return !!answer && (answer.choice === "ai" || answer.choice === "option" || (answer.choice === "custom" && !!String(answer.text || "").trim()))
 }
@@ -1153,23 +1157,22 @@ async function saveClarifyDraft() {
   const state = clarifyState
   const current = d?.clarification
   if (!state || !current || state.id !== current.id || current.status !== "ask") return
-  if (clarifySaveBusy) {
-    clarifySaveAgain = true
-    return
+  clarifyPending = {
+    room,
+    id: state.id,
+    current: state.index,
+    answers: [...state.answers.values()].map((answer) => ({ ...answer })),
   }
+  if (clarifySaveBusy) return
   clarifySaveBusy = true
   try {
-    await api("saveClarification", {
-      id: state.id,
-      current: state.index,
-      answers: [...state.answers.values()].map((answer) => ({ ...answer })),
-    })
-  } catch {} finally {
-    clarifySaveBusy = false
-    if (clarifySaveAgain) {
-      clarifySaveAgain = false
-      clarifySaveLater()
+    while (clarifyPending) {
+      const next = clarifyPending
+      clarifyPending = null
+      await api("saveClarification", next).catch(() => {})
     }
+  } finally {
+    clarifySaveBusy = false
   }
 }
 function clarifyElapsed(since) {
@@ -1918,9 +1921,10 @@ function renderRunbar() {
       esc(t("复制诊断")) +
       "</button>"
   }
+  const rawOpen = !!box.querySelector(".runbar-raw")?.open
   const raw =
     info.raw && info.raw !== info.detail
-      ? `<details class="runbar-raw"><summary>${esc(t("原始信息"))}</summary><pre>${esc(info.raw)}</pre></details>`
+      ? `<details class="runbar-raw"${rawOpen ? " open" : ""}><summary>${esc(t("原始信息"))}</summary><pre>${esc(info.raw)}</pre></details>`
       : ""
   const budgetHtml = budget
     ? `<div class="runbar-budget ${budget.tone || ""}"><span>${esc(budget.text)}</span>${
@@ -2505,6 +2509,10 @@ function target(id) {
 function bottom(smooth = false) {
   stick = true
   unread = false
+  if (chatAutoGrow.has(room)) {
+    chatAutoGrow.delete(room)
+    chatLimits.delete(room)
+  }
   const feed = $("#feed")
   render(data)
   feedAutoUntil = performance.now() + 1500
@@ -3685,6 +3693,7 @@ async function click(op, id) {
       const total = d.messages.length
       const next = chatVisible(total) + CHAT_PAGE
       chatLimits.set(room, next >= total ? Infinity : next)
+      chatAutoGrow.delete(room)
       const visible = chatVisible(total)
       feedRevealId = d.messages[Math.max(0, total - visible)]?.id || ""
       stick = false
@@ -3693,6 +3702,7 @@ async function click(op, id) {
     }
     case "chatOlderAll": {
       chatLimits.set(room, Infinity)
+      chatAutoGrow.delete(room)
       feedRevealId = d.messages[0]?.id || ""
       stick = false
       render(data)
@@ -3700,6 +3710,7 @@ async function click(op, id) {
     }
     case "foldChat":
       chatLimits.delete(room)
+      chatAutoGrow.delete(room)
       feedRevealId = ""
       stick = true
       unread = false
@@ -3804,6 +3815,13 @@ $("#feed").onscroll = () => {
   const el = $("#feed")
   if (performance.now() < feedAutoUntil) return
   stick = isNearBottom(el)
+  if (stick && chatAutoGrow.has(room)) {
+    chatAutoGrow.delete(room)
+    chatLimits.delete(room)
+    unread = false
+    render(data)
+    return
+  }
   if (stick && unread) {
     unread = false
     render(data)

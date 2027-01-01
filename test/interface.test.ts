@@ -216,7 +216,7 @@ test("面板刷新与设计器编辑保留滚动位置", () => {
   assert.match(app, /const bodyTop = body\?\.scrollTop \|\| 0/)
   assert.match(app, /if \(body && body\.scrollTop !== bodyTop\) body\.scrollTop = bodyTop/)
   assert.match(app, /function pinFeedBottom\(\) \{\s*if \(!stick\) return\s*const feed = \$\("#feed"\)\s*if \(feed\) feed\.scrollTop = feed\.scrollHeight\s*\}/)
-  assert.match(app, /case "foldChat":\s*chatLimits\.delete\(room\)(?:\s*feedRevealId = "")?\s*stick = true\s*unread = false/)
+  assert.match(app, /case "foldChat":\s*chatLimits\.delete\(room\)(?:\s*chatAutoGrow\.delete\(room\))?(?:\s*feedRevealId = "")?\s*stick = true\s*unread = false/)
   assert.match(app, /const queueTop = box\.scrollTop/)
   assert.match(app, /box\.innerHTML = ""\s*pinFeedBottom\(\)/)
   assert.match(app, /box\.scrollTop = atBottom \? box\.scrollHeight : top\s*pinFeedBottom\(\)/)

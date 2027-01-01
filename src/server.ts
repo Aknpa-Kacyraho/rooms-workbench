@@ -196,6 +196,7 @@ server.listen(port, "127.0.0.1", async () => {
   const stop = async () => {
     if (closing) return
     closing = true
+    try { updates?.cancel() } catch {}
     process.stdin.pause()
     clearInterval(timer)
     server.close()
