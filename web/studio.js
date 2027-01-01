@@ -1240,11 +1240,12 @@ async function runFlowAction(op, id) {
       .map((x, i) => (x.kind === "gate" ? "" : pick(i, x.name)))
       .join("")
     const deliverables = (await api("listDeliverables").catch(() => ({ items: [] }))).items || []
+    const sizeText = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB")
     const runnable = deliverables.length
-      ? `<div class="st-deliver"><strong>可直接验收的运行文件</strong>${deliverables
+      ? `<div class="st-deliver"><strong>可直接验收的运行文件</strong><small class="st-deliver-hint">${esc(uiLanguage.translate("按本轮目标筛选，可直接打开验收"))}</small>${deliverables
           .map(
             (x, i) =>
-              `<div class="st-run"><div><b>${esc(x.path)}</b><small>${esc(x.kind.toUpperCase())} · ${Math.max(1, Math.round(x.size / 1024))} KB</small></div><button type="button" class="st-line" data-run="${i}">运行 / 打开</button><button type="button" class="plain" data-copyrun="${i}">复制路径</button></div>`,
+              `<div class="st-run"><div><b title="${esc(x.path)}">${esc(x.path)}</b><small>${esc(x.kind.toUpperCase())} · ${esc(sizeText(x.size))}</small></div><button type="button" class="st-line" data-run="${i}">运行 / 打开</button><button type="button" class="plain" data-copyrun="${i}">复制路径</button></div>`,
           )
           .join("")}</div>`
       : ""

@@ -1540,8 +1540,14 @@ footer button {
 }
 .st-deliver > strong {
   display: block;
-  margin-bottom: 8px;
+  margin-bottom: 2px;
   font-size: 14px;
+}
+.st-deliver-hint {
+  display: block;
+  margin-bottom: 8px;
+  color: var(--sub);
+  font-size: 12px;
 }
 .st-run {
   display: flex;

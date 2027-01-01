@@ -1,6 +1,6 @@
-Rooms 0.27.5 · Windows x64
+Rooms 0.27.6 · Windows x64
 
-0.27.5 修复聊天文字很多时界面卡顿：相同快照不再重复重绘，消息列表和 Markdown 结果按需更新并缓存；长文本输入框不再反复强制重排。可在「设置与连接 → 检查更新」一键更新 Rooms 或内置技能。启动时及每 12 小时自动检查，可关闭。安装版使用独立目录，原免安装版用户可备份后使用 ZIP 更新。
+0.27.6 交付验收只推荐本轮目标对应的最终产物：打包任务优先最新 zip/apk/安装包，普通任务优先 exe 或入口网页，并排除 tools、scripts、SDK 与旧版本文件；流程提示也要求岗位把最终产物放入 builds、dist 或 release。可在「设置与连接 → 检查更新」一键更新 Rooms 或内置技能。启动时及每 12 小时自动检查，可关闭。安装版使用独立目录，原免安装版用户可备份后使用 ZIP 更新。
 
 Extract the entire ZIP to a writable folder, then open Rooms.exe. Rooms opens its own desktop window using the built-in Windows WebView2 Runtime (with a Microsoft Edge fallback), and needs at least one signed-in CLI or an API provider.
 Choose Settings → Language to use English, Simplified Chinese or the system default. Open Quick start in the Lobby to create your first team.

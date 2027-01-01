@@ -238,6 +238,30 @@ test("验收可运行文件扫描列出网页与可执行文件并跳过依赖�
   assert.ok(result.items.every((x: any) => x.full.startsWith(f.project) && x.size > 0))
 })
 
+test("验收文件按本轮目标筛选最终产物，排除工具与 SDK 并保留最新版本", async (t) => {
+  const f = await fixture(t)
+  mkdirSync(join(f.project, "builds", "windows"), { recursive: true })
+  mkdirSync(join(f.project, "builds", "android"), { recursive: true })
+  mkdirSync(join(f.project, "tools", "capture"), { recursive: true })
+  mkdirSync(join(f.project, "builds", "android-sdk", "build-tools", "36.1.0"), { recursive: true })
+  writeFileSync(join(f.project, "builds", "windows", "Game.exe"), Buffer.alloc(128 * 1024))
+  writeFileSync(join(f.project, "builds", "Game-v1.0-Windows.zip"), Buffer.alloc(64 * 1024))
+  writeFileSync(join(f.project, "builds", "Game-v0.9-Windows.zip"), Buffer.alloc(64 * 1024))
+  writeFileSync(join(f.project, "builds", "android", "Game-debug.apk"), Buffer.alloc(64 * 1024))
+  writeFileSync(join(f.project, "tools", "capture", "probe.cmd"), "@echo off\r\n")
+  writeFileSync(join(f.project, "builds", "android-sdk", "build-tools", "36.1.0", "aapt2.exe"), Buffer.alloc(128 * 1024))
+  await f.start()
+  const run = f.detail().run!
+  const setGoal = async (goal: string) => {
+    f.app().store.run("UPDATE runs SET objective=? WHERE id=?", goal, run.id)
+    return ((await f.act("listDeliverables")) as any).items.map((x: any) => x.path)
+  }
+  assert.deepEqual(await setGoal("实现并修复功能"), ["builds/windows/Game.exe"])
+  assert.deepEqual(await setGoal("帮我打包发布"), ["builds/Game-v1.0-Windows.zip"])
+  assert.deepEqual(await setGoal("打包交付一份可安装的 Android APK"), ["builds/android/Game-debug.apk"])
+  assert.deepEqual(await setGoal("先规划一下"), ["builds/windows/Game.exe"])
+})
+
 test("单轮超时默认 120 分钟并可在运行设置调整", async (t) => {
   const f = await fixture(t)
   assert.equal(f.detail().controls.settings.timeout, 120)

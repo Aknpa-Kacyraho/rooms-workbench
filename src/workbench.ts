@@ -806,11 +806,33 @@ export class Workbench implements AgentAdapter {
   }
   private deliverables(id: string) {
     const root = this.project(id)
-    const skip = new Set([".git", "node_modules", ".tmp", "__pycache__", ".venv", "assets"])
-    const exts = new Set([".exe", ".html", ".htm", ".bat", ".cmd"])
+    const latest = this.store.get<{ id: string; objective: string; created_at: number }>(
+      "SELECT id, objective, created_at FROM runs WHERE room_id=? ORDER BY created_at DESC LIMIT 1",
+      id,
+    )
+    const objective = latest?.objective || ""
+    const hasObjective = !!objective.trim()
+    const mentioned = new Set<string>()
+    if (latest) {
+      const rows = this.store.all<{ body: string }>(
+        "SELECT body FROM flow_results WHERE run=? ORDER BY idx DESC, rowid DESC LIMIT 6",
+        latest.id,
+      )
+      for (const row of rows)
+        for (const match of (row.body || "").replaceAll("\\", "/").toLowerCase().matchAll(
+          /[a-z0-9_.\-\u4e00-\u9fa5]+(?:\/[a-z0-9_.\-\u4e00-\u9fa5]+)*\.(?:exe|msi|apk|zip|7z|rar|tgz|html?|bat|cmd)/gi,
+        ))
+          mentioned.add(match[0])
+    }
+    const skip = new Set([
+      ".git", "node_modules", ".tmp", "__pycache__", ".venv", "venv", "assets", "tools", "tool", "scripts",
+      "scripts", "tests", "test", "capture", "android-sdk", "sdk", "build-tools", "platform-tools", "platforms",
+      "ndk", "ndk-bundle", "vendor", "third_party", "deps", "cache", ".cache", "obj", "incremental", "intermediates",
+    ])
+    const exts = new Set([".exe", ".msi", ".html", ".htm", ".bat", ".cmd", ".zip", ".7z", ".rar", ".tgz", ".apk", ".appx", ".msix"])
     const found: { path: string; full: string; kind: string; size: number; mtime: number; depth: number }[] = []
     const walk = (dir: string, rel: string, depth: number) => {
-      if (found.length >= 200 || depth > 6) return
+      if (found.length >= 300 || depth > 7) return
       let entries
       try {
         entries = readdirSync(dir, { withFileTypes: true })
@@ -818,35 +840,120 @@ export class Workbench implements AgentAdapter {
         return
       }
       for (const entry of entries) {
-        if (entry.name.startsWith(".") || skip.has(entry.name)) continue
-        const relPath = rel ? rel + "/" + entry.name : entry.name
+        const lowerName = entry.name.toLowerCase()
+        if (entry.name.startsWith(".")) continue
         if (entry.isDirectory()) {
-          walk(join(dir, entry.name), relPath, depth + 1)
+          if (skip.has(lowerName) || /^cmake-build-/.test(lowerName)) continue
+          walk(join(dir, entry.name), rel ? rel + "/" + entry.name : entry.name, depth + 1)
           continue
         }
         if (!entry.isFile()) continue
-        const dot = entry.name.lastIndexOf(".")
-        const ext = dot >= 0 ? entry.name.slice(dot).toLowerCase() : ""
-        if (!exts.has(ext)) continue
+        let kind = ""
+        if (lowerName.endsWith(".tar.gz")) kind = "tar.gz"
+        else {
+          const dot = lowerName.lastIndexOf(".")
+          const ext = dot >= 0 ? lowerName.slice(dot) : ""
+          if (exts.has(ext)) kind = ext.slice(1)
+        }
+        if (!kind) continue
         const full = join(dir, entry.name)
         try {
           const info = statSync(full)
-          found.push({ path: relPath, full, kind: ext.slice(1), size: info.size, mtime: info.mtimeMs, depth })
+          found.push({ path: rel ? rel + "/" + entry.name : entry.name, full, kind, size: info.size, mtime: info.mtimeMs, depth })
         } catch {}
       }
     }
     walk(root, "", 0)
-    const score = (x: (typeof found)[number]) => {
-      let n = 0
-      if (["exe", "bat", "cmd"].includes(x.kind)) n += 200
-      if (/^index\.html?$/i.test(basename(x.full))) n += 80
-      if (/(^|\/)(dist|build|release)\//i.test(x.path)) n += 40
-      if (/(^|\/)game\//i.test(x.path)) n += 30
-      return n + Math.max(0, 30 - x.depth * 5) + Math.min(20, x.mtime / 1e12)
+    const asksApk = /\bapk\b|android|安卓/i.test(objective)
+    const asksArchive = /\bzip\b|打包|压缩|归档|发布包|分发包|\b7z\b|\brar\b|tar\.gz/i.test(objective)
+    const asksInstaller = /安装包|安装程序|可安装|installer|setup|\bmsi\b/i.test(objective)
+    const categoryOf = (x: (typeof found)[number]) => {
+      if (x.kind === "apk") return "apk"
+      if (["zip", "7z", "rar", "tgz", "tar.gz"].includes(x.kind)) return "archive"
+      if (x.kind === "msi") return "installer"
+      if (x.kind === "exe") return /setup|install|安装|installer/.test(basename(x.full).toLowerCase()) ? "installer" : "exe"
+      if (x.kind === "html" || x.kind === "htm") return "html"
+      if (x.kind === "bat" || x.kind === "cmd") return "script"
+      return "other"
     }
-    return found
-      .sort((a, b) => score(b) - score(a))
-      .slice(0, 20)
+    const isMentioned = (path: string) => {
+      if (!mentioned.size) return false
+      const p = path.toLowerCase()
+      const base = basename(p)
+      for (const token of mentioned)
+        if (token === p || token.endsWith("/" + p) || token === base || token.endsWith("/" + base)) return true
+      return false
+    }
+    const versionOf = (name: string) => {
+      const hit = name.match(/(?:^|[-_ .])v?(\d+(?:\.\d+){1,3})(?=[-_. ]|$)/i)
+      return hit ? hit[1].split(".").map(Number) : []
+    }
+    const cmpVersion = (a: number[], b: number[]) => {
+      for (let i = 0; i < Math.max(a.length, b.length); i++)
+        if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) - (b[i] || 0)
+      return 0
+    }
+    const scored = found.map((x) => {
+      const lower = x.path.toLowerCase()
+      const category = categoryOf(x)
+      let score = 0
+      if (!hasObjective) {
+        if (["exe", "script"].includes(category)) score += 200
+        if (category === "archive" || category === "apk") score += 180
+        if (/^index\.html?$/i.test(basename(x.full))) score += 80
+      } else if (category === "apk") score += asksApk ? 520 : 60
+      else if (category === "archive") score += asksArchive ? 430 : 120
+      else if (category === "installer") score += asksInstaller ? 420 : asksArchive ? 200 : 120
+      else if (category === "exe") score += asksApk ? 80 : asksArchive ? 120 : 340
+      else if (category === "html") score += asksApk || asksArchive ? 40 : /^index\.html?$/i.test(basename(x.full)) ? 320 : 200
+      else score += 50
+      if (!lower.includes("/")) score += 60
+      else if (/^(dist|build|builds|release|out)\//.test(lower)) score += 70
+      else if (/(^|\/)(dist|build|builds|release|out)\//.test(lower)) score += 45
+      if (hasObjective && isMentioned(x.path)) score += 280
+      if (latest && x.mtime >= latest.created_at - 5 * 60 * 1000) score += 100
+      if (category === "exe" && x.size < 32 * 1024) score -= 80
+      if ((category === "archive" || category === "apk") && x.size > 1024 * 1024) score += 30
+      score += Math.max(0, 30 - x.depth * 5)
+      return { ...x, category, score, version: versionOf(basename(x.full)) }
+    })
+    const categories: string[] = []
+    if (hasObjective) {
+      if (asksApk) categories.push("apk")
+      if (asksInstaller) categories.push("installer")
+      if (asksArchive) categories.push("archive")
+      if (!asksApk && !asksArchive && !asksInstaller) categories.push("exe", "html")
+      const fallback = asksApk ? ["installer", "archive", "exe", "html", "script"] : asksInstaller ? ["archive", "exe", "html", "apk", "script"] : asksArchive ? ["installer", "exe", "html", "apk", "script"] : ["html", "archive", "installer", "apk", "script"]
+      for (const category of fallback) if (!categories.includes(category)) categories.push(category)
+    }
+    let pool = scored
+    if (hasObjective) {
+      for (const category of categories) {
+        const list = scored.filter((x) => x.category === category)
+        if (list.length) {
+          pool = list
+          break
+        }
+      }
+    }
+    const stripVersion = (name: string) => name.replace(/[-_ ]v?\d+(?:\.\d+){1,3}(?=[-_. ]|$)/gi, "")
+    const groups = new Map<string, (typeof pool)[number]>()
+    for (const item of pool) {
+      const base = basename(item.full).toLowerCase()
+      const key =
+        item.category === "html" || item.category === "script" ? item.path.toLowerCase() : item.category + ":" + stripVersion(base)
+      const prev = groups.get(key)
+      if (
+        !prev ||
+        item.score > prev.score ||
+        (item.score === prev.score &&
+          (cmpVersion(item.version, prev.version) > 0 || (cmpVersion(item.version, prev.version) === 0 && item.mtime > prev.mtime)))
+      )
+        groups.set(key, item)
+    }
+    return [...groups.values()]
+      .sort((a, b) => b.score - a.score || cmpVersion(b.version, a.version) || b.mtime - a.mtime)
+      .slice(0, hasObjective ? 4 : 20)
       .map((x) => ({ path: x.path, full: x.full, kind: x.kind, size: x.size, mtime: Math.round(x.mtime) }))
   }
   private async startFlowFromChat(id: string, goal: string) {
