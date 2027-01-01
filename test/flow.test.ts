@@ -72,7 +72,7 @@ async function setup(t: TestContext, spec: Blueprint, respond: (c: Call) => Prom
     for (let i = 0; i < 20 && app.jobs.size; i++) await Promise.all([...app.jobs.values()].map((j) => j.done))
     assert.equal(app.jobs.size, 0)
   }
-  const start = () => act("startFlow", { revision: flow().revision, goal: "交付测试项目" })
+  const start = (goal = "交付测试项目") => act("startFlow", { revision: flow().revision, goal })
   const reopen = async () => {
     await app.close()
     app = await open()
@@ -911,12 +911,60 @@ test("旧模型省略技能时按游戏任务匹配，显式空列表与常规�
   assert.deepEqual(taskSkills(undefined, "", "调整Unity3D预制体"), ["unity"])
   for (const engine of ["UE", "UE4", "UE5.4", "Unreal Engine", "虚幻引擎"])
     assert.deepEqual(taskSkills(undefined, "", engine + "蓝图"), ["unreal"])
+  assert.deepEqual(taskSkills(undefined, "", "Godot 场景"), ["godot"])
+  assert.deepEqual(taskSkills(undefined, "", "Three.js 后处理"), ["three"])
+  assert.deepEqual(taskSkills(undefined, "Godot 恐怖游戏", "修复场景穿模"), ["godot"])
+  assert.deepEqual(taskSkills(undefined, "Unity 3D 逃跑游戏", "优化场景灯光"), ["unity"])
+  assert.deepEqual(taskSkills(undefined, "UE5 恐怖游戏", "完善蓝图交互"), ["unreal"])
+  assert.deepEqual(taskSkills(undefined, "Godot 恐怖游戏", "调整音效"), ["godot", "audio"])
+  assert.deepEqual(taskSkills(undefined, "Godot 恐怖游戏", "复验"), ["godot", "playtest"])
   assert.deepEqual(taskSkills([], "", "Unity 场景"), [])
+  assert.deepEqual(taskSkills([], "Godot 恐怖游戏", "修复场景穿模"), [])
   assert.deepEqual(taskSkills(undefined, "Community", "性能优化"), [])
   assert.deepEqual(taskSkills(undefined, "恐怖游戏", "音效"), ["audio"])
   assert.deepEqual(taskSkills([], "恐怖游戏", "音效"), [])
   assert.deepEqual(taskSkills(undefined, "报表", "性能优化"), [])
   assert.deepEqual(taskSkills(["art","art","audio","level","design"], "", ""), ["art","audio","level"])
+})
+
+test("Unity、虚幻引擎、Godot 技能在主策选择与执行提示词中实际生效", async (t) => {
+  const spec = team(3)
+  const f = await setup(t, spec, async ({ context }) => {
+    if (context.环节 === "规划")
+      return [
+        'TASK {"to":"开发0","text":"调整预制体引用","skills":["unity"]}',
+        'TASK {"to":"开发1","text":"修复蓝图交互","skills":["unreal"]}',
+        'TASK {"to":"开发2","text":"修正场景信号","skills":["godot"]}',
+      ].join("\n")
+    return "完成"
+  })
+  await f.start()
+  await f.idle()
+  const plan = JSON.parse(f.calls[0].input.prompt.split("\n").at(-1)!)
+  assert.equal(plan.可选技能.unity, "Unity 场景与预制体")
+  assert.equal(plan.可选技能.unreal, "虚幻引擎（UE）蓝图与 C++")
+  assert.equal(plan.可选技能.godot, "Godot 场景")
+  const workers = f.calls.filter((c) => c.context.环节 === "实现").sort((a, b) => a.context.会话.localeCompare(b.context.会话))
+  assert.equal(workers.length, 3)
+  const prompts = workers.map((c) => c.input.prompt)
+  for (const prompt of prompts) assert.match(prompt, /岗位技能仅供本步方法参考/)
+  assert.match(JSON.stringify(JSON.parse(prompts[0].split("\n").at(-1)!).岗位技能), /\.meta 文件/)
+  assert.match(JSON.stringify(JSON.parse(prompts[1].split("\n").at(-1)!).岗位技能), /Actor/)
+  assert.match(JSON.stringify(JSON.parse(prompts[2].split("\n").at(-1)!).岗位技能), /节点所有权/)
+})
+
+test("主策省略技能时，Godot 等引擎技能按本轮目标补选并注入执行提示词", async (t) => {
+  const spec = team(1)
+  const f = await setup(t, spec, async ({ context }) => {
+    if (context.环节 === "规划") return 'TASK {"to":"开发0","text":"修正场景穿模"}'
+    return "完成"
+  })
+  await f.start("Godot 恐怖游戏修复")
+  await f.idle()
+  const worker = f.calls.find((c) => c.context.环节 === "实现")!
+  const context = JSON.parse(worker.input.prompt.split("\n").at(-1)!)
+  assert.match(JSON.stringify(context.岗位技能), /Godot 场景/)
+  assert.match(JSON.stringify(context.岗位技能), /节点所有权/)
 })
 
 test("流程提示词禁止用系统级鼠标/键盘/窗口自动化验收，允许未验证跳过", async (t) => {

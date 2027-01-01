@@ -1,6 +1,6 @@
-Rooms 0.27.1 · Windows x64
+Rooms 0.27.2 · Windows x64
 
-0.27.1 修复更新检查与下载不遵循代理的问题：支持 Windows 系统代理与 HTTPS_PROXY/HTTP_PROXY，并在下载中断时自动续传重试。可在「设置与连接 → 检查更新」一键更新 Rooms 或内置技能。启动时及每 12 小时自动检查，可关闭。安装版使用独立目录，原免安装版用户可备份后使用 ZIP 更新。
+0.27.2 修复主策省略技能时 Godot、Unity、虚幻引擎（UE）、Three.js 技能未按本轮目标自动补选的问题，并验证技能方法会注入执行提示词。可在「设置与连接 → 检查更新」一键更新 Rooms 或内置技能。启动时及每 12 小时自动检查，可关闭。安装版使用独立目录，原免安装版用户可备份后使用 ZIP 更新。
 
 Extract the entire ZIP to a writable folder, then open Rooms.exe. Rooms opens its own desktop window using the built-in Windows WebView2 Runtime (with a Microsoft Edge fallback), and needs at least one signed-in CLI or an API provider.
 Choose Settings → Language to use English, Simplified Chinese or the system default. Open Quick start in the Lobby to create your first team.

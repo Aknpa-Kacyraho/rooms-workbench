@@ -81,6 +81,12 @@ export function taskSkills(raw: unknown, objective: string, job: string): string
   const context = objective + " " + job
   if (!/游戏|玩法|关卡|打击感|试玩|gameplay|\bgames?\b|three\.?js|godot/i.test(context) &&
       !unity.test(context) && !unreal.test(context)) return []
+  const engines: [string, RegExp][] = [
+    ["three", /three\.?js/i],
+    ["godot", /godot/i],
+    ["unity", unity],
+    ["unreal", unreal],
+  ]
   const rules: [string, RegExp][] = [
     ["playtest", /试玩|复验|游戏测试|playtest|\bQA\b/i],
     ["feel", /手感|打击|命中|后摇|输入延迟|game feel/i],
@@ -91,10 +97,8 @@ export function taskSkills(raw: unknown, objective: string, job: string): string
     ["assets", /资产|导入模型|贴图|asset/i],
     ["design", /玩法|策划|核心循环|game design/i],
     ["architecture", /架构|状态机|模拟层|architecture/i],
-    ["three", /three\.?js/i],
-    ["godot", /godot/i],
-    ["unity", unity],
-    ["unreal", unreal],
   ]
-  return rules.filter(([, pattern]) => pattern.test(job)).map(([id]) => id).slice(0, 3)
+  const engineSkills = engines.filter(([, pattern]) => pattern.test(context)).map(([id]) => id)
+  const taskSkillIds = rules.filter(([, pattern]) => pattern.test(job)).map(([id]) => id)
+  return [...new Set([...engineSkills, ...taskSkillIds])].slice(0, 3)
 }
