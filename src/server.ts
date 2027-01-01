@@ -29,6 +29,7 @@ const assets = new Map([
   ["/i18n-controls.js", "i18n-controls.js"],
   ["/i18n-errors.js", "i18n-errors.js"],
   ["/i18n-main.js", "i18n-main.js"],
+  ["/markdown.js", "markdown.js"],
   ["/app.js", "app.js"],
   ["/org.js", "org.js"],
   ["/org.css", "org.css"],

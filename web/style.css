@@ -667,6 +667,209 @@ pre {
 article .text {
   font-size: 14px;
 }
+.text.md {
+  white-space: normal;
+  max-width: 840px;
+  line-height: 1.72;
+  color: #20332e;
+}
+.text.md p {
+  margin: 0 0 0.68em;
+}
+.text.md .md-body > :first-child {
+  margin-top: 0;
+}
+.text.md .md-body > :last-child {
+  margin-bottom: 0;
+}
+.text.md h1,
+.text.md h2,
+.text.md h3,
+.text.md h4,
+.text.md h5,
+.text.md h6 {
+  color: #143d32;
+  font-weight: 650;
+  line-height: 1.4;
+  margin: 0.95em 0 0.35em;
+}
+.text.md h1 {
+  font-size: 1.28em;
+  padding-bottom: 0.25em;
+  border-bottom: 1px solid #e2ece6;
+}
+.text.md h2 {
+  font-size: 1.16em;
+}
+.text.md h3 {
+  font-size: 1.06em;
+}
+.text.md h4,
+.text.md h5,
+.text.md h6 {
+  font-size: 1em;
+}
+.text.md ul,
+.text.md ol {
+  margin: 0.35em 0 0.7em;
+  padding-left: 1.45em;
+}
+.text.md li {
+  margin: 0.18em 0;
+}
+.text.md li > ul,
+.text.md li > ol {
+  margin: 0.2em 0;
+}
+.text.md .md-task-item {
+  list-style: none;
+  margin-left: -1.28em;
+}
+.text.md .md-task {
+  color: #7b958b;
+  font-size: 0.95em;
+}
+.text.md .md-task.done {
+  color: #2f7a5e;
+}
+.text.md a {
+  color: #166b55;
+  text-decoration: underline;
+  text-decoration-color: #9cc7b8;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+}
+.text.md a:hover {
+  text-decoration-color: currentColor;
+}
+.text.md .md-ref {
+  color: #4c655d;
+  background: #eef4f1;
+  border-radius: 4px;
+  padding: 0 3px;
+}
+.text.md code {
+  font-family: ui-monospace, "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
+  font-size: 0.88em;
+  background: #eef4f1;
+  border: 1px solid #e0ebe5;
+  border-radius: 5px;
+  padding: 0.06em 0.34em;
+  overflow-wrap: anywhere;
+}
+.text.md .md-code {
+  margin: 0.55em 0 0.75em;
+  border: 1px solid #dbe8e2;
+  border-radius: 10px;
+  background: #f5f8f6;
+  overflow: hidden;
+}
+.text.md .md-code-lang {
+  padding: 4px 11px;
+  border-bottom: 1px solid #e1ece6;
+  color: #6d837a;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  background: #eef5f1;
+}
+.text.md .md-pre {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 340px;
+  overflow: auto;
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
+  line-height: 1.55;
+  font-size: 12.5px;
+  color: #213a33;
+  scrollbar-width: thin;
+}
+.text.md .md-pre code {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font-size: inherit;
+  white-space: inherit;
+  overflow-wrap: inherit;
+}
+.text.md blockquote {
+  margin: 0.5em 0 0.7em;
+  padding: 0.2em 0.9em;
+  border-left: 3px solid #9fcabb;
+  border-radius: 0 6px 6px 0;
+  background: #f4faf7;
+  color: #486257;
+}
+.text.md hr {
+  border: 0;
+  border-top: 1px solid #e0eae5;
+  margin: 0.85em 0;
+}
+.text.md .md-table-wrap {
+  margin: 0.55em 0 0.75em;
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid #dce8e2;
+  border-radius: 9px;
+  scrollbar-width: thin;
+}
+.text.md table {
+  border-collapse: collapse;
+  width: max-content;
+  min-width: 100%;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.text.md th,
+.text.md td {
+  padding: 6px 10px;
+  border-bottom: 1px solid #e4ede8;
+  border-right: 1px solid #e4ede8;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.text.md th:last-child,
+.text.md td:last-child {
+  border-right: 0;
+}
+.text.md tr:last-child td {
+  border-bottom: 0;
+}
+.text.md th {
+  background: #f0f7f3;
+  color: #23483d;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.text.md .md-body.folded {
+  max-height: min(44vh, 340px);
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 72%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 72%, transparent 100%);
+}
+.text.md .md-more {
+  display: block;
+  margin: 8px auto 0;
+  padding: 4px 14px;
+  border: 1px solid #d2e4dc;
+  border-radius: 999px;
+  background: #f1f7f4;
+  color: var(--green);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.text.md .md-more:hover {
+  background: #e7f3ed;
+  border-color: #b7d4c8;
+}
+.text.md .md-more:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+}
 .system,
 .system .text {
   color: #697670;

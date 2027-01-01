@@ -36,6 +36,12 @@ const esc = (v) =>
     /[<>&"']/g,
     (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&#39;" })[c],
   )
+const renderMarkdown = (v) =>
+  window.RoomsMarkdown ? window.RoomsMarkdown.render(v) : esc(v).replace(/\n/g, "<br>")
+const expandedMessages = new Set()
+const LONG_MESSAGE = 800
+const moreMessagesLabel = (chars) =>
+  uiLanguage.translate("展开全文（共 {0} 字）").replace("{0}", Number(chars).toLocaleString(uiLanguage.locale))
 const btn = (op, label, id = "", cls = "", title = "") =>
   `<button type="button" class="${cls}" data-do="${op}" data-id="${esc(id)}" title="${esc(title)}">${label}</button>`
 const runtimeMarks = {
@@ -322,6 +328,7 @@ function render(next) {
   for (const id of attachments.keys()) if (!known.has(id)) attachments.delete(id)
   if (changed) {
     if (d && known.has(room)) drafts.set(room, [$("#input").value, $("#target").value])
+    expandedMessages.clear()
     attached = attachments.get(next.detail.room.id) ?? []
     attachments.set(next.detail.room.id, attached)
     renderFiles()
@@ -541,15 +548,23 @@ function messages(row) {
       sys = m.senderKind === "system"
     const who = member(m.senderMemberId)
     const receipts = receiptsByMessage.get(m.id) || []
-    const body = human && d.flow && d.run && m.text === "启动流程 · " + d.run.objective
-      ? uiLanguage.translate("启动流程") + " · " + esc(d.run.objective)
-      : esc(m.text)
+    const raw =
+      human && d.flow && d.run && m.text === "启动流程 · " + d.run.objective
+        ? uiLanguage.translate("启动流程") + " ·\n\n" + d.run.objective
+        : m.text
+    const long = raw.length > LONG_MESSAGE
+    const expanded = expandedMessages.has(m.id)
+    const body =
+      `<div class="md-body${long && !expanded ? " folded" : ""}">${renderMarkdown(raw)}</div>` +
+      (long
+        ? `<button type="button" class="md-more" data-do="toggleMsg" data-id="${esc(m.id)}" data-chars="${raw.length}" aria-expanded="${expanded}">${expanded ? uiLanguage.translate("收起") : moreMessagesLabel(raw.length)}</button>`
+        : "")
     if (date) row("day-" + m.id, date, false)
     row(
       m.id,
       `<article id="msg-${esc(m.id)}" class="${sys ? "system" : ""}">${sys ? '<b class="avatar sys">' + icon("spark") + "</b>" : av(human ? "me" : who?.agent.runtime || "old")}<div><div class="by"><strong>${human ? "我" : sys ? "Rooms" : name(m.senderMemberId)}</strong><time>${time(m.createdAt)}</time>${btn("copy", icon("copy", 15), m.id, "small", "复制内容")}${!d.room.archivedAt && !sys ? btn("quote", "引用", m.id, "small") : ""}${human && !d.room.archivedAt && replyCounts.get(m.id) >= 2 ? btn("combine", "汇总回复", m.id, "small") : ""}${who && !who.leftAt && !d.room.archivedAt && !(d.flow && d.run) ? btn("reply", "@ 回复", who.id, "small") : ""}</div>
  ${m.targets.length ? `<div class="mentions">${m.targets.map((id) => "@" + name(id)).join("　")}</div>` : ""}
- <div class="text">${body}</div>${receipts.length ? `<div class="receipts">${receipts.map((x) => `<span class="${x.state}">${name(x.memberId)} · ${state[x.state]}</span>`).join("")}</div>` : ""}</div></article>`,
+ <div class="text md">${body}</div>${receipts.length ? `<div class="receipts">${receipts.map((x) => `<span class="${x.state}">${name(x.memberId)} · ${state[x.state]}</span>`).join("")}</div>` : ""}</div></article>`,
       true,
     )
   }
@@ -1279,9 +1294,10 @@ function renderFiles() {
     .join("")
 }
 async function uploadDropped(files) {
-  if (!d || d.room.archivedAt) return
+  if (!d || d.room.archivedAt) return 0
   const source = room
   const list = attached
+  const before = list.length
   uploading.set(source, (uploading.get(source) || 0) + 1)
   hint()
   try {
@@ -1295,6 +1311,61 @@ async function uploadDropped(files) {
       hint()
     }
   }
+  return list.length - before
+}
+function clipboardFiles(event) {
+  const data = event.clipboardData
+  if (!data) return []
+  const items = []
+  for (const item of Array.from(data.items || [])) {
+    if (item.kind !== "file") continue
+    const file = item.getAsFile()
+    if (file) items.push(file)
+  }
+  if (!items.length) for (const file of Array.from(data.files || [])) items.push(file)
+  const extensions = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+    "image/bmp": ".bmp",
+    "image/svg+xml": ".svg",
+    "text/markdown": ".md",
+    "text/x-markdown": ".md",
+  }
+  const seen = new Set()
+  const files = []
+  for (const file of items) {
+    const mime = String(file.type || "").toLowerCase()
+    const ext = extensions[mime] || (mime.startsWith("image/") ? ".png" : ".bin")
+    let name = String(file.name || "").trim()
+    const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15)
+    if (!name) name = (mime.startsWith("image/") ? "粘贴图片-" : "粘贴文件-") + stamp + ext
+    else if (!/\.[A-Za-z0-9]{1,10}$/.test(name)) name += ext
+    const key = [name, file.size, mime].join("|")
+    if (seen.has(key)) continue
+    seen.add(key)
+    files.push(
+      name === file.name ? file : new File([file], name, { type: file.type || "application/octet-stream", lastModified: Date.now() }),
+    )
+  }
+  return files
+}
+function pasteAttachments(event) {
+  const files = clipboardFiles(event)
+  if (!files.length) return false
+  event.preventDefault()
+  if (!d || d.room.archivedAt) {
+    toast(uiLanguage.translate("房间已归档，无法上传附件"))
+    return true
+  }
+  const source = room
+  void uploadDropped(files).then((count) => {
+    if (count > 0) toast(uiLanguage.translate("已粘贴 {0} 个附件，发送消息时一并带上").replace("{0}", count))
+    if (room === source) $("#input").focus()
+  })
+  return true
 }
 async function uploadFiles(files, source, list) {
   for (const file of files) {
@@ -1364,6 +1435,14 @@ async function uploadFiles(files, source, list) {
     depth = 0
     composer.classList.remove("dragging")
     uploadDropped(files)
+  })
+  composer.addEventListener("paste", (e) => {
+    pasteAttachments(e)
+  })
+  document.addEventListener("paste", (e) => {
+    if (e.defaultPrevented) return
+    if (e.target instanceof Element && e.target.closest("input, textarea, select, [contenteditable='true'], #modal, #composer")) return
+    pasteAttachments(e)
   })
   $("#files").addEventListener("click", (e) => {
     const b = e.target.closest("[data-rm]")
@@ -2008,6 +2087,18 @@ async function click(op, id) {
   switch (op) {
     case "send":
       return send()
+    case "toggleMsg": {
+      const article = document.getElementById("msg-" + id)
+      const body = article?.querySelector(".md-body")
+      const more = article?.querySelector(".md-more")
+      if (!body || !more) return
+      const folded = body.classList.toggle("folded")
+      if (folded) expandedMessages.delete(id)
+      else expandedMessages.add(id)
+      more.setAttribute("aria-expanded", String(!folded))
+      more.textContent = folded ? moreMessagesLabel(Number(more.dataset.chars) || 0) : uiLanguage.translate("收起")
+      return
+    }
     case "note":
       return target($("#target").value === "note" && !d.lean && !d.flow ? "all" : "note")
     case "nav":

@@ -76,3 +76,17 @@ test("大厅图形同时包含在网页白名单与桌面分发清单", () => {
   assert.match(read("src/server.ts"), /"\/workspace\.svg", "workspace\.svg"/)
   assert.match(read("scripts/build-desktop.ps1"), / workspace\.svg /)
 })
+
+test("Markdown 脚本同时包含在网页白名单与桌面分发清单", () => {
+  assert.match(read("src/server.ts"), /"\/markdown\.js", "markdown\.js"/)
+  assert.match(read("scripts/build-desktop.ps1"), / markdown\.js /)
+  assert.match(read("web/index.html"), /<script src="\/markdown\.js" defer><\/script>/)
+})
+
+test("聊天输入框接线覆盖粘贴附件、Markdown 渲染与长消息折叠", () => {
+  assert.match(app, /composer\.addEventListener\("paste"/)
+  assert.match(app, /document\.addEventListener\("paste"/)
+  assert.match(app, /renderMarkdown\(raw\)/)
+  assert.match(app, /class="md-body/)
+  assert.match(app, /case "toggleMsg"/)
+})
