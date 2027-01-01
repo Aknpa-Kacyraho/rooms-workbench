@@ -117,11 +117,22 @@ export function recoverClarify(db: RoomStore, now = Date.now()) {
     "应用已重启，请重新生成需求复述",
     now,
   )
+  for (const row of db.all<{ id: string; room: string }>(
+    "SELECT id,room FROM clarifications WHERE source='chat' AND status='approved' AND run_id IS NULL",
+  )) {
+    const run = db.get<{ id: string }>(
+      "SELECT id FROM runs WHERE room_id=? AND state NOT IN ('completed','cancelled') ORDER BY created_at DESC LIMIT 1",
+      row.room,
+    )
+    if (run) db.run("UPDATE clarifications SET run_id=? WHERE id=?", run.id, row.id)
+    else db.run("UPDATE clarifications SET status='confirm', updated_at=? WHERE id=?", now, row.id)
+  }
 }
 
 function normalizeQuestions(raw: unknown): ClarifyQuestion[] {
   if (!Array.isArray(raw)) return []
   const out: ClarifyQuestion[] = []
+  const used = new Set<string>()
   for (const item of raw) {
     if (out.length >= 5) break
     if (!item || typeof item !== "object") continue
@@ -147,7 +158,10 @@ function normalizeQuestions(raw: unknown): ClarifyQuestion[] {
     }
     if (!options.length) continue
     const why = clip(text(value.why) || text(value.reason), 240)
-    const id = clip(text(value.id) || "q" + (out.length + 1), 40) || "q" + (out.length + 1)
+    const base = clip(text(value.id), 40) || "q" + (out.length + 1)
+    let id = base
+    for (let n = 2; used.has(id); n++) id = clip(base, 36) + "-" + n
+    used.add(id)
     out.push({ id, question, ...(why ? { why } : {}), options })
   }
   return out
@@ -291,8 +305,8 @@ function normalizeAnswer(record: Clarification, raw: any, complete: boolean): Cl
   if (!choice) return undefined
   if (choice === "ai") return { id: question.id, choice, option: null, text: "交给 AI 决定" }
   if (choice === "option") {
-    const index = Number(raw.option)
-    if (!Number.isInteger(index) || index < 0 || index >= question.options.length) {
+    const index = raw.option
+    if (typeof index !== "number" || !Number.isInteger(index) || index < 0 || index >= question.options.length) {
       if (complete) throw Error("选项无效，请重新选择")
       return undefined
     }
@@ -309,7 +323,12 @@ function normalizeAnswer(record: Clarification, raw: any, complete: boolean): Cl
 export function normalizeAnswers(record: Clarification, raw: unknown, complete = true): ClarifyAnswer[] {
   const byId = new Map<string, any>()
   if (Array.isArray(raw)) {
-    for (const item of raw) if (item && typeof item === "object" && typeof (item as any).id === "string") byId.set((item as any).id, item)
+    for (const item of raw) {
+      if (!item || typeof item !== "object" || typeof (item as any).id !== "string") continue
+      const id = (item as any).id
+      if (byId.has(id)) throw Error("答案格式无效，请重新作答")
+      byId.set(id, item)
+    }
   }
   const out: ClarifyAnswer[] = []
   for (const [index, question] of record.questions.entries()) {
@@ -367,10 +386,9 @@ export function completeClarifySummary(db: RoomStore, id: string, source: string
   const record = getClarification(db, id)
   if (!record || record.status !== "summary") return null
   const parsed = extractRestate(source)
-  const rawText = source.trim().replace(/^`{3}(?:json)?\s*/i, "").replace(/\s*`{3}$/i, "")
-  const summary = parsed.summary || normalizeSummary(null, clip(rawText, 5000))
+  const summary = parsed.summary
   if (!summary) {
-    failClarifySummary(db, id, "没有收到有效的需求复述", now)
+    failClarifySummary(db, id, "没有收到有效的需求复述，请重试")
     return getClarification(db, id) || null
   }
   db.run(
@@ -430,7 +448,7 @@ export function summaryNote(summary: ClarifySummary) {
   for (const point of summary.points) lines.push("- " + point.label + "：" + point.text)
   if (summary.aiDecisions.length) lines.push("用户授权 AI 自行决定：" + summary.aiDecisions.join("；"))
   if (summary.remaining.length) lines.push("仍需注意的不确定项：" + summary.remaining.join("；"))
-  return clip(lines.join("\n"), 4500)
+  return clip(lines.join("\n"), 24000)
 }
 
 export function clarifySummaryPrompt(record: Clarification) {
@@ -438,12 +456,16 @@ export function clarifySummaryPrompt(record: Clarification) {
   const qa = record.questions
     .map((question, index) => {
       const answer = answers.get(question.id)
+      const detail = answer?.choice === "option" ? question.options[answer.option ?? -1] : undefined
       const value = !answer
         ? "未回答"
         : answer.choice === "ai"
           ? "交给 AI 自行决定"
           : answer.choice === "option"
-            ? "选择：" + answer.text
+            ? "选择：" +
+              (detail
+                ? detail.label + (detail.detail ? "（" + detail.detail + "）" : "")
+                : answer.text)
             : "自己填写：" + answer.text
       return `第 ${index + 1} 题：${question.question}\n回答：${value}`
     })
@@ -453,7 +475,7 @@ export function clarifySummaryPrompt(record: Clarification) {
     "不要调用任何工具，不要修改项目，不要开始派工，也不要继续追问；只输出下面这一行合法 JSON（单行，不要代码块、不要其它文字）：",
     'RESTATE {"goal":"完整的目标陈述，包含交付物、工作范围和验收标准","points":[{"label":"目标","text":"..."},{"label":"交付物","text":"..."},{"label":"工作范围","text":"..."},{"label":"验收标准","text":"..."},{"label":"明确不做","text":"..."}],"aiDecisions":["用户没有指定、授权你自行决定的细节"],"remaining":["仍未确定且会影响的点，没有则省略"]}',
     "规则：必须区分【用户明确要求的】【用户授权 AI 决定的】【仍未解决的不确定项】；不要把猜测写成用户已确认的要求；根据任务省略无关的 points；每点简洁，总字数约 150–400 字；goal 会作为后续流程目标，必须能独立表达用户想要的成果。",
-    "用户原始请求：\n" + clip(record.original, 4000),
-    "问答记录：\n" + clip(qa, 5000),
+    "用户原始请求：\n" + clip(record.original, 6000),
+    "问答记录：\n" + clip(qa, 18000),
   ].join("\n")
 }

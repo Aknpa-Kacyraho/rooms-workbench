@@ -1531,7 +1531,7 @@ export async function launchFlow(s: RoomService, id: string, goal: string, revis
     maxChainWakes: budget,
     maxConcurrentWakes: rules.parallel,
   })
-  s.store.run("INSERT INTO flow_runs(run,note) VALUES(?,?)", run.id, clip(note, 4500))
+  s.store.run("INSERT INTO flow_runs(run,note) VALUES(?,?)", run.id, clip(note, 24000))
   clearRunPause(s.store, id)
   await s.sendMessage({ roomId: id, senderKind: "human", passive: true, text: "启动流程 · " + goal })
   await pump(s, id)

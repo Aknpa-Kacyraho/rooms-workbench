@@ -1131,7 +1131,9 @@ test("直接启动流程时主策规划可先输出 ASK，确认后继续同一�
       },
     ],
   })
-  const f = await setup(t, team(1), async ({ context }) => {
+  const f = await setup(t, team(1), async ({ input, context }) => {
+    if (input.prompt.includes("用户刚回答了需求澄清问题"))
+      return 'RESTATE {"goal":"只优化表现层，不改变现有玩法规则","points":[{"label":"范围","text":"只改表现层"}]}'
     if (context.环节 === "规划") {
       if (!String(context.人工意见 || "").includes("用户已审核确认")) return "我先确认一个范围问题。\nASK " + ask
       return 'TASK {"to":"开发0","text":"按已确认需求实现并自测"}'
@@ -1205,4 +1207,37 @@ test("需求澄清在重开后保留答案，可返回修改或取消且不会�
   snap = (await f.act("state")) as any
   assert.equal(snap.detail.clarification, null)
   assert.equal(f.run(), undefined)
+})
+
+test("需求复述输出无效时进入失败状态并可重试，不自动确认", async (t) => {
+  let summaries = 0
+  const f = await setup(t, team(1), async ({ input, context }) => {
+    if (input.prompt.includes("用户刚回答了需求澄清问题")) {
+      summaries++
+      return summaries === 1
+        ? "我无法完成需求复述"
+        : 'RESTATE {"goal":"只修手机端触控问题","points":[{"label":"范围","text":"只修触控"}]}'
+    }
+    if (!context.环节)
+      return 'ASK ' + JSON.stringify({ questions: [{ id: "scope", question: "范围？", options: [{ label: "只修触控" }, { label: "整体重做" }] }] })
+    return "已完成"
+  })
+  const owner = f.flow().seats.find((x) => x.sid === "owner")!.member
+  await f.act("send", { target: owner, text: "帮我修一下触控" })
+  await f.idle()
+  let snap = (await f.act("state")) as any
+  const id = snap.detail.clarification.id
+  await f.act("submitClarification", { id, answers: [{ id: "scope", choice: "option", option: 0 }] })
+  await f.idle()
+  snap = (await f.act("state")) as any
+  assert.equal(snap.detail.clarification.status, "summary_failed")
+  assert.match(snap.detail.clarification.error, /需求复述/)
+  assert.equal(f.run(), undefined)
+  await f.act("retryClarification", { id })
+  await f.idle()
+  snap = (await f.act("state")) as any
+  assert.equal(snap.detail.clarification.status, "confirm")
+  assert.equal(summaries, 2)
+  assert.equal(f.run(), undefined)
+  await f.act("cancelClarification", { id })
 })
