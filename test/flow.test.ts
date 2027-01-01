@@ -145,30 +145,31 @@ test("自定义规划与五个执行会话分批并行，退回只重做指定�
   assert.equal(f.run(), undefined)
 })
 
-test("失败与遇阻均暂停，恢复只重试缺失的并行交付", async (t) => {
+test("执行失败暂停并只重试缺失交付；后续 BLOCKED 记录为交付并继续", async (t) => {
   const spec = team(2)
   spec.steps = [spec.steps[1]]
   let attempts = 0
   const f = await setup(t, spec, async ({ context }) => {
     if (context.会话 === "开发0") return "已自测"
     if (++attempts === 1) throw Error("模拟断线")
-    return attempts === 2 ? "BLOCKED 缺少依赖" : "已解决"
+    return "BLOCKED 缺少依赖"
   })
   await f.start()
-  for (let i = 1; i <= 2; i++) {
-    await f.idle()
-    assert.equal(f.run()?.state, "paused")
-    assert.deepEqual(
-      f.flow().results.map((r) => r.body),
-      ["已自测"],
-    )
-    await f.act("resume")
-  }
+  await f.idle()
+  assert.equal(f.run()?.state, "paused")
+  assert.deepEqual(
+    f.flow().results.map((r) => r.body),
+    ["已自测"],
+  )
+  await f.act("resume")
   await f.idle()
   assert.equal(f.run()?.state, "waiting_decision")
-  assert.equal(f.flow().results.length, 2)
+  assert.deepEqual(
+    f.flow().results.map((r) => r.body),
+    ["已自测", "BLOCKED 缺少依赖"],
+  )
   assert.equal(f.calls.filter((c) => c.context.会话 === "开发0").length, 1)
-  assert.equal(attempts, 3)
+  assert.equal(attempts, 2)
 })
 
 test("同工具改岗续用原生会话，改用另一工具后新建会话", async (t) => {
@@ -807,4 +808,52 @@ test("主骨架与执行计划分离：每轮由主策生成计划与 TASK，不
   assert.match(planTexts.get("开发1") || "", /负责 B/)
   assert.ok(!/负责 B/.test(planTexts.get("开发0") || ""), "执行岗位只应收到分给自己的计划任务")
   assert.equal(JSON.stringify(f.flow().spec.steps), before, "本轮执行计划不得改动持久主骨架")
+})
+
+test("执行岗位报告 BLOCKED 时记录为交付并继续后续步骤，不暂停整个流程", async (t) => {
+  const base = { ...team(2), steps: [] }
+  const skeleton = buildGeneratedFlow(
+    base,
+    [
+      { id: "wf_1111111111111111", name: "执行计划", kind: "plan", roles: ["lead"], instruction: "计划", input: "goal" },
+      { id: "wf_2222222222222222", name: "并行实施", kind: "work", roles: ["dev"], instruction: "实施", input: "all", dependsOn: ["wf_1111111111111111"] },
+    ],
+    "lead",
+  )
+  const f = await setup(t, { ...base, steps: skeleton }, async ({ context }) => {
+    if (context.环节 === "执行计划")
+      return '共用约定：并行执行。\nTASK {"to":"开发0","text":"负责 A"}\nTASK {"to":"开发1","text":"负责 B"}'
+    if (context.环节 === "并行实施")
+      return context.会话 === "开发0" ? "BLOCKED：缺少外部权限，A 暂时无法完成" : "已完成 B"
+    if (context.环节 === "集成构建") return "已完成集成"
+    if (context.环节 === "最终复验") return "复验完成"
+    return "完成"
+  })
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "waiting_decision", "单个岗位遇阻不应暂停整个流程")
+  assert.equal(f.flow().idx, 4)
+  assert.equal(f.calls.length, 5)
+  const stepResults = f.flow().results.filter((x) => x.idx === 1)
+  assert.equal(stepResults.length, 2)
+  assert.ok(stepResults.some((x) => /^BLOCKED/.test(x.body)))
+  assert.ok(stepResults.some((x) => x.body === "已完成 B"))
+})
+
+test("主策执行计划报告 BLOCKED 时仍暂停，避免无计划派工", async (t) => {
+  const base = { ...team(2), steps: [] }
+  const skeleton = buildGeneratedFlow(
+    base,
+    [
+      { id: "wf_1111111111111111", name: "执行计划", kind: "plan", roles: ["lead"], instruction: "计划", input: "goal" },
+      { id: "wf_2222222222222222", name: "并行实施", kind: "work", roles: ["dev"], instruction: "实施", input: "all", dependsOn: ["wf_1111111111111111"] },
+    ],
+    "lead",
+  )
+  const f = await setup(t, { ...base, steps: skeleton }, async () => "BLOCKED：无法读取项目，无法制定执行计划")
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "paused")
+  assert.equal(f.calls.length, 1)
+  assert.ok(!f.flow().results.length)
 })

@@ -538,7 +538,11 @@ export class Workbench implements AgentAdapter {
         else this.store.run("DELETE FROM usage_base WHERE member=?", member.id)
       }
       received = true
-      if (tree && !/^BLOCKED\b/i.test(result.text.trim())) await captureIsolation(tree, member.id, idx)
+      if (
+        tree &&
+        !(e.metadata.purpose === "plan" && /^(?:\*{1,2})?\s*BLOCKED\b/i.test(result.text.trim()))
+      )
+        await captureIsolation(tree, member.id, idx)
       if (!valid()) return
       if (e.metadata.flow) await flowReply(s, e, result.text, base, valid)
       else if (flowDesign)
