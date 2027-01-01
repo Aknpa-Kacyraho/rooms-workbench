@@ -61,8 +61,8 @@
       "id": "playtest",
       "name": "试玩验收",
       "en": "Playtesting",
-      "guide": "从实际交付入口走通开始、核心操作、失败、重试和胜利，覆盖至少一个异常操作。记录环境、复现步骤、预期、实测与证据路径。无法运行的项目明确标为未验证。",
-      "preview": "Test the delivered build from launch to failure, retry and victory. Include an unexpected action, repro steps, expected and actual results, evidence and unverified cases."
+      "guide": "优先用无头或隔离的自动化脚本从实际交付入口走通开始、核心操作、失败、重试和胜利，覆盖至少一个异常操作；不要使用系统级鼠标、键盘或窗口自动化操控真实桌面。记录环境、复现步骤、预期、实测与证据路径；无法自动化运行的项目明确标为未验证并跳过。",
+      "preview": "Prefer headless or isolated automated scripts to walk from the real entry through start, core controls, failure, retry and win, plus one odd input. Never take over the user's mouse, keyboard or desktop. Log environment, steps, expected vs actual and evidence; mark untestable items unverified and skip them."
     },
     {
       "id": "three",

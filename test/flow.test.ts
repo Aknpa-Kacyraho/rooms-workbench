@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import type { Blueprint } from "../src/blueprint.ts"
 import { TurnTimeoutError, type CliInput } from "../src/cli.ts"
 import { buildGeneratedFlow } from "../src/workflow-ai.ts"
+import { FINAL_QA_INSTRUCTION, REVIEWER_INSTRUCTION } from "../src/flow.ts"
 import { Workbench } from "../src/workbench.ts"
 import { tmpdir } from "./temp.ts"
 
@@ -911,6 +912,23 @@ test("旧模型省略技能时按游戏任务匹配，显式空列表与常规�
   assert.deepEqual(taskSkills([], "恐怖游戏", "音效"), [])
   assert.deepEqual(taskSkills(undefined, "报表", "性能优化"), [])
   assert.deepEqual(taskSkills(["art","art","audio","level","design"], "", ""), ["art","audio","level"])
+})
+
+test("流程提示词禁止用系统级鼠标/键盘/窗口自动化验收，允许未验证跳过", async (t) => {
+  const f = await setup(t, team(2), async ({ context }) => {
+    if (context.环节 === "规划")
+      return 'TASK {"to":"开发0","text":"负责 A"}\nTASK {"to":"开发1","text":"负责 B"}'
+    return "完成"
+  })
+  await f.start()
+  await f.idle()
+  assert.equal(f.calls.length, 3)
+  for (const call of f.calls)
+    assert.match(call.input.prompt, /不要使用系统级鼠标、键盘或窗口自动化操作真实桌面/)
+  assert.match(FINAL_QA_INSTRUCTION, /不要使用系统级鼠标、键盘或窗口自动化操作真实桌面/)
+  assert.match(FINAL_QA_INSTRUCTION, /标为未验证并跳过/)
+  assert.match(REVIEWER_INSTRUCTION, /不要使用系统级鼠标、键盘或窗口自动化操作真实桌面/)
+  assert.match(REVIEWER_INSTRUCTION, /标为未验证并跳过/)
 })
 
 test("TASK 文本内含未转义双引号时仍能解析并完成派工", async (t) => {
