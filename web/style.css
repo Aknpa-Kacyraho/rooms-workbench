@@ -920,7 +920,7 @@ article .text {
 #bottom {
   padding: 8px clamp(20px, 2.6vw, 60px) 17px;
   flex-shrink: 0;
-  max-height: 68dvh;
+  max-height: clamp(120px, 60dvh, calc(100dvh - 220px));
   overflow-y: auto;
   overscroll-behavior: contain;
 }

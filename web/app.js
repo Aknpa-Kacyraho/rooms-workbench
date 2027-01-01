@@ -544,10 +544,12 @@ function render(next) {
   inspectorLastSync = Date.now()
   if (inspectorMemberId && changed) closeMemberInspector()
   if (inspectorMemberId) renderInspector()
-  if (stick) {
-    const feed = $("#feed")
-    feed.scrollTop = feed.scrollHeight
-  }
+  pinFeedBottom()
+}
+function pinFeedBottom() {
+  if (!stick) return
+  const feed = $("#feed")
+  if (feed) feed.scrollTop = feed.scrollHeight
 }
 function hint() {
   const t = $("#target").value,
@@ -589,6 +591,7 @@ function fitInput() {
   box.style.height = "0px"
   box.style.height = Math.max(54, Math.min(180, box.scrollHeight)) + "px"
   box.scrollTop = atBottom ? box.scrollHeight : top
+  pinFeedBottom()
 }
 function queueInputFit() {
   if (!inputFitFrame) inputFitFrame = requestAnimationFrame(fitInput)
@@ -1227,6 +1230,7 @@ function renderClarify(force = false) {
     if (!box.hidden || box.innerHTML) {
       box.hidden = true
       box.innerHTML = ""
+      pinFeedBottom()
     }
     clarifyState = null
     clarifySignature = ""
@@ -1265,6 +1269,7 @@ function renderClarify(force = false) {
     goal.style.height = "0px"
     goal.style.height = Math.max(72, Math.min(150, goal.scrollHeight)) + "px"
   }
+  pinFeedBottom()
 }
 async function runClarifyAction(op, fields) {
   if (clarifyBusy) return false
@@ -1589,6 +1594,7 @@ function renderQueue() {
     if (!box.hidden || box.innerHTML) {
       box.hidden = true
       box.innerHTML = ""
+      pinFeedBottom()
     }
     queueSignature = ""
     return
@@ -1601,6 +1607,7 @@ function renderQueue() {
   ].join("|")
   if (signature === queueSignature && !box.hidden) return
   queueSignature = signature
+  const queueTop = box.scrollTop
   box.hidden = false
   box.innerHTML =
     `<div class="queue-head"><strong>${esc(t("待发送消息"))}</strong><small>${esc(t("当前任务结束后自动发送；排队中可撤回并编辑"))}</small></div>` +
@@ -1614,6 +1621,8 @@ function renderQueue() {
           }</div>`,
       )
       .join("")
+  if (queueTop) box.scrollTop = queueTop
+  pinFeedBottom()
 }
 {
   const queue = $("#queue")
@@ -1805,6 +1814,7 @@ function renderRunbar() {
     if (!box.hidden || box.innerHTML) {
       box.hidden = true
       box.innerHTML = ""
+      pinFeedBottom()
     }
     runbarSignature = ""
     return
@@ -1883,6 +1893,7 @@ function renderRunbar() {
       uiLanguage.translate("本轮预算已使用 {0}%，请留意剩余额度").replace("{0}", String(Math.round(budget.ratio * 100))),
     )
   }
+  pinFeedBottom()
 }
 {
   const runbar = $("#runbar")
@@ -2495,6 +2506,7 @@ function renderFiles() {
   box.hidden = !attached.length && !tasks.length
   if (box.hidden) {
     box.innerHTML = ""
+    pinFeedBottom()
     return
   }
   box.innerHTML =
@@ -2510,6 +2522,7 @@ function renderFiles() {
           `<span class="file-chip upload-chip" data-upload="${esc(task.id)}" title="${esc(task.name)}">${icon("file", 14)}<b>${esc(task.name)}</b><small class="upload-meta"><progress class="upload-progress" max="100" value="${Math.max(0, Math.min(100, task.percent || 0))}" aria-label="${esc(task.name)}"></progress><span class="upload-pct">${Math.max(0, Math.min(100, task.percent || 0))}%</span></small><button type="button" data-cancel-upload="${esc(task.id)}" aria-label="${esc(uiLanguage.translate("取消上传"))}">${icon("close", 12)}</button></span>`,
       )
       .join("")
+  pinFeedBottom()
 }
 function updateUploadChip(task) {
   const chip = document.querySelector(`#files [data-upload="${task.id}"]`)
@@ -3630,6 +3643,8 @@ async function click(op, id) {
       return
     case "foldChat":
       chatLimits.delete(room)
+      stick = true
+      unread = false
       render(data)
       return
     case "prompt":
@@ -3741,7 +3756,7 @@ $("#feed").addEventListener("scrollend", () => {
   stick = isNearBottom($("#feed"))
 })
 for (const eventName of ["wheel", "touchstart", "pointerdown", "keydown"]) {
-  $("#feed").addEventListener(eventName, () => (feedAutoUntil = 0), { passive: true })
+  window.addEventListener(eventName, () => (feedAutoUntil = 0), { passive: true })
 }
 $("#input").onkeydown = (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
