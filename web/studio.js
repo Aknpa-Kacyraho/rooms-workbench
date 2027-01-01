@@ -353,8 +353,8 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
     const en = uiLanguage.locale === "en"
     const cards = gameSkills.map((s) => {
       const checked = r.skills?.includes(s.id)
-      return `<label><input type="checkbox" data-skill="${esc(s.id)}" ${checked ? "checked" : ""}>
-        <span>${esc(en ? s.en : s.name)}<small>${esc(en ? s.preview : s.guide)}</small></span></label>`
+      const name = en ? s.en : s.name
+      return `<label title="${esc(en ? s.preview : s.guide)}"><input type="checkbox" data-skill="${esc(s.id)}" ${checked ? "checked" : ""}><span>${esc(name)}</span></label>`
     })
     return `<details class="st-skills">
       <summary><span>主策自动分配 · 固定技能</span> · <span data-skill-count>${r.skills?.length || 0}</span> / ${gameSkills.length}<span data-notes-flag ${r.skillNotes ? "" : "hidden"}> + SKILL.md</span></summary>
