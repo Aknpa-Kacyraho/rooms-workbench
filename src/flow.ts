@@ -156,25 +156,57 @@ export function flowState(s: RoomService, id: string) {
     calls: designRow.spec.steps.reduce((n, step) => n + targets(designRow.spec, step).length, 0),
   }
 }
+function unescapeJsonString(value: string) {
+  const simple: Record<string, string> = { '"': '"', "\\": "\\", "/": "/", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" }
+  return value.replace(/\\(u[0-9a-fA-F]{4}|["\\/bfnrt])/g, (_, esc: string) =>
+    esc[0] === "u" ? String.fromCharCode(parseInt(esc.slice(1), 16)) : simple[esc],
+  )
+}
+type TaskItem = { to: string; text: string; skills?: unknown }
+function parseTaskPayload(raw: string): TaskItem | undefined {
+  const valid = (x: any): x is TaskItem =>
+    !!x && typeof x === "object" && !Array.isArray(x) &&
+    typeof x.to === "string" && !!x.to.trim() && typeof x.text === "string" && !!x.text.trim()
+  try {
+    const parsed = JSON.parse(raw)
+    if (valid(parsed)) return parsed
+  } catch {}
+  const hit = raw
+    .trim()
+    .match(/^\{\s*"to"\s*:\s*"((?:[^"\\]|\\.)*)"\s*,\s*"text"\s*:\s*"([\s\S]*)"\s*(?:,\s*"skills"\s*:\s*(\[[\s\S]*?\]))?\s*\}\s*$/)
+  if (!hit) return
+  let skills: unknown
+  if (hit[3] !== undefined) {
+    try {
+      skills = JSON.parse(hit[3])
+    } catch {
+      skills = [...hit[3].matchAll(/["']([^"']+)["']/g)].map((m) => m[1])
+    }
+  }
+  const item = { to: unescapeJsonString(hit[1]), text: unescapeJsonString(hit[2]), ...(skills !== undefined ? { skills } : {}) }
+  return valid(item) ? item : undefined
+}
+function taskLine(line: string) {
+  if (!/^\s*TASK(?:\s|$)/.test(line)) return
+  const hit = line.match(/^(\s*)TASK(?:\s+([\s\S]*?))?\s*$/)
+  return { indent: hit?.[1] ?? "", raw: hit?.[2] ?? "", item: parseTaskPayload(hit?.[2] ?? "") }
+}
 function splitBrief(text: string) {
   const shared: string[] = []
   const tasks = new Map<string, string[]>()
   const skills = new Map<string, string[]>()
   let malformed = false
   for (const line of text.split("\n")) {
-    if (!/^\s*TASK(?:\s|$)/.test(line)) {
+    const parsed = taskLine(line)
+    if (!parsed) {
       shared.push(line)
       continue
     }
-    try {
-      const { to, text: job, skills: ids } = JSON.parse(line.trim().slice(4))
-      if (typeof to !== "string" || !to.trim() || typeof job !== "string" || !job.trim()) malformed = true
-      else {
-        tasks.set(to, [...new Set([...(tasks.get(to) ?? []), job])])
-        if (Array.isArray(ids)) skills.set(to, [...new Set([...(skills.get(to) ?? []), ...taskSkills(ids, "", "")])].slice(0, 3))
-      }
-    } catch {
-      malformed = true
+    const { to, text: job, skills: ids } = parsed.item ?? ({} as Partial<TaskItem>)
+    if (!parsed.item || typeof to !== "string" || !to.trim() || typeof job !== "string" || !job.trim()) malformed = true
+    else {
+      tasks.set(to, [...new Set([...(tasks.get(to) ?? []), job])])
+      if (Array.isArray(ids)) skills.set(to, [...new Set([...(skills.get(to) ?? []), ...taskSkills(ids, "", "")])].slice(0, 3))
     }
   }
   return { shared, tasks, skills, malformed }
@@ -211,21 +243,16 @@ function normalizeAssignees(spec: Blueprint, idx: number, body: string, objectiv
   return body
     .split("\n")
     .map((line) => {
-      const hit = line.match(/^(\s*)TASK\s+(\{.*\})\s*$/)
-      if (!hit) return line
-      try {
-        const item = JSON.parse(hit[2])
-        if (typeof item?.to !== "string" || typeof item.text !== "string") return line
-        item.to = alias.get(item.to.trim()) ?? item.to.trim()
-        const seat = workers.find((w) => w.name === item.to)
-        const role = spec.roles.find((r) => r.id === seat?.role)
-        const ids = taskSkills(item.skills, objective, [item.text, role?.name, role?.duty].join(" "))
-        if (ids.length) item.skills = ids
-        else delete item.skills
-        return hit[1] + "TASK " + JSON.stringify(item)
-      } catch {
-        return line
-      }
+      const parsed = taskLine(line)
+      if (!parsed?.item || typeof parsed.item.to !== "string" || typeof parsed.item.text !== "string") return line
+      const item = parsed.item as TaskItem & Record<string, unknown>
+      item.to = alias.get(item.to.trim()) ?? item.to.trim()
+      const seat = workers.find((w) => w.name === item.to)
+      const role = spec.roles.find((r) => r.id === seat?.role)
+      const ids = taskSkills(item.skills, objective, [item.text, role?.name, role?.duty].join(" "))
+      if (ids.length) item.skills = ids
+      else delete item.skills
+      return parsed.indent + "TASK " + JSON.stringify(item)
     })
     .join("\n")
 }
@@ -236,14 +263,9 @@ function dropNonWorkerTasks(spec: Blueprint, idx: number, body: string) {
   return body
     .split("\n")
     .filter((line) => {
-      const hit = line.match(/^\s*TASK\s+(\{.*\})\s*$/)
-      if (!hit) return true
-      try {
-        const item = JSON.parse(hit[1])
-        return !(typeof item?.to === "string" && known.has(item.to) && !workers.has(item.to))
-      } catch {
-        return true
-      }
+      const item = taskLine(line)?.item
+      if (!item) return true
+      return !(typeof item.to === "string" && known.has(item.to) && !workers.has(item.to))
     })
     .join("\n")
 }
@@ -251,14 +273,19 @@ function assignmentIssue(spec: Blueprint, idx: number, body: string) {
   const workers = nextWorkers(spec, idx)
   if (!workers.length) return
   const { tasks, malformed } = splitBrief(body)
-  if (malformed) return "TASK 格式不完整或内容为空"
-  if (!tasks.size) return spec.steps[idx].id.startsWith("wf_") ? "缺少分工 " + workers.map((w) => w.name).join("、") : undefined
+  const issues: string[] = []
+  if (malformed)
+    issues.push('TASK 格式不完整或内容为空（TASK 须为单行合法 JSON；text 内引用代码请用反引号或单引号，或把双引号转义为 \\"；回复较长时先完整输出全部 TASK）')
+  if (!tasks.size && !malformed) {
+    if (!spec.steps[idx].id.startsWith("wf_")) return
+    return "缺少分工 " + workers.map((w) => w.name).join("、")
+  }
   const names = workers.map((x) => x.name)
   const unknown = [...tasks.keys()].filter((name) => !names.includes(name))
   const missing = names.filter((name) => !tasks.has(name))
-  return [unknown.length && "未知会话 " + unknown.join("、"), missing.length && "缺少分工 " + missing.join("、")]
-    .filter(Boolean)
-    .join("；")
+  if (unknown.length) issues.push("未知会话 " + unknown.join("、"))
+  if (missing.length) issues.push("缺少分工 " + missing.join("、"))
+  return issues.length ? issues.join("；") : undefined
 }
 function context(s: RoomService, run: string, spec: Blueprint, idx: number, step: Step, seatName: string) {
   if (step.input === "goal") return []
@@ -342,7 +369,7 @@ export function flowPrompt(s: RoomService, e: DeliveryEnvelope) {
   const effective = { ...role, skills: [...new Set([...(role.skills ?? []), ...assigned])] }
   const mode =
     step.kind === "plan"
-      ? '本轮担任主策，负责读现状、定本轮执行计划并分任务，不修改文件。「后续步骤」给出主骨架中后续各步骤的职责、依赖与说明，本轮计划要结合当前最新项目现状与它细化，不能照搬旧计划或凭空假设。规划前先快速读取当前项目的入口、构建脚本、关键源码与用户提到的文档，基于真实文件路径和现有接口（函数名、数据结构、DOM ID、公共 API）来分工；如果某个执行岗位参与多个后续步骤，在它的 TASK 中按步骤分别写清任务。如用户要求实现功能、提升完成度、修改玩法或修复问题，必须把真实实现任务拆分给多个岗位并行完成（按文件/模块边界避免冲突），不要让大多数岗位只写审计报告或待命。QA/测试岗位不参与本轮并行执行，只在全部执行完成后的「最终复验」自动调用，不要在 TASK 中给它们安排任务；独立审查官（若已开启）只参与最后的「最终审查」，同样不要在 TASK 中给它安排任务；`后续分工` 里只列出需要分配 TASK 的执行会话。如用户明确要求新增岗位或执行者（例如“要 4 个执行者”），或确有岗位缺口，逐行输出 STAFF {"name":"新岗位名","duty":"职责","reason":"缺口和收益","count":1}：工作台会立即创建岗位和独立会话并自动重建工作流（新增岗位会并入执行步骤，执行后自动进入集成构建与最终复验），默认沿用你的工具、模型和强度，也可在 STAFF 中用 runtime、model、effort 指定；要求 N 个时用 count=N 或逐行输出。按会话名单明确分工，不同会话不要写同一文件。先写简明的共用约定（接口契约、文件边界、通用验证要求；控制在 1500 字以内，不要重复用户原文、系统规则、代码或大段背景），再写必要的团队优化建议。只要有下游执行会话，必须覆盖 `后续分工` 中列出的全部会话（包括新增岗位对应的会话名，会话名通常等于岗位名，重名时自动加序号），为每位执行者单独一行输出 TASK {"to":"准确会话名","text":"目标、负责文件、接口约束、交付物和验证命令","skills":[]}。根据项目、技术栈和本轮具体任务，主动从「可选技能」选择 0 到 3 个技能 ID 填入 skills，按会话分别选择。无需用户指定，不要重复固定技能，不相关时用空数组，`to` 必须原样使用 `后续分工` 里的 `会话` 名称，不要用岗位名代替会话名；每份 TASK 控制在 600 字以内，具体到可执行，不要写空泛的只读审计或待命任务（确实无需改动时写清核查项和结论要求）。每人只看共用约定和自己的 TASK。不得因为团队精简建议而省略现有会话的 TASK，漏写会导致流程暂停。'
+      ? '本轮担任主策，负责读现状、定本轮执行计划并分任务，不修改文件。「后续步骤」给出主骨架中后续各步骤的职责、依赖与说明，本轮计划要结合当前最新项目现状与它细化，不能照搬旧计划或凭空假设。规划前先快速读取当前项目的入口、构建脚本、关键源码与用户提到的文档，基于真实文件路径和现有接口（函数名、数据结构、DOM ID、公共 API）来分工；如果某个执行岗位参与多个后续步骤，在它的 TASK 中按步骤分别写清任务。如用户要求实现功能、提升完成度、修改玩法或修复问题，必须把真实实现任务拆分给多个岗位并行完成（按文件/模块边界避免冲突），不要让大多数岗位只写审计报告或待命。QA/测试岗位不参与本轮并行执行，只在全部执行完成后的「最终复验」自动调用，不要在 TASK 中给它们安排任务；独立审查官（若已开启）只参与最后的「最终审查」，同样不要在 TASK 中给它安排任务；`后续分工` 里只列出需要分配 TASK 的执行会话。如用户明确要求新增岗位或执行者（例如“要 4 个执行者”），或确有岗位缺口，逐行输出 STAFF {"name":"新岗位名","duty":"职责","reason":"缺口和收益","count":1}：工作台会立即创建岗位和独立会话并自动重建工作流（新增岗位会并入执行步骤，执行后自动进入集成构建与最终复验），默认沿用你的工具、模型和强度，也可在 STAFF 中用 runtime、model、effort 指定；要求 N 个时用 count=N 或逐行输出。按会话名单明确分工，不同会话不要写同一文件。先为每个下游执行会话逐行输出 TASK（放在回复最前面，避免正文过长被输出上限截断）：单行合法 JSON，格式 TASK {"to":"准确会话名","text":"目标、负责文件、接口约束、交付物和验证命令","skills":[]}；然后再写简明的共用约定（接口契约、文件边界、通用验证要求；控制在 800 字以内，不要重复用户原文、系统规则、代码或大段背景）和最多两条团队建议。只要有下游执行会话，必须覆盖 `后续分工` 中列出的全部会话（包括新增岗位对应的会话名，会话名通常等于岗位名，重名时自动加序号）。根据项目、技术栈和本轮具体任务，主动从「可选技能」选择 0 到 3 个技能 ID 填入 skills，按会话分别选择。无需用户指定，不要重复固定技能，不相关时用空数组，`to` 必须原样使用 `后续分工` 里的 `会话` 名称，不要用岗位名代替会话名；TASK 的 text 中引用代码、键名或字符串时不要直接写 ASCII 双引号，请改用反引号、单引号或中文引号，必须使用时转义为 \\"；每份 TASK 控制在 450 字以内，具体到可执行，不要写空泛的只读审计或待命任务（确实无需改动时写清核查项和结论要求）。每人只看共用约定和自己的 TASK。不得因为团队精简建议而省略现有会话的 TASK，漏写会导致流程暂停。'
       : step.kind === "summary"
         ? "只根据材料汇总关键改动、验证证据和风险。不调用工具、不复查代码，控制在 400 字内。"
         : autoSpecial
@@ -1119,12 +1146,8 @@ export async function flowReply(
         const workNames = new Set(nextWorkers(design(db, e.roomId)!.spec, idx).map((seat) => seat.name))
         for (const name of added.names.filter((n) => workNames.has(n))) {
           const hasTask = body.split("\n").some((line) => {
-            if (!/^\s*TASK(?:\s|$)/.test(line)) return false
-            try {
-              return JSON.parse(line.trim().slice(4))?.to === name
-            } catch {
-              return false
-            }
+            const item = taskLine(line)?.item
+            return typeof item?.to === "string" && item.to.trim() === name
           })
           if (!hasTask)
             body +=
@@ -1150,11 +1173,10 @@ export async function flowReply(
       ? body
           .split("\n")
           .map((line) => {
-            if (line.startsWith("TASK "))
-              try {
-                const x = JSON.parse(line.slice(5))
-                if (typeof x.to === "string" && typeof x.text === "string") return "• " + x.to + (Array.isArray(x.skills) && x.skills.length ? " 〔" + x.skills.map((id: string) => skillMenu[id]).join("、") + "〕" : "") + "　" + x.text
-              } catch {}
+            const item = taskLine(line)?.item
+            if (!item) return line
+            if (typeof item.to === "string" && typeof item.text === "string")
+              return "• " + item.to + (Array.isArray(item.skills) && item.skills.length ? " 〔" + item.skills.map((id: string) => skillMenu[id]).join("、") + "〕" : "") + "　" + item.text
             return line
           })
           .join("\n")

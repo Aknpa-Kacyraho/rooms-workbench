@@ -912,3 +912,53 @@ test("旧模型省略技能时按游戏任务匹配，显式空列表与常规�
   assert.deepEqual(taskSkills(undefined, "报表", "性能优化"), [])
   assert.deepEqual(taskSkills(["art","art","audio","level","design"], "", ""), ["art","audio","level"])
 })
+
+test("TASK 文本内含未转义双引号时仍能解析并完成派工", async (t) => {
+  const f = await setup(t, team(2), async ({ context }) => {
+    if (context.环节 === "规划")
+      return [
+        "共用约定：修改既有实现。",
+        'TASK {"to":"开发0","text":"修改 DOOR_SPECS["dorm.bathroom.door"] 与 values.get("x", 0) 逻辑"}',
+        'TASK {"to":"开发1","text":"补充回归测试"}',
+      ].join("\n")
+    if (context.环节 === "实现") return context.会话 + "完成\nFILES []"
+    return "完成"
+  })
+  await f.start()
+  await f.idle()
+  assert.match(f.calls[0].input.prompt, /先为每个下游执行会话逐行输出 TASK/)
+  assert.equal(f.run()?.state, "waiting_decision")
+  assert.equal(f.flow().idx, 2)
+  assert.equal(f.calls.length, 3)
+  const dev0 = f.calls.find((c) => c.context.环节 === "实现" && c.context.会话 === "开发0")!
+  const dev1 = f.calls.find((c) => c.context.环节 === "实现" && c.context.会话 === "开发1")!
+  assert.match(dev0.context.材料[0].摘要, /DOOR_SPECS\["dorm\.bathroom\.door"\]/)
+  assert.match(dev0.context.材料[0].摘要, /values\.get\("x", 0\)/)
+  assert.doesNotMatch(dev1.context.材料[0].摘要, /DOOR_SPECS/)
+})
+
+test("TASK 行被截断时暂停并指出格式与缺失会话，恢复后重新规划", async (t) => {
+  let attempt = 0
+  const f = await setup(t, team(2), async ({ context }) => {
+    if (context.环节 === "规划") {
+      attempt++
+      return attempt === 1
+        ? '共用约定\nTASK {"to":"开发0","text":"负责 A"}\nTASK {"to":"开发1","text":"负责 B'
+        : '共用约定\nTASK {"to":"开发0","text":"负责 A"}\nTASK {"to":"开发1","text":"负责 B"}'
+    }
+    if (context.环节 === "实现") return context.会话 + "完成\nFILES []"
+    return "完成"
+  })
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "paused")
+  assert.equal(f.calls.length, 1)
+  await f.act("resume")
+  await f.idle()
+  assert.equal(f.run()?.state, "waiting_decision")
+  assert.equal(f.calls.length, 4)
+  const correction = f.calls[1].context.分工纠正 ?? ""
+  assert.match(correction, /^TASK 格式不完整/)
+  assert.match(correction, /缺少分工 开发1/)
+  assert.doesNotMatch(correction, /缺少分工 开发0/)
+})
