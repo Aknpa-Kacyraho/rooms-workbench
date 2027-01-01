@@ -1,5 +1,7 @@
 const $ = (s) => document.querySelector(s)
 const icons = {
+  clip: "M20 12 11 21a6 6 0 0 1-8.5-8.5L13 2a4 4 0 0 1 5.7 5.7L8.5 18a2 2 0 0 1-2.9-2.8L15 6",
+  search: "M17 17l5 5M11 3a8 8 0 1 0 .01 0",
   plus: "M12 5v14M5 12h14",
   inbox: "M3 14 6 5h12l3 9v5H3zM3 14h5l2 3h4l2-3h5",
   box: "M3 5h18v4H3zM5 9v11h14V9M10 13h4",
@@ -352,6 +354,7 @@ function render(next) {
             (r.pending ? `<em>${r.pending}</em>` : r.active ? '<i class="dot"></i>' : ""),
           r.id,
           "room-item" + (r.id === room ? " selected" : ""),
+          r.name,
         ),
       )
       .join(""),
@@ -744,18 +747,59 @@ async function updateRequest(op, fields = {}) {
     renderUpdates()
   }
 }
-function openSettings() {
+function findRoom() {
+  closeSides()
+  modal("搜索房间", `<div id="room-search"><input type="search" autocomplete="off" aria-label="搜索房间" placeholder="输入房间名称…" />
+    <div id="room-results"></div><small>↑ ↓ 选择　 Enter 打开　 Esc 关闭</small></div>`)
+  const field = $("#room-search input"), list = $("#room-results")
+  let index = 0
+  const draw = () => {
+    const term = field.value.trim().toLocaleLowerCase()
+    const matches = data.rooms.filter((r) => !r.archivedAt && (r.name === "协作大厅" ? uiLanguage.translate(r.name) : r.name).toLocaleLowerCase().includes(term))
+      .sort((a, b) => b.pending - a.pending || Number(b.active) - Number(a.active))
+    index = 0
+    list.innerHTML = matches.map((r, i) => btn("switch", icon("hash",16) +
+      `<span translate="no">${esc(r.name === "协作大厅" ? uiLanguage.translate(r.name) : r.name)}</span>` +
+      (r.pending ? `<em>${r.pending}</em>` : r.active ? '<i class="dot"></i>' : ""),
+      r.id, i ? "" : "chosen")).join("") || "<p>没有匹配的房间</p>"
+    list.scrollTop = 0
+  }
+  field.oninput = draw
+  field.onkeydown = (ev) => {
+    const entries = list.children
+    if (!list.querySelector("button") || ev.isComposing) return
+    if (ev.key === "Enter") { ev.preventDefault(); entries[index].click(); return }
+    if (!["ArrowUp", "ArrowDown"].includes(ev.key)) return
+    ev.preventDefault()
+    entries[index].classList.remove("chosen")
+    index = (index + (ev.key === "ArrowDown" ? 1 : -1) + entries.length) % entries.length
+    entries[index].classList.add("chosen")
+    entries[index].scrollIntoView({ block: "nearest" })
+  }
+  list.onclick = (ev) => { if (ev.target.closest("button")) $("#modal").close() }
+  draw()
+  field.focus()
+}
+function openSettings(page = "general") {
   modal(
     "设置与连接",
-    `<label class="language-setting">界面语言 / Language<select id="ui-language">
+    `<div class="pref-nav"><button data-pref="general">常规</button><button data-pref="tools">工具与连接</button><button data-pref="api">API 接入</button></div>
+    <section data-page="general"><label class="language-setting">界面语言 / Language<select id="ui-language">
           <option value="system">跟随系统 / System</option>
           <option value="zh-CN">简体中文</option><option value="en">English</option>
-        </select></label><section id="updates" aria-live="polite"></section><h3>工具与连接</h3><p>使用本机安装的工具或下方直接接入的 API。检测到程序仅表示可启动，账户和模型连接在实际发消息时验证。</p><div id="settings-tools">` +
+        </select></label><section id="updates" aria-live="polite"></section></section><section data-page="tools"><p>使用本机安装的工具或下方直接接入的 API。检测到程序仅表示可启动，账户和模型连接在实际发消息时验证。</p><div id="settings-tools">` +
       settingsToolsHTML() +
-      `</div><div id="api-settings">` +
+      `</div></section><div data-page="api" id="api-settings">` +
       apiSettingsHTML() +
       "</div>",
   )
+  const selectPage = (name) => {
+    for (const el of document.querySelectorAll("#dialog [data-page]")) el.hidden = el.dataset.page !== name
+    for (const el of document.querySelectorAll("#dialog [data-pref]")) el.setAttribute("aria-pressed", String(el.dataset.pref === name))
+    $("#modal").scrollTop = 0
+  }
+  for (const el of document.querySelectorAll("#dialog [data-pref]")) el.onclick = () => selectPage(el.dataset.pref)
+  selectPage(page)
   $("#ui-language").value = uiLanguage.preference
   renderUpdates()
   void updateRequest("updateStatus")
@@ -1284,6 +1328,16 @@ async function uploadFiles(files, source, list) {
 }
 {
   const composer = $("#composer")
+  const picker = $("#attach-files")
+  $("#attach").onclick = () => {
+    picker.dataset.room = room
+    picker.click()
+  }
+  picker.onchange = () => {
+    const files = [...picker.files]
+    picker.value = ""
+    if (files.length && picker.dataset.room === room) void uploadDropped(files)
+  }
   let depth = 0
   const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files")
   composer.addEventListener("dragenter", (e) => {
@@ -1362,6 +1416,11 @@ document.addEventListener(
   true,
 )
 window.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && !e.isComposing && !$("#modal").open && data) {
+    e.preventDefault()
+    findRoom()
+    return
+  }
   if (e.key !== "Escape") return
   closeCtxMenu()
   if (!document.querySelector("dialog[open]")) {
@@ -1933,6 +1992,7 @@ async function click(op, id) {
     return
   }
   if (!d) return
+  if (op === "findRoom") return findRoom()
   if (op === "quick") return quickStart()
   if (op === "controls") return showControls()
   if (op === "checkProject") return checkProject()
@@ -1965,6 +2025,11 @@ async function click(op, id) {
           : document.body.classList.contains("sideOff"),
       )
       break
+    case "showSteps":
+      tab = "任务"
+      render(data)
+      togglePanel(true)
+      break
     case "tab":
       tab = id
       render(data)
@@ -1983,7 +2048,8 @@ async function click(op, id) {
       detailList(op === "archives")
       break
     case "tools":
-      openSettings()
+      closeSides()
+      openSettings(id === "tools" || id === "api" ? id : "general")
       break
 
     case "create":

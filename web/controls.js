@@ -4,7 +4,7 @@ function quickStart() {
     return modal(
       "先连接一个工具",
       "<p>任选 Codex、OpenCode、DeepSeek Harness、Claude Code、Gemini CLI、Qwen Code、Copilot CLI、Cursor CLI 或 Goose，安装并登录对应 CLI 后刷新 Rooms；也可以在 data/agents/ 添加自定义 Agent 清单。也可以先搭建团队。</p>" +
-        btn("tools", "工具与连接", "", "line") +
+        btn("tools", "工具与连接", "tools", "line") +
         btn("studio", "先设计团队", "", "primary"),
     )
   const picker = (k, label, rt) =>

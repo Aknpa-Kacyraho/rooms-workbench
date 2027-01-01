@@ -1068,16 +1068,45 @@ function flowMenu() {
           btn("archive", "归档房间", "", "line")),
   )
 }
+function lobbyHome() {
+  const available = data.tools.filter((t) => t.path)
+  const rooms = data.rooms.filter((r) => r.id !== room && !r.archivedAt)
+    .sort((a,b) => b.pending - a.pending || Number(b.active) - Number(a.active))
+  const option = (op, mark, title, description) => btn(op,
+    `<i>${icon(mark,21)}</i><div><strong>${title}</strong><small>${description}</small></div>${icon("arrow",16)}`,
+    "", "start-option")
+  return `<div class="lobby">
+    <section class="lobby-intro">
+      <div><h1>搭建你的 AI 团队</h1>
+      <p>让主策拆解任务，执行者并行协作，<br>最后由你验收成果。</p>
+      ${btn("quick", "快速开始" + icon("arrow",17), "", "primary")}</div>
+      <img src="/workspace.svg" alt="" />
+    </section>
+    <div class="start-options">
+      ${option("studio","plus","空白创建","自定义岗位和工作流程")}
+      ${option("gallery","box","从模板开始","复用团队配置")}
+      ${option("classic","users","经典房间","直接和多个成员对话")}
+    </div>
+    ${rooms.length ? `<section class="lobby-rooms"><div class="row"><h3>我的房间</h3>${btn("findRoom",icon("search",15)+" 搜索房间","","plain")}</div>
+      ${rooms.slice(0, 4).map((r) => btn("switch", icon("hash",16)+`<strong translate="no">${esc(r.name)}</strong>
+        <small>${r.count} ${uiLanguage.translate("位成员")}</small>
+        <span class="room-state ${r.pending ? "pending" : r.active ? "working" : ""}">${r.pending ? "待我决定" : r.active ? "运行中" : "空闲"}</span>`+icon("arrow",16),r.id,"room-link")).join("")}</section>` : ""}
+    <section class="lobby-tools"><div class="row"><h3>本机工具</h3>${btn("tools",icon("sliders",15)+" 管理连接","tools","plain")}</div>
+      <div class="tools-list">${available.map((t) => `<span>${av(t.runtime)}<b translate="no">${esc(t.name)}</b></span>`).join("") || "<p>尚未检测到工具，请先连接 CLI 或 API。</p>"}</div>
+    </section>
+  </div>`
+}
 function flowWelcome() {
   if (!d.flow)
-    return `<div class="welcome st-home"><div class="st-art">${icon("users", 35)}<i></i>${["codex", "deepseek-harness", "opencode"].map(av).join("")}</div><h1>搭建你的 AI 团队</h1><p>从一个岗位开始，连接执行者，安排工作流程。<br>每个会话都能独立选择工具、模型和推理强度。</p><div class="suggest">${btn("quick", "快速开始", "", "primary")}${btn("studio", icon("plus", 16) + " 空白创建", "", "st-line")}${btn("gallery", icon("box", 16) + " 从模板开始", "", "st-line")}</div>${btn("classic", "使用经典房间 " + icon("arrow", 14), "", "plain")}</div>`
+    return lobbyHome()
   const f = d.flow
-  return `<div class="welcome"><div class="st-band">${active()
+  const path = f.spec.steps.slice(0, 4).map((s) => `<span translate="no">${esc(s.name)}</span>`).join(icon("arrow", 13))
+  return `<div class="welcome room-intro"><div class="st-band">${active()
     .slice(0, 8)
     .map((m) => av(m.agent.runtime))
     .join(
       "",
-    )}</div><h1 translate="no">${esc(d.room.name)}</h1><p>${f.spec.roles.length} 个岗位 · ${f.spec.sessions.length} 个会话 · ${f.spec.steps.length} 个步骤</p><div class="suggest">${btn("editStudio", icon("users", 16) + " 编辑团队", "", "st-line")}${btn("launch", icon("play", 15) + " 启动流程", "", "primary")}</div></div>`
+    )}</div><h1 translate="no">${esc(d.room.name)}</h1><p>${f.spec.roles.length} 个岗位 · ${f.spec.sessions.length} 个会话 · ${f.spec.steps.length} 个步骤</p>${path ? btn("showSteps", path + (f.spec.steps.length > 4 ? "<span>…</span>" : ""), "", "step-preview", "查看工作流程") : ""}<div class="suggest">${btn("editStudio", icon("users", 16) + " 编辑团队", "", "st-line")}${btn("launch", icon("play", 15) + " 启动流程", "", "primary")}</div></div>`
 }
 function flowPath(steps) {
   if (!steps.some((step) => step.dependsOn)) return "<p>" + esc(steps.map((step) => step.name).join(" → ")) + "</p>"

@@ -31,6 +31,7 @@
         ></button>
       </div>
       <button class="new" data-do="create"><i data-i="plus"></i>新建房间</button>
+      <button class="find-room" data-do="findRoom" aria-keyshortcuts="Control+k"><i data-i="search"></i>搜索房间<kbd>Ctrl K</kbd></button>
       <div class="label">工作空间</div>
       <button data-do="gallery"><i data-i="users"></i>团队模板</button>
       <button data-do="inbox"><i data-i="inbox"></i>待我决定<span id="pending"></span></button>
@@ -38,7 +39,7 @@
       <div class="label">我的房间<span id="count"></span></div>
       <div id="rooms"></div>
       <button class="settings" data-do="tools"><i data-i="sliders"></i>设置 / Settings<span id="update-dot" hidden>↑</span><span id="connected"></span></button>
-      <div class="foot"><span class="dot"></span>本地工作台<span>v0.25.0</span></div>
+      <div class="foot"><span class="dot"></span>本地工作台<span>v0.26.0</span></div>
     </nav>
     <main>
       <header>
@@ -60,6 +61,8 @@
             aria-label="消息"
           ></textarea>
           <div class="tools">
+            <input id="attach-files" type="file" multiple hidden />
+            <button id="attach" type="button" title="添加附件（单个文件最多 20 MiB）" aria-label="添加附件" data-i="clip"></button>
             <div class="target">
               <span>@</span
               ><select id="target" aria-label="收件人"></select

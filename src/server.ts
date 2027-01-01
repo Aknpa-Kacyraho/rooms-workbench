@@ -38,6 +38,7 @@ const assets = new Map([
   ["/team.css", "team.css"],
   ["/style.css", "style.css"],
   ["/mark.svg", "mark.svg"],
+  ["/workspace.svg", "workspace.svg"],
 ])
 const types: Record<string, string> = {
   html: "text/html",

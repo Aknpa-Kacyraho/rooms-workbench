@@ -1,0 +1,78 @@
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { runInNewContext } from "node:vm"
+
+const read = (file: string) => readFileSync(new URL("../" + file, import.meta.url), "utf8")
+const app = read("web/app.js")
+const studio = read("web/studio.js")
+function section(source: string, start: string, end: string) {
+  const a = source.indexOf(start)
+  const b = source.indexOf(end, a)
+  assert.ok(a >= 0 && b > a)
+  return source.slice(a, b)
+}
+const source = section(app, "const icons =", "document.querySelectorAll") +
+  section(app, "const esc =", "const key = location") +
+  section(studio, "function lobbyHome()", "function flowPath(") +
+  section(app, "function findRoom()", "function bindApiSettings()")
+const rooms = [
+  { id: "home", name: "协作大厅" },
+  { id: "1", name: "Idle" },
+  { id: "2", name: "Hidden", archivedAt: 100 },
+  { id: "3", name: "Active", active: true },
+  { id: "4", name: "Decide <img>", pending: 1 },
+].map((r) => ({ pending: 0, active: false, count: 2, ...r }))
+const base = { room: "home", data: { rooms, tools: [] }, uiLanguage: { translate: (v: string) => v } }
+
+test("大厅优先待决与运行房间，过滤归档，转义房间名，保留所有创建入口", () => {
+  const html = runInNewContext(source + "lobbyHome()", base)
+  assert.ok(html.indexOf("Decide &lt;img&gt;") < html.indexOf("Active"))
+  assert.ok(html.indexOf("Active") < html.indexOf("Idle"))
+  assert.doesNotMatch(html, /Hidden|协作大厅|<img>/)
+  for (const action of ["quick","gallery","studio","classic","tools","findRoom"])
+    assert.ok(html.includes('data-do="' + action + '"'))
+  assert.match(html, /尚未检测到工具/)
+})
+
+test("房间搜索过滤名称，方向键切换，回车选择，组合输入不误触", () => {
+  let selected = -1
+  const field: any = { value: "", focus() {} }
+  const list = { innerHTML: "", querySelector: () => true,
+    children: [0,1].map((i) => ({
+      classList: { add() {}, remove() {} }, scrollIntoView() {}, click() { selected = i },
+    })) }
+  runInNewContext(source + "findRoom()", { ...base, modal() {}, closeSides() {},
+    $: (q: string) => q === "#room-results" ? list : field })
+  assert.doesNotMatch(list.innerHTML, /Hidden/)
+  const key = (key: string, isComposing = false) => field.onkeydown({ key, isComposing, preventDefault() {} })
+  key("ArrowUp")
+  key("Enter", true)
+  assert.equal(selected, -1)
+  key("Enter")
+  assert.equal(selected, 1)
+  field.value = " aCTiVe "
+  field.oninput()
+  assert.match(list.innerHTML, /Active/)
+  assert.doesNotMatch(list.innerHTML, /Idle/)
+  field.value = "zzzz"
+  field.oninput()
+  assert.match(list.innerHTML, /没有匹配/)
+})
+
+test("设置切换只隐藏非当前页，工具入口直达连接页", () => {
+  const tabs = ["general","tools","api"].map((pref) => ({dataset:{pref}, setAttribute() {}, onclick() {} }))
+  const panels = tabs.map((t) => ({dataset:{page:t.dataset.pref}, hidden:false}))
+  runInNewContext(source + 'openSettings("tools")', { ...base, modal() {}, settingsToolsHTML() {}, apiSettingsHTML() {},
+    renderUpdates() {}, updateRequest() {}, bindApiSettings() {}, $: () => ({}),
+    document: {querySelectorAll: (q: string) => q.includes("data-page") ? panels : tabs} })
+  assert.deepEqual(panels.map((p) => p.hidden), [true,false,true])
+  tabs[2].onclick()
+  assert.deepEqual(panels.map((p) => p.hidden), [true,true,false])
+})
+
+test("大厅图形同时包含在网页白名单与桌面分发清单", () => {
+  assert.match(read("web/workspace.svg"), /<svg /)
+  assert.match(read("src/server.ts"), /"\/workspace\.svg", "workspace\.svg"/)
+  assert.match(read("scripts/build-desktop.ps1"), / workspace\.svg /)
+})
