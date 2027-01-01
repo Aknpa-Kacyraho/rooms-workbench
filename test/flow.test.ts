@@ -908,6 +908,11 @@ test("主策按同岗会话分配技能，去重并过滤未知技能，固定�
 
 test("旧模型省略技能时按游戏任务匹配，显式空列表与常规工程不触发", async () => {
   const { taskSkills } = await import("../src/game-skills.ts")
+  assert.deepEqual(taskSkills(undefined, "", "调整Unity3D预制体"), ["unity"])
+  for (const engine of ["UE", "UE4", "UE5.4", "Unreal Engine", "虚幻引擎"])
+    assert.deepEqual(taskSkills(undefined, "", engine + "蓝图"), ["unreal"])
+  assert.deepEqual(taskSkills([], "", "Unity 场景"), [])
+  assert.deepEqual(taskSkills(undefined, "Community", "性能优化"), [])
   assert.deepEqual(taskSkills(undefined, "恐怖游戏", "音效"), ["audio"])
   assert.deepEqual(taskSkills([], "恐怖游戏", "音效"), [])
   assert.deepEqual(taskSkills(undefined, "报表", "性能优化"), [])

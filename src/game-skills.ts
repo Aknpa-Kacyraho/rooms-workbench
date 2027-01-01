@@ -76,7 +76,11 @@ export function taskSkills(raw: unknown, objective: string, job: string): string
     })
     if (!raw.length || ids.length) return [...new Set(ids)].slice(0, 3)
   }
-  if (!/游戏|玩法|关卡|打击感|试玩|gameplay|\bgames?\b|three\.?js|godot|unity|unreal/i.test(objective + " " + job)) return []
+  const unity = /\bunity(?:3d)?\b/i
+  const unreal = /\b(?:unreal(?:\s*engine)?|ue)[45]?\b|虚幻引擎|虚幻[45]/i
+  const context = objective + " " + job
+  if (!/游戏|玩法|关卡|打击感|试玩|gameplay|\bgames?\b|three\.?js|godot/i.test(context) &&
+      !unity.test(context) && !unreal.test(context)) return []
   const rules: [string, RegExp][] = [
     ["playtest", /试玩|复验|游戏测试|playtest|\bQA\b/i],
     ["feel", /手感|打击|命中|后摇|输入延迟|game feel/i],
@@ -89,6 +93,8 @@ export function taskSkills(raw: unknown, objective: string, job: string): string
     ["architecture", /架构|状态机|模拟层|architecture/i],
     ["three", /three\.?js/i],
     ["godot", /godot/i],
+    ["unity", unity],
+    ["unreal", unreal],
   ]
   return rules.filter(([, pattern]) => pattern.test(job)).map(([id]) => id).slice(0, 3)
 }

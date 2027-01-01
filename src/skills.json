@@ -1,5 +1,5 @@
 {
-  "version": "1.0.0",
+  "version": "1.1.0",
   "skills": [
     {
       "id": "design",
@@ -70,6 +70,20 @@
       "en": "Three.js rendering",
       "guide": "检查设备像素比、画布缩放、相机宽高比及色彩空间。在相同视角对比 renderer.info 的绘制调用与三角形数，反复切场后检查纹理和几何体释放。",
       "preview": "Check pixel ratio, resizing, camera aspect and color space. Compare renderer.info counts and resource cleanup across scene changes."
+    },
+    {
+      "id": "unity",
+      "name": "Unity 场景与预制体",
+      "en": "Unity scenes and prefabs",
+      "guide": "核对场景与预制体的序列化引用、实例覆盖和组件启停时的事件订阅。区分逐帧输入与固定步长物理更新，保留资源对应的 .meta 文件。反复切换场景，检查丢失引用、重复实例和控制台异常，再用目标平台构建验证入口场景。",
+      "preview": "Check prefab overrides, serialized references, event subscriptions and physics timing. Preserve .meta files, reload scenes and verify startup in a target build."
+    },
+    {
+      "id": "unreal",
+      "name": "虚幻引擎（UE）蓝图与 C++",
+      "en": "Unreal Engine (UE) Blueprints and C++",
+      "guide": "沿用项目的蓝图与 C++ 分工，核对 Actor、组件的初始化、销毁和委托解绑。修改反射属性后编译相关蓝图，检查默认值与关卡实例引用。优先用编辑器操作二进制资产，在 PIE 和打包版本中分别验证默认地图、资源加载与输出日志。",
+      "preview": "Check Actor and component lifecycles, delegates and Blueprint defaults after C++ changes. Edit binary assets in the editor and verify maps, assets and logs in PIE and a packaged build."
     },
     {
       "id": "godot",
