@@ -1066,7 +1066,7 @@ export function argsFor({
     ]
   }
   if (runtime === "opencode")
-    return ["run", "--standalone", "--format", "json", ...m, ...(session ? ["--session", session] : [])]
+    return ["run", "--standalone", "--format", "json", "--thinking", ...m, ...(session ? ["--session", session] : [])]
   if (runtime === "deepseek-harness") {
     const selected = new Set(mcp)
     const all = mcpServers ?? mcpOptions["deepseek-harness"]
@@ -1175,6 +1175,28 @@ export class Stream {
   message = ""
   usage?: Usage
   private incomplete = false
+  private thinking = ""
+  private thinkMessage = ""
+  private activity = ""
+  live(limit = 3000) {
+    const sections: string[] = []
+    if (this.activity) sections.push(this.activity)
+    if (this.thinking) sections.push("思考中…\n" + this.thinking)
+    if (this.text) sections.push(this.text)
+    const all = sections.join("\n\n")
+    return all.length > limit ? "…" + all.slice(all.length - limit + 1) : all
+  }
+  private toolEvent(part: any) {
+    const name = typeof part?.tool === "string" ? part.tool : typeof part?.name === "string" ? part.name : ""
+    if (!name) return
+    const input = part?.state?.input && typeof part.state.input === "object" ? part.state.input : {}
+    const raw = [input.command, input.filePath, input.path, input.pattern, input.query, input.description, input.url].find(
+      (value) => typeof value === "string" && !!value.trim(),
+    )
+    const brief = typeof raw === "string" ? " · " + raw.replace(/\s+/g, " ").trim().slice(0, 120) : ""
+    const failed = part?.state?.status === "error" ? "（失败）" : ""
+    this.activity = "工具 " + name + brief + failed
+  }
   amounts(input: Pick<CliInput, "runtime" | "session" | "previousUsage">): { usage?: Usage; usageTotal?: Usage } {
     const total = this.usage
     if (input.runtime !== "codex" || !total) return { usage: total }
@@ -1242,6 +1264,10 @@ export class Stream {
         this.text = e.item.text
         if (this.watchDirectives && !this.directive && hasDirective(this.text)) this.directive = this.text
       }
+      if (e.type === "item.completed" && e.item?.type === "reasoning" && typeof e.item.text === "string" && e.item.text.trim())
+        this.thinking = e.item.text.slice(-8000)
+      if (e.type === "item.completed" && e.item?.type === "command_execution" && typeof e.item.command === "string")
+        this.activity = "工具 shell · " + e.item.command.replace(/\s+/g, " ").trim().slice(0, 120)
       if (e.type === "turn.completed") {
         this.done = true
         const u = e.usage
@@ -1253,11 +1279,23 @@ export class Stream {
     if (runtime === "opencode") {
       if (e.sessionID) this.session = e.sessionID
       if (e.type === "step_start") this.done = false
+      if (e.type === "reasoning" && typeof e.part?.text === "string") {
+        if (this.thinkMessage !== e.part.messageID) {
+          this.thinkMessage = e.part.messageID
+          this.thinking = ""
+        }
+        this.thinking = (this.thinking + e.part.text).slice(-8000)
+      }
       if (e.type === "text" && typeof e.part?.text === "string") {
-        if (this.message !== e.part.messageID) this.text = ""
-        this.message = e.part.messageID
+        if (this.message !== e.part.messageID) {
+          this.text = ""
+          if (this.thinkMessage !== e.part.messageID) this.thinking = ""
+          this.message = e.part.messageID
+        }
         this.text += e.part.text
       }
+      if (e.type === "tool_use" && e.part) this.toolEvent(e.part)
+      if (e.type === "retry") this.activity = "请求受限，等待自动重试" + (e.attempt ? "（第 " + e.attempt + " 次）" : "") + "…"
       if (e.type === "step_finish") {
         this.done = e.part?.reason === "stop" || e.part?.reason === "end_turn"
         const u = e.part?.tokens
@@ -1677,9 +1715,10 @@ export async function runCli(
       })
       createInterface({ input: child.stdout, crlfDelay: Infinity }).on("line", (line) => {
         if (docMode || rawTextMode) return
-        const last = stream.text
+        const last = stream.live()
         stream.read(input.runtime, line)
-        if (stream.text && stream.text !== last) input.preview(stream.text.slice(0, 3000))
+        const live = stream.live()
+        if (live && live !== last) input.preview(live)
         if (input.watchDirectives && stream.directive && !early) {
           early = true
           killChild()
@@ -1691,14 +1730,17 @@ export async function runCli(
     if (restricted && code === 125) throw Error("Windows 权限隔离启动失败，已拒绝执行")
     if (docMode) {
       stream.consume(input.runtime, rawOutput())
-      if (stream.text) input.preview(stream.text.slice(0, 3000))
+      const live = stream.live()
+      if (live) input.preview(live)
     } else if (rawTextMode) {
       stream.text = rawOutput().trim()
       stream.done = code === 0
-      if (stream.text) input.preview(stream.text.slice(0, 3000))
+      const live = stream.live()
+      if (live) input.preview(live)
     } else if (spec?.output === "jsonl" && !early && !stream.done && !stream.session && !stream.text) {
       stream.consume(input.runtime, rawOutput())
-      if (stream.text) input.preview(stream.text.slice(0, 3000))
+      const live = stream.live()
+      if (live) input.preview(live)
     }
     const synthetic = !!spec?.synthetic
     const fallbackSession = input.session || (synthetic || custom ? "local-" + randomUUID() : "")

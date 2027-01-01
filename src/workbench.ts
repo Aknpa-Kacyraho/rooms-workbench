@@ -481,7 +481,8 @@ export class Workbench implements AgentAdapter {
             : buildPrompt(s, e),
         signal: controller.signal,
         preview: (t) => {
-          job.preview = t.split("ROOMS/")[0]
+          const marker = t.search(/(?:^|\n)ROOMS\//)
+          job.preview = marker >= 0 ? t.slice(0, marker) : t
         },
       }
       let result: Awaited<ReturnType<typeof runCli>>

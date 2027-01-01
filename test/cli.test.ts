@@ -30,6 +30,7 @@ test("OpenCode 分离与内嵌变体均可续接，拒绝混淆或注入参数",
   const input = { ...base, runtime: "opencode" as const, model: "deepseek/deepseek-v4-pro", session: "ses_12" }
   const args = argsFor({ ...input, effort: "max" })
   assert.deepEqual(args, argsFor({ ...input, model: input.model + "#max" }))
+  assert.deepEqual(args.slice(0, 5), ["run", "--standalone", "--format", "json", "--thinking"])
   assert.deepEqual(args.slice(-4), ["--model", input.model + "#max", "--session", "ses_12"])
   assert.throws(() => argsFor({ ...input, model: input.model + "#high", effort: "max" }))
   assert.throws(() => argsFor({ ...input, model: "", effort: "max" }))
@@ -103,6 +104,70 @@ setTimeout(()=>{},15000)
   } finally {
     if (original === undefined) delete process.env.ROOMS_CODEX
     else process.env.ROOMS_CODEX = original
+    await rm(dir, { recursive: true, force: true, maxRetries: 18, retryDelay: 100 })
+  }
+})
+
+test("实时输出展示 OpenCode 思考与工具活动，且不污染最终正文", () => {
+  const stream = new Stream()
+  stream.read("opencode", JSON.stringify({ type: "step_start", sessionID: "ses_1", part: { messageID: "m1" } }))
+  stream.read("opencode", JSON.stringify({ type: "reasoning", part: { messageID: "m1", text: "先检查" } }))
+  stream.read("opencode", JSON.stringify({ type: "reasoning", part: { messageID: "m1", text: "文件" } }))
+  assert.equal(stream.text, "")
+  assert.match(stream.live(), /思考中…[\s\S]*先检查文件/)
+  stream.read(
+    "opencode",
+    JSON.stringify({ type: "tool_use", part: { tool: "bash", state: { status: "completed", input: { command: "npm  test" } } } }),
+  )
+  assert.equal(stream.text, "")
+  assert.match(stream.live(), /工具 bash · npm test/)
+  stream.read("opencode", JSON.stringify({ type: "text", part: { messageID: "m1", text: "最终" } }))
+  assert.equal(stream.text, "最终")
+  assert.match(stream.live(), /最终/)
+  stream.read("opencode", JSON.stringify({ type: "text", part: { messageID: "m2", text: "新回复" } }))
+  assert.equal(stream.text, "新回复")
+  assert.doesNotMatch(stream.live(), /先检查/)
+  assert.ok(stream.live(160).length <= 160)
+  const codex = new Stream()
+  codex.read("codex", JSON.stringify({ type: "item.completed", item: { type: "reasoning", text: "分析中" } }))
+  assert.equal(codex.text, "")
+  assert.match(codex.live(), /思考中…[\s\S]*分析中/)
+})
+
+test("OpenCode 流式事件经 runCli 推送到实时预览且最终只返回正文", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "opencode-stream-"))
+  const original = process.env.ROOMS_OPENCODE
+  const win = process.platform === "win32"
+  try {
+    const script = join(dir, "fixture.cjs")
+    writeFileSync(
+      script,
+      `#!/usr/bin/env node
+const lines = [
+  {type:"step_start",sessionID:"ses_fixture",part:{messageID:"m1"}},
+  {type:"reasoning",sessionID:"ses_fixture",part:{messageID:"m1",text:"先检查"}},
+  {type:"tool_use",sessionID:"ses_fixture",part:{tool:"bash",state:{status:"completed",input:{command:"echo ok"}}}},
+  {type:"text",sessionID:"ses_fixture",part:{messageID:"m1",text:"最终回复"}},
+  {type:"step_finish",sessionID:"ses_fixture",part:{messageID:"m1",reason:"stop",tokens:{input:10,output:2,cache:{read:0,write:0}}}},
+]
+for (const line of lines) console.log(JSON.stringify(line))
+`,
+      { mode: 0o700 },
+    )
+    const exe = win ? join(dir, "fixture.cmd") : script
+    if (win) writeFileSync(exe, '@echo off\r\n"' + process.execPath + '" "%~dp0fixture.cjs" %*\r\n')
+    process.env.ROOMS_OPENCODE = exe
+    const previews: string[] = []
+    const result = await runCli({ ...base, runtime: "opencode", cwd: dir, preview: (t) => previews.push(t) })
+    assert.equal(result.session, "ses_fixture")
+    assert.equal(result.text, "最终回复")
+    assert.ok(previews.some((p) => /思考中…[\s\S]*先检查/.test(p)))
+    assert.ok(previews.some((p) => /工具 bash · echo ok/.test(p)))
+    assert.ok(previews.some((p) => /最终回复/.test(p)))
+    assert.ok(!result.text.includes("先检查"))
+  } finally {
+    if (original === undefined) delete process.env.ROOMS_OPENCODE
+    else process.env.ROOMS_OPENCODE = original
     await rm(dir, { recursive: true, force: true, maxRetries: 18, retryDelay: 100 })
   }
 })

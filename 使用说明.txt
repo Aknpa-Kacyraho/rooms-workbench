@@ -1,6 +1,6 @@
-Rooms 0.27.2 · Windows x64
+Rooms 0.27.3 · Windows x64
 
-0.27.2 修复主策省略技能时 Godot、Unity、虚幻引擎（UE）、Three.js 技能未按本轮目标自动补选的问题，并验证技能方法会注入执行提示词。可在「设置与连接 → 检查更新」一键更新 Rooms 或内置技能。启动时及每 12 小时自动检查，可关闭。安装版使用独立目录，原免安装版用户可备份后使用 ZIP 更新。
+0.27.3 修复实时输出经常长时间只显示“等待模型输出”的问题：OpenCode 会展示思考过程、工具调用与重试提示，最终正文保持不变；不增加模型调用或提示词 Token。可在「设置与连接 → 检查更新」一键更新 Rooms 或内置技能。启动时及每 12 小时自动检查，可关闭。安装版使用独立目录，原免安装版用户可备份后使用 ZIP 更新。
 
 Extract the entire ZIP to a writable folder, then open Rooms.exe. Rooms opens its own desktop window using the built-in Windows WebView2 Runtime (with a Microsoft Edge fallback), and needs at least one signed-in CLI or an API provider.
 Choose Settings → Language to use English, Simplified Chinese or the system default. Open Quick start in the Lobby to create your first team.
