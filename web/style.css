@@ -919,6 +919,9 @@ article .text {
   width: 100%;
   padding: 0 3px;
   min-height: 54px;
+  max-height: 180px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   resize: none;
   line-height: 1.65;
   font-size: 15px;

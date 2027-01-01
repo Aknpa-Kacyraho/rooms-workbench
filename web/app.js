@@ -97,7 +97,8 @@ let data,
   stick = true,
   unread = false,
   hostReadySent = false,
-  dialogRevision = 0
+  dialogRevision = 0,
+  lastStateText = ""
 const member = (id) => d.members.find((m) => m.id === id)
 const active = () => d.members.filter((m) => !m.leftAt)
 const name = (id) => esc(member(id)?.name || "已离开成员")
@@ -282,7 +283,17 @@ async function refresh() {
   try {
     guardUi()
     const next = await api("state")
-    if (!busy && data === before) render(next)
+    if (!busy && data === before) {
+      const text = JSON.stringify(next)
+      if (text === lastStateText) {
+        data = next
+        d = next.detail
+        if (inspectorMemberId) {
+          inspectorLastSync = Date.now()
+          renderInspector()
+        }
+      } else render(next)
+    }
     notifyHostReady()
     document.body.classList.remove("offline")
   } catch (e) {
@@ -320,6 +331,7 @@ function enter(element, x, y, delay = 0) {
   )
 }
 function render(next) {
+  lastStateText = JSON.stringify(next)
   const previous = d
   const oldTab = $("#tabs .current")?.dataset.id
   const changed = room !== next.detail.room.id
@@ -424,7 +436,11 @@ function render(next) {
     $("#target").value =
       prev && [...$("#target").options].some((o) => o.value === prev) ? prev : prev || d.lean || d.flow ? "note" : "all"
   if (d.flow && d.run) $("#target").value = "note"
-  if (changed) $("#input").value = drafts.get(room)?.[0] || ""
+  if (changed) {
+    $("#input").value = drafts.get(room)?.[0] || ""
+    inputFitLength = -1
+    queueInputFit()
+  }
   const jobs = d.jobs.filter((j) => j.started)
   put(
     "#activity",
@@ -466,7 +482,27 @@ function hint() {
       ? "将同时唤醒 " + active().length + " 位成员，回复在房间内可见"
       : "仅唤醒所选成员，回复在房间内可见"
   if (uploading.has(room)) $("#hint").textContent = "正在上传附件，完成后即可发送"
-  $("#send").disabled = uploading.has(room) || !($("#input").value.trim() || attached.length) || (!passive && !active().length)
+  const value = $("#input").value
+  const hasText = value.length > 0 && /\S/.test(value)
+  $("#send").disabled = uploading.has(room) || !(hasText || attached.length) || (!passive && !active().length)
+}
+let inputFitFrame = 0,
+  inputFitLength = -1
+function fitInput() {
+  inputFitFrame = 0
+  const box = $("#input")
+  if (!box) return
+  const length = box.value.length
+  if (box.offsetHeight >= 179 && length >= inputFitLength) {
+    inputFitLength = length
+    return
+  }
+  inputFitLength = length
+  box.style.height = "0px"
+  box.style.height = Math.max(54, Math.min(180, box.scrollHeight)) + "px"
+}
+function queueInputFit() {
+  if (!inputFitFrame) inputFitFrame = requestAnimationFrame(fitInput)
 }
 function welcome() {
   if (!d.room.archivedAt && (d.flow || (d.room.name === "协作大厅" && !d.run))) return flowWelcome()
@@ -478,10 +514,25 @@ function welcome() {
   <div class="suggest">${team.length ? (!d.room.archivedAt ? btn("create", icon("users", 16) + "按岗位组队", "", "primary") + btn("sessions", icon("sliders", 16) + "会话与模型") : "") + btn("prompt", icon("spark", 16) + "一起评审方案", "请从各自的专业视角评审下面的方案，指出主要风险和改进建议。\\n") + btn("prompt", icon("file", 16) + "梳理当前项目", "请只读查看当前项目，简要介绍代码结构、启动方式和待解决的问题。") : btn("add", icon("plus") + "添加成员", "", "primary")}</div></div>`
 }
 let feedRows = new Map()
+let feedSignature = ""
+const markdownCache = new Map()
 function renderFeed(reset) {
   const feed = $("#feed")
+  const signature = [
+    room,
+    uiLanguage.locale || "",
+    d.room.archivedAt || "",
+    d.flow ? "1" : "0",
+    d.run ? (d.run.id || "") + ":" + (d.run.objective || "").length : "",
+    d.messages.map((m) => m.id + ":" + m.senderKind + ":" + (m.text || "").length + ":" + (m.targets || []).join(",")).join(","),
+    d.deliveries.map((x) => x.id + ":" + x.state).join(","),
+    d.members.map((m) => m.id + ":" + m.name + ":" + (m.leftAt || "")).join(","),
+  ].join("|")
+  if (!reset && signature === feedSignature && feedRows.size) return
+  feedSignature = signature
   if (!d.messages.length) {
     feedRows.clear()
+    markdownCache.clear()
     put("#feed", welcome())
     return
   }
@@ -489,6 +540,7 @@ function renderFeed(reset) {
     feed.replaceChildren()
     feed._html = null
     feedRows.clear()
+    if (reset) markdownCache.clear()
   }
   const next = new Map()
   const template = document.createElement("template")
@@ -554,11 +606,23 @@ function messages(row) {
         : m.text
     const long = raw.length > LONG_MESSAGE
     const expanded = expandedMessages.has(m.id)
-    const body =
-      `<div class="md-body${long && !expanded ? " folded" : ""}">${renderMarkdown(raw)}</div>` +
-      (long
-        ? `<button type="button" class="md-more" data-do="toggleMsg" data-id="${esc(m.id)}" data-chars="${raw.length}" aria-expanded="${expanded}">${expanded ? uiLanguage.translate("收起") : moreMessagesLabel(raw.length)}</button>`
-        : "")
+    let cached = markdownCache.get(m.id)
+    const locale = uiLanguage.locale || ""
+    if (!cached || cached.raw !== raw || cached.expanded !== expanded || cached.long !== long || cached.locale !== locale) {
+      cached = {
+        raw,
+        expanded,
+        long,
+        locale,
+        html:
+          `<div class="md-body${long && !expanded ? " folded" : ""}">${renderMarkdown(raw)}</div>` +
+          (long
+            ? `<button type="button" class="md-more" data-do="toggleMsg" data-id="${esc(m.id)}" data-chars="${raw.length}" aria-expanded="${expanded}">${expanded ? uiLanguage.translate("收起") : moreMessagesLabel(raw.length)}</button>`
+            : ""),
+      }
+      markdownCache.set(m.id, cached)
+    }
+    const body = cached.html
     if (date) row("day-" + m.id, date, false)
     row(
       m.id,
@@ -1278,6 +1342,8 @@ async function send() {
       renderFiles()
     }
     box.style.height = ""
+    inputFitLength = -1
+    queueInputFit()
     hint()
     bottom()
     box.focus()
@@ -2438,10 +2504,11 @@ $("#input").onkeydown = (e) => {
 }
 $("#input").oninput = (e) => {
   const box = e.target
-  box.style.height = "auto"
-  box.style.height = Math.min(180, box.scrollHeight) + "px"
+  queueInputFit()
   if (e.data === "@" && box.value === "@" && !(d.flow && d.run)) {
     box.value = ""
+    inputFitLength = -1
+    queueInputFit()
     modal(
       "选择收件人",
       (d.lean || d.flow ? "" : btn("reply", "所有成员", "all", "line")) +

@@ -97,3 +97,13 @@ test("聊天输入框接线覆盖粘贴附件、Markdown 渲染与长消息折�
   assert.match(app, /class="md-body/)
   assert.match(app, /case "toggleMsg"/)
 })
+
+test("长聊天与长输入不会重复阻塞主线程", () => {
+  assert.match(app, /requestAnimationFrame\(fitInput\)/)
+  assert.doesNotMatch(app, /box\.style\.height = "auto"/)
+  assert.match(app, /box\.offsetHeight >= 179 && length >= inputFitLength/)
+  assert.match(app, /text === lastStateText/)
+  assert.match(app, /feedSignature/)
+  assert.match(app, /markdownCache/)
+  assert.match(read("web/style.css"), /#input \{[\s\S]*?max-height: 180px;[\s\S]*?overflow-y: auto;/)
+})
