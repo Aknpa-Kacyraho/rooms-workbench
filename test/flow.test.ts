@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import type { Blueprint } from "../src/blueprint.ts"
 import { TurnTimeoutError, type CliInput } from "../src/cli.ts"
 import { buildGeneratedFlow } from "../src/workflow-ai.ts"
-import { FINAL_QA_INSTRUCTION, REVIEWER_INSTRUCTION, ensureStaffingSteps, extractStart, extractWorkspace } from "../src/flow.ts"
+import { FINAL_QA_INSTRUCTION, INTEGRATE_INSTRUCTION, REVIEWER_INSTRUCTION, ensureStaffingSteps, extractStart, extractWorkspace, refreshAutoInstructions } from "../src/flow.ts"
 import { wakeTopUp } from "../src/controls.ts"
 import { isTransientPersistentError, persistentWorldStamp } from "../src/persistent.ts"
 import { Workbench } from "../src/workbench.ts"
@@ -442,6 +442,37 @@ test("只有主策的自动流程在增岗后补齐执行步骤，对话 START �
   assert.match(finalQa.context.指令, /与上一轮验收对象不同时必须完整重跑/)
   assert.ok(f.calls.indexOf(integrate) > Math.max(...workCalls.map((c) => f.calls.indexOf(c))))
   assert.ok(f.calls.indexOf(finalQa) > f.calls.indexOf(integrate))
+})
+
+test("集成构建由 AI 判断并申报可直接验收的交付文件，文档任务可打包归档", async (t) => {
+  const spec = team(1)
+  spec.steps = [
+    { id: "auto-plan", name: "制定方案", kind: "plan", roles: ["lead"], instruction: "", input: "goal" },
+    { id: "auto-gate", name: "交付验收", kind: "gate", roles: [], instruction: "", input: "previous" },
+  ]
+  const f = await setup(t, spec, async ({ input, context }) => {
+    if (context.环节 === "制定方案") return '共享约定\nTASK {"to":"开发0","text":"整理文档并交付"}'
+    if (context.环节 === "分工执行") return "文档已整理"
+    if (context.环节 === "集成构建") {
+      mkdirSync(join(input.cwd, "builds"), { recursive: true })
+      writeFileSync(join(input.cwd, "builds", "交付-文档整理.zip"), Buffer.alloc(1024, 1))
+      return '已把整理后的文档打包为交付归档\nDELIVERABLES ["builds/交付-文档整理.zip"]\nFILES ["builds/交付-文档整理.zip"]'
+    }
+    return context.环节 + "完成"
+  })
+  await f.start("整理项目文档并交付")
+  await f.idle()
+  assert.equal(f.run()?.state, "waiting_decision")
+  const integrate = f.calls.find((c) => c.context.环节 === "集成构建")!
+  assert.match(integrate.context.指令, /DELIVERABLES/)
+  assert.match(integrate.context.指令, /文档整理/)
+  const listed = (await f.act("listDeliverables")) as any
+  assert.equal(listed.source, "ai")
+  assert.deepEqual(listed.items.map((x: any) => [x.path, x.kind]), [["builds/交付-文档整理.zip", "zip"]])
+  assert.equal(listed.items[0].size, 1024)
+  const result = f.flow().results.find((r: any) => r.idx === 2)!
+  assert.ok(!String(result.body).includes("DELIVERABLES"))
+  assert.match(String(result.body), /打包为交付归档/)
 })
 
 test("自动流程规划中增岗会重建工作流，新岗位并入执行并保留集成构建与最终复验", async (t) => {
@@ -1565,6 +1596,24 @@ test("自动编排把顶层 QA 岗位与执行岗位分开并避免重复更新"
   assert.deepEqual(spec.steps.find((step) => step.name === "最终复验")?.roles, ["qa-root"])
   assert.ok(!spec.steps.find((step) => step.name === "分工执行")!.roles.includes("qa-root"))
   assert.equal(ensureStaffingSteps(spec, false), false)
+})
+
+test("旧房间保存的自动集成步骤升级为带 DELIVERABLES 协议的指令，自定义指令不被覆盖", () => {
+  const spec = team(1)
+  spec.steps = [
+    { id: "wf_custom", name: "并行实施", kind: "work", roles: ["dev"], instruction: "自定义步骤", input: "previous" },
+    { id: "auto-integrate", name: "集成构建", kind: "work", roles: ["lead"], instruction: "所有执行岗位完成后，由你检查各岗位交付是否都已进入最终产物：旧版本指令", input: "previous" },
+    { id: "auto-final-qa", name: "最终复验", kind: "work", roles: ["lead"], instruction: FINAL_QA_INSTRUCTION, input: "all" },
+    { id: "auto-gate", name: "交付验收", kind: "gate", roles: [], instruction: "", input: "previous" },
+  ]
+  assert.equal(refreshAutoInstructions(spec), true)
+  assert.equal(spec.steps[0].instruction, "自定义步骤")
+  assert.equal(spec.steps[1].instruction, INTEGRATE_INSTRUCTION)
+  assert.match(INTEGRATE_INSTRUCTION, /DELIVERABLES/)
+  assert.equal(refreshAutoInstructions(spec), false)
+  spec.steps[1].instruction = "用户自定义的集成说明"
+  assert.equal(refreshAutoInstructions(spec), false)
+  assert.equal(spec.steps[1].instruction, "用户自定义的集成说明")
 })
 
 test("持续模式无进展指纹读取项目目录与隔离工作树状态，并按房间正确匹配", async (t) => {

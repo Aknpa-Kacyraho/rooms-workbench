@@ -39,9 +39,17 @@ export function initFlow(db: RoomStore) {
       "CREATE TABLE IF NOT EXISTS flow_revisions(run TEXT REFERENCES runs(id),idx INTEGER,member TEXT REFERENCES members(id),note TEXT,previous TEXT,PRIMARY KEY(run,idx,member));" +
       "CREATE TABLE IF NOT EXISTS flow_corrections(run TEXT REFERENCES runs(id),idx INTEGER,member TEXT REFERENCES members(id),issue TEXT,PRIMARY KEY(run,idx,member));" +
       "CREATE TABLE IF NOT EXISTS flow_review_rounds(run TEXT PRIMARY KEY REFERENCES runs(id),rounds INTEGER NOT NULL DEFAULT 0);" +
-      "CREATE TABLE IF NOT EXISTS flow_results(run TEXT REFERENCES runs(id),idx INTEGER,member TEXT REFERENCES members(id),body TEXT,artifact TEXT,PRIMARY KEY(run,idx,member));" +
+      "CREATE TABLE IF NOT EXISTS flow_results(run TEXT REFERENCES runs(id),idx INTEGER,member TEXT REFERENCES members(id),body TEXT,artifact TEXT,deliverables TEXT,PRIMARY KEY(run,idx,member));" +
       "CREATE TABLE IF NOT EXISTS run_pauses(room TEXT PRIMARY KEY REFERENCES rooms(id),run TEXT,kind TEXT NOT NULL,title TEXT NOT NULL,detail TEXT,member TEXT,step INTEGER,created_at INTEGER NOT NULL);",
   )
+  const resultColumns = db.all<{ name?: string }>("PRAGMA table_info(flow_results)")
+  if (!resultColumns.some((column) => column.name === "deliverables")) {
+    try {
+      db.run("ALTER TABLE flow_results ADD COLUMN deliverables TEXT")
+    } catch (error) {
+      if (!String(error).toLowerCase().includes("duplicate column")) throw error
+    }
+  }
   const interrupted = db
     .all<{ run: string }>("SELECT f.run FROM flow_runs f JOIN runs r ON r.id=f.run WHERE r.state='running'")
     .map((row) => row.run)
@@ -547,7 +555,7 @@ export function flowPrompt(s: RoomService, e: DeliveryEnvelope) {
         ? "只根据材料汇总关键改动、验证证据和风险。不调用工具、不复查代码，控制在 400 字内。"
         : autoSpecial
           ? '严格按本步骤的【指令】执行，只读取本步骤必需的文件与证据，不整份读入大文件，不重复其他岗位的调研；不要改动不属于本步骤职责的文件或代码；交付说明遵守指令中的结构与字数要求，不复述计划或历史材料。'
-          : '先读后写，只改本岗位负责的文件，遵守共用约定里的接口和文件边界，不重复或覆盖其他岗位的改动。只读取完成本岗位任务必需的文件片段：大文件用搜索/摘录定位，不要整份读入上下文；长命令输出重定向到文件或只看关键片段与末尾摘要，不要整份打印大文件或测试日志；不要重复其他岗位的调研，也不要在回复里粘贴代码、日志或整份文档。涉及文件修改时必须实际调用工具写入并核对文件存在，自测后报告改动、验证、风险；报告控制在 500 字以内，只写改动的文件、关键实现、验证命令与结果、遗留问题。完成后可将你负责的文件用 git add + git commit 提交到当前本地分支（不要 push，不要提交或暂存其他会话的文件；遇到并发冲突不要强行处理，在交付里说明）。本地提交是可选的，不是交付条件：git add/commit 如因并发锁、.git/index.lock、权限或冲突失败，不要反复争抢，也不要把提交失败当作任务阻塞或输出 BLOCKED；保留工作区改动并照常完成交付，在交付里说明未提交即可。若产出可运行的程序、网页或安装/压缩包，请把最终可直接验收的产物写进 FILES：未要求打包时优先交付可直接运行的入口（例如 .exe、dist/index.html）；要求打包、安装包或 APK 时交付对应 .zip/.7z/.apk/.msi 等安装或压缩产物，并放到 builds/、dist/ 或 release/ 等交付目录。不要申报 tools/、scripts/、SDK 构建工具或测试探针等内部文件，只提交与用户本轮目标对应的最终产物让用户直接验收。末尾单独一行 FILES 后跟改动的相对路径 JSON 数组，例如 FILES ["src/main.ts"]。只有在你完全无法推进（缺少关键上游交付、文件权限或工具不可用，且没有任何可交付进展）时，才在回复开头写 BLOCKED 说明阻塞点、影响和需要的支援；只要完成了部分工作或只剩人工验收、截图、可选本地提交，就按正常交付输出，把未完成项写在遗留里，不要写 BLOCKED。'
+          : '先读后写，只改本岗位负责的文件，遵守共用约定里的接口和文件边界，不重复或覆盖其他岗位的改动。只读取完成本岗位任务必需的文件片段：大文件用搜索/摘录定位，不要整份读入上下文；长命令输出重定向到文件或只看关键片段与末尾摘要，不要整份打印大文件或测试日志；不要重复其他岗位的调研，也不要在回复里粘贴代码、日志或整份文档。涉及文件修改时必须实际调用工具写入并核对文件存在，自测后报告改动、验证、风险；报告控制在 500 字以内，只写改动的文件、关键实现、验证命令与结果、遗留问题。完成后可将你负责的文件用 git add + git commit 提交到当前本地分支（不要 push，不要提交或暂存其他会话的文件；遇到并发冲突不要强行处理，在交付里说明）。本地提交是可选的，不是交付条件：git add/commit 如因并发锁、.git/index.lock、权限或冲突失败，不要反复争抢，也不要把提交失败当作任务阻塞或输出 BLOCKED；保留工作区改动并照常完成交付，在交付里说明未提交即可。若产出可运行的程序、网页或安装/压缩包，请把最终可直接验收的产物写进 FILES：未要求打包时优先交付可直接运行的入口（例如 .exe、dist/index.html）；要求打包、安装包或 APK 时交付对应 .zip/.7z/.apk/.msi 等安装或压缩产物，并放到 builds/、dist/ 或 release/ 等交付目录；若任务交付的是文档、资料整理或调研报告，请把最终可直接查看的文档或整理后的归档（内容分散时打包为 builds/ 等交付目录下的 .zip）写进 FILES，不要把只有过程性的中间文件当作最终交付。若本步骤产出需要用户直接验收的最终文件，请在 FILES 行之前单独一行输出 DELIVERABLES 后跟可直接验收的相对路径 JSON 数组。不要申报 tools/、scripts/、SDK 构建工具或测试探针等内部文件，只提交与用户本轮目标对应的最终产物让用户直接验收。末尾单独一行 FILES 后跟改动的相对路径 JSON 数组，例如 FILES ["src/main.ts"]。只有在你完全无法推进（缺少关键上游交付、文件权限或工具不可用，且没有任何可交付进展）时，才在回复开头写 BLOCKED 说明阻塞点、影响和需要的支援；只要完成了部分工作或只剩人工验收、截图、可选本地提交，就按正常交付输出，把未完成项写在遗留里，不要写 BLOCKED。'
   const askRule =
     step.kind === "plan"
       ? run.persistent
@@ -808,10 +816,24 @@ const NO_DESKTOP_AUTOMATION =
   "不要使用系统级鼠标、键盘或窗口自动化操作真实桌面（例如移动或点击鼠标、发送全局按键、激活/切换/关闭用户窗口），这会抢占用户正在使用的桌面。需要界面或交互验证时，优先编写自动化脚本并在无头或隔离环境中运行（如无头浏览器、引擎 headless/命令行自测、固定输入回放、截图脚本）；确实无法自动化时直接跳过该项验证，在交付或报告里写明「未验证」及原因即可，不要因此输出 BLOCKED，更不要为了验收操控真实桌面。"
 
 const INTEGRATE_INSTRUCTION =
-  "所有执行岗位完成后，由你检查各岗位交付是否都已进入最终产物：逐个核对源码与构建输入齐全，没有被遗漏在临时文件或未跟踪文件里；运行项目构建/打包命令重新生成最终可运行入口；把新增或改动的构建输入（源码/脚本/资源）本地 git add + commit；记录最终产物路径、大小、SHA-256 与构建命令结果；最终产物优先放在 builds/、dist/ 或 release/，压缩包/APK/安装包一并作为交付产物，不要交付 tools/、scripts/ 或 SDK 内部文件；若发现需要某个岗位返工，在交付里写明需要的岗位与原因，不要自己替代他人重写整块业务。只核查最终产物与构建输入，不重读无关源码。交付说明控制在 600 字内。"
+  '所有执行岗位完成后，由你以用户视角检查各岗位交付并决定本轮可直接验收的最终产物：逐个核对源码与构建输入齐全，没有被遗漏在临时文件或未跟踪文件里；若任务是程序、网页、游戏或安装包，运行项目构建/打包命令重新生成最终可运行入口（用户要求多端或打包时列出全部要求的产物）；若任务只是文档整理、调研、方案、数据整理等没有可执行产物的任务，根据用户目标把最终要交付的文件整理成可直接打开的最终文件或归档（例如在 builds/ 下生成 交付-<主题>.zip，可用 zip / Compress-Archive / tar 等），不要把源码、缓存、临时文件或无关资料混进交付包；把新增或改动的构建输入（源码/脚本/资源）本地 git add + commit；记录最终产物路径、大小、SHA-256 与构建命令结果；最终产物优先放在 builds/、dist/ 或 release/，不要交付 tools/、scripts/ 或 SDK 内部文件；若发现需要某个岗位返工，在交付里写明需要的岗位与原因，不要自己替代他人重写整块业务。只核查最终产物与构建输入，不重读无关源码。交付说明控制在 600 字内。在 FILES 行之前单独一行输出 DELIVERABLES 后跟本轮可直接验收的最终产物相对路径 JSON 数组（1 到 8 项，按验收优先级排列，路径必须真实存在且相对项目根目录，不列入源码或中间文件），例如：DELIVERABLES ["builds/交付-文档整理.zip"]。'
 const FINAL_QA_INSTRUCTION =
   "针对『集成构建』之后的最终产物重新执行独立验收：核对最终产物指纹（大小/SHA-256/修改时间），与上一轮验收对象不同时必须完整重跑；覆盖可运行入口启动、核心用户流程、胜负/重置（如适用）、控制台与页面错误、关键公共接口；不要只引用上一轮报告，不要修改实现代码；只验证最终产物与必要证据，不重读全部源码、不重复其他岗位的调研；报告开头先列出本轮可直接验收的最终产物路径（例如 .exe、.zip 或 .apk），再输出最终产物指纹、逐项结果（通过/失败/未验证）、缺陷与风险。界面与交互验证只能用自动化脚本或在无头/隔离环境运行，不要使用系统级鼠标、键盘或窗口自动化操作真实桌面；无法自动化时把该项标为未验证并跳过。报告控制在 800 字内，不重述计划与历史材料。"
 export { INTEGRATE_INSTRUCTION, FINAL_QA_INSTRUCTION }
+export function refreshAutoInstructions(spec: Blueprint) {
+  let changed = false
+  for (const step of spec.steps) {
+    if (
+      step.id === "auto-integrate" &&
+      /^所有执行岗位完成后，由你检查各岗位交付/.test(step.instruction || "") &&
+      step.instruction !== INTEGRATE_INSTRUCTION
+    ) {
+      step.instruction = INTEGRATE_INSTRUCTION
+      changed = true
+    }
+  }
+  return changed
+}
 export const REVIEWER_INSTRUCTION =
   "你是独立的最终审查官，不代表主策或执行岗位。请对照用户原始需求（目标字段）与规划里的验收标准，实际检查最终产物本身（打开/运行入口、核对构建产物或证据、抽查关键流程），判断产品是否真正满足用户要求，不能只看报告。重点检查：用户明确提出的核心功能/玩法是否真的实现并可操作（不是只有静态页面、说明或占位）、交付入口可用、明显缺陷与偏离需求之处；不得修改任何文件。验证只能使用自动化脚本或在无头/隔离环境运行；不要使用系统级鼠标、键盘或窗口自动化操作真实桌面，无法自动化时把该项标为未验证并跳过。报告控制在 600 字内，只写结论、关键证据与问题。最后必须单独一行输出 VERDICT {\"pass\":true或false,\"summary\":\"一句话结论\",\"issues\":[\"具体问题\"],\"instructions\":\"给主策的下一轮具体改进要求与验收标准\"}。只要有任何一项不符合用户要求，pass 必须为 false，并在 instructions 中写清让主策安排返工的内容。"
 function isAutoSteps(steps: Blueprint["steps"]) {
@@ -1588,8 +1610,27 @@ export async function flowReply(
     text = extracted.text
     staff = extracted.items
   }
+  let declaredDeliverables: string | null = null
+  if (e.metadata.purpose === "execute") {
+    const deliverablesLine = text.match(/(?:^|\n)DELIVERABLES[ \t]+(\[[^\n]*\])[ \t]*\r?(?=\n|$)/)
+    if (deliverablesLine) {
+      text = text.slice(0, deliverablesLine.index) + "\n" + text.slice(deliverablesLine.index! + deliverablesLine[0].length)
+      try {
+        const paths = parseDirectiveJson(deliverablesLine[1])
+        if (Array.isArray(paths)) {
+          const list = paths
+            .filter((item): item is string => typeof item === "string")
+            .map((item) => item.trim())
+            .filter(Boolean)
+            .slice(0, 32)
+          if (list.length) declaredDeliverables = JSON.stringify([...new Set(list)])
+        }
+      } catch {}
+    }
+  }
   const files = text.match(/(?:^|\n)FILES\s+(\[[^\n]*\])\s*$/)
   let body = clip(text.slice(0, files?.index ?? text.length).trim(), 12000)
+  if (!body && declaredDeliverables) body = "本轮可直接验收的交付文件已整理完成"
   if (stepDef?.id === "auto-review") {
     if (!verdict)
       verdict = {
@@ -1837,7 +1878,15 @@ export async function flowReply(
       if (e.metadata.purpose === "plan")
         db.run("DELETE FROM flow_corrections WHERE run=? AND idx=? AND member=?", run.id, idx, e.member.id)
       db.run("DELETE FROM flow_revisions WHERE run=? AND idx=? AND member=?", run.id, idx, e.member.id)
-      db.run("INSERT INTO flow_results VALUES(?,?,?,?,?)", run.id, idx, e.member.id, body, artifact)
+      db.run(
+        "INSERT INTO flow_results(run,idx,member,body,artifact,deliverables) VALUES(?,?,?,?,?,?)",
+        run.id,
+        idx,
+        e.member.id,
+        body,
+        artifact,
+        declaredDeliverables,
+      )
       for (const item of failedStaff)
         db.run("INSERT INTO staffing VALUES(?,?,?,?,?,?)", randomUUID(), e.roomId, e.member.id, item.name, item.duty, item.reason)
     })

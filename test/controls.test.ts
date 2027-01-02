@@ -328,6 +328,35 @@ test("多端目标同时列出桌面 exe 与安卓 apk，只要求 exe 时不混
   assert.ok(!apkOnly.includes("desktop/Game.exe"))
 })
 
+test("验收文件优先采用 AI 申报并过滤越界或缺失路径，无效申报回退扫描", async (t) => {
+  const f = await fixture(t)
+  mkdirSync(join(f.project, "docs"), { recursive: true })
+  writeFileSync(join(f.project, "docs", "report.docx"), Buffer.alloc(2048))
+  writeFileSync(join(f.project, "run.bat"), "@echo off\r\n")
+  writeFileSync(join(f.project, "..", "outside.exe"), Buffer.alloc(1024))
+  await f.start()
+  const run = f.detail().run!
+  const member = f.detail().flow!.seats[0].member
+  const setDeclared = async (value: unknown[]) => {
+    f.app().store.run(
+      "INSERT OR REPLACE INTO flow_results(run,idx,member,body,artifact,deliverables) VALUES(?,?,?,?,?,?)",
+      run.id,
+      99,
+      member,
+      "AI 交付",
+      null,
+      JSON.stringify(value),
+    )
+    return (await f.act("listDeliverables")) as any
+  }
+  const ai = await setDeclared(["docs/report.docx", "../outside.exe", "missing.zip", "docs/report.docx"])
+  assert.equal(ai.source, "ai")
+  assert.deepEqual(ai.items.map((x: any) => [x.path, x.kind, x.size]), [["docs/report.docx", "docx", 2048]])
+  const fallback = await setDeclared(["../outside.exe", "missing.zip"])
+  assert.equal(fallback.source, "scan")
+  assert.deepEqual(fallback.items.map((x: any) => x.path), ["run.bat"])
+})
+
 test("只要求桌面端且仅有安装程序时回退列出 setup exe", async (t) => {
   const f = await fixture(t)
   mkdirSync(join(f.project, "builds"), { recursive: true })

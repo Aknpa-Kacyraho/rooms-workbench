@@ -22,6 +22,7 @@ import {
   syncReviewer,
   flowPrompt,
   flowReply,
+  refreshAutoInstructions,
   isFlowManager,
   pump,
   launchFlow,
@@ -48,9 +49,9 @@ import {
 } from "./clarify.ts"
 import { randomUUID } from "node:crypto"
 import { spawn } from "node:child_process"
-import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, statfsSync } from "node:fs"
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, statfsSync } from "node:fs"
 import { cp as copyPath, readdir as readDir, stat as statPath } from "node:fs/promises"
-import { basename, dirname, isAbsolute, join, resolve } from "node:path"
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
 import type { AgentAdapter, DeliveryEnvelope, DeliveryReceipt } from "./adapter.ts"
 import {
   availableMcp,
@@ -82,7 +83,7 @@ import {
 } from "./api.ts"
 import { clip, position, validateTree, advance, stats, taskFor } from "./handoff.ts"
 import { captureBaseline, releaseBaseline, type Baseline } from "./diff.ts"
-import { gitProjectRoot } from "./project-root.ts"
+import { gitProjectRoot, resolveDeclaredFiles } from "./project-root.ts"
 import { buildPrompt, acceptReply } from "./protocol.ts"
 import {
   buildGeneratedFlow,
@@ -213,8 +214,9 @@ export class Workbench implements AgentAdapter {
     for (const row of db.all<{ room: string; spec: string }>("SELECT room,spec FROM designs")) {
       try {
         const spec = JSON.parse(row.spec)
-        if (ensureStaffingSteps(spec, !!limits(db, row.room).reviewer))
-          db.run("UPDATE designs SET spec=? WHERE room=?", JSON.stringify(spec), row.room)
+        const staffed = ensureStaffingSteps(spec, !!limits(db, row.room).reviewer)
+        const refreshed = refreshAutoInstructions(spec)
+        if (staffed || refreshed) db.run("UPDATE designs SET spec=? WHERE room=?", JSON.stringify(spec), row.room)
       } catch {}
     }
     const app = new Workbench(db, data, workspace, execute, retryDelays, options.persistentDelayMs)
@@ -1360,12 +1362,64 @@ export class Workbench implements AgentAdapter {
       drives,
     }
   }
-  private deliverables(id: string) {
+  private deliverables(id: string): {
+    items: { path: string; full: string; kind: string; size: number; mtime: number }[]
+    source: "ai" | "scan"
+  } {
     const root = this.project(id)
     const latest = this.store.get<{ id: string; objective: string; created_at: number }>(
       "SELECT id, objective, created_at FROM runs WHERE room_id=? ORDER BY created_at DESC LIMIT 1",
       id,
     )
+    if (latest) {
+      const declared = this.store.get<{ deliverables: string | null }>(
+        "SELECT deliverables FROM flow_results WHERE run=? AND deliverables IS NOT NULL AND deliverables<>'' ORDER BY idx DESC, rowid DESC LIMIT 1",
+        latest.id,
+      )?.deliverables
+      if (declared) {
+        let paths: unknown = null
+        try {
+          paths = JSON.parse(declared)
+        } catch {}
+        if (Array.isArray(paths)) {
+          const checked = resolveDeclaredFiles(root, paths)
+          let rootReal = root
+          try {
+            rootReal = realpathSync(root)
+          } catch {}
+          const items: { path: string; full: string; kind: string; size: number; mtime: number }[] = []
+          for (const rel of checked.files) {
+            if (items.length >= 8) break
+            const normalized = rel.replaceAll("\\", "/")
+            if (
+              !normalized ||
+              normalized.startsWith("/") ||
+              /^[A-Za-z]:/.test(normalized) ||
+              normalized.split("/").some((part) => !part || part === "." || part === "..")
+            )
+              continue
+            if (items.some((item) => item.path === normalized)) continue
+            const full = resolve(root, normalized)
+            const inside = relative(root, full)
+            if (!inside || inside.startsWith("..") || isAbsolute(inside)) continue
+            try {
+              const info = lstatSync(full)
+              if (!info.isFile()) continue
+              const realRel = relative(rootReal, realpathSync(full))
+              if (!realRel || realRel.startsWith("..") || isAbsolute(realRel)) continue
+              const lower = normalized.toLowerCase()
+              const kind = lower.endsWith(".tar.gz")
+                ? "tar.gz"
+                : lower.includes(".")
+                  ? lower.slice(lower.lastIndexOf(".") + 1)
+                  : "file"
+              items.push({ path: normalized, full, kind, size: info.size, mtime: Math.round(info.mtimeMs) })
+            } catch {}
+          }
+          if (items.length) return { items, source: "ai" }
+        }
+      }
+    }
     const objective = latest?.objective || ""
     const hasObjective = !!objective.trim()
     const mentioned = new Set<string>()
@@ -1541,7 +1595,10 @@ export class Workbench implements AgentAdapter {
       }
       picked.sort(rank)
     }
-    return picked.map((x) => ({ path: x.path, full: x.full, kind: x.kind, size: x.size, mtime: Math.round(x.mtime) }))
+    return {
+      items: picked.map((x) => ({ path: x.path, full: x.full, kind: x.kind, size: x.size, mtime: Math.round(x.mtime) })),
+      source: "scan",
+    }
   }
   private async startFlowFromChat(id: string, goal: string, note = "", clarifyId = "") {
     const s = this.service
@@ -1961,9 +2018,9 @@ export class Workbench implements AgentAdapter {
       })
       return this.snapshot()
     }
-    if (p.op === "listDeliverables") return { items: this.deliverables(id) }
+    if (p.op === "listDeliverables") return this.deliverables(id)
     if (p.op === "launchDeliverable" || p.op === "revealDeliverable") {
-      const item = this.deliverables(id).find((x) => x.path === p.path)
+      const item = this.deliverables(id).items.find((x) => x.path === p.path)
       if (!item) throw Error("验收程序不存在或已变更，请重新打开验收页")
       const reveal = p.op === "revealDeliverable"
       const open: [string, string[]] =

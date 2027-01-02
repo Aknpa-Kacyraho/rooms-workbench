@@ -562,4 +562,7 @@ test("面板刷新与设计器编辑保留滚动位置", () => {
   assert.match(studio, /const panelScroll = panelKey === nextPanelKey \? panel\.scrollTop : 0/)
   assert.match(studio, /const top = \$\("#modal"\)\.scrollTop/)
   assert.match(studio, /wrap\.innerHTML = deliverableSection\(\)[\s\S]*?\$\("#modal"\)\.scrollTop = top/)
+  assert.match(studio, /deliverableSource === "ai" \? "由本轮 AI 根据你的要求判定" : "按本轮目标扫描筛选"/)
+  assert.match(read("web/i18n-studio.js"), /由本轮 AI 根据你的要求判定/)
+  assert.match(read("web/i18n-studio.js"), /可直接验收的交付文件/)
 })
