@@ -3,7 +3,7 @@ const pick = (id, text, chosen) => `<option value="${esc(id)}" ${id === chosen ?
 const newId = () => crypto.randomUUID()
 const blankSpec = () => ({ roles: [], sessions: [], profiles: [], steps: [] })
 const AUTO_INSTRUCTIONS = {
-  integrate: "所有执行岗位完成后，由你以用户视角检查各岗位交付并决定本轮可直接验收的最终产物：逐个核对源码与构建输入齐全，没有被遗漏在临时文件或未跟踪文件里；若任务是程序、网页、游戏或安装包，运行项目构建/打包命令重新生成最终可运行入口（用户要求多端或打包时列出全部要求的产物）；若任务只是文档整理、调研、方案、数据整理等没有可执行产物的任务，根据用户目标把最终要交付的文件整理成可直接打开的最终文件或归档（例如在 builds/ 下生成 交付-<主题>.zip，可用 zip / Compress-Archive / tar 等），不要把源码、缓存、临时文件或无关资料混进交付包；把新增或改动的构建输入（源码/脚本/资源）本地 git add + commit；记录最终产物路径、大小、SHA-256 与构建命令结果；最终产物优先放在 builds/、dist/ 或 release/，不要交付 tools/、scripts/ 或 SDK 内部文件；若发现需要某个岗位返工，在交付里写明需要的岗位与原因，不要自己替代他人重写整块业务。只核查最终产物与构建输入，不重读无关源码。交付说明控制在 600 字内。在 FILES 行之前单独一行输出 DELIVERABLES 后跟本轮可直接验收的最终产物相对路径 JSON 数组（1 到 8 项，按验收优先级排列，路径必须真实存在且相对项目根目录，不列入源码或中间文件），例如：DELIVERABLES [\"builds/交付-文档整理.zip\"]。",
+  integrate: "所有执行岗位完成后，由你以用户视角检查各岗位交付并决定本轮可直接验收的最终产物：逐个核对源码与构建输入齐全，没有被遗漏在临时文件或未跟踪文件里；若任务是程序、网页、游戏或安装包，运行项目构建/打包命令重新生成最终可运行入口（用户要求多端或打包时列出全部要求的产物）；若任务只是文档整理、调研、方案、数据整理等没有可执行产物的任务，根据用户目标把最终要交付的文件整理成可直接打开的最终文件或归档（例如在 builds/ 下生成 交付-<主题>.zip，可用 zip / Compress-Archive / tar 等），不要把源码、缓存、临时文件或无关资料混进交付包；把新增或改动的构建输入（源码/脚本/资源）本地 git add + commit；记录最终产物路径、大小、SHA-256 与构建命令结果；最终产物优先放在 builds/、dist/ 或 release/，不要交付 tools/、scripts/ 或 SDK 内部文件；若发现需要某个岗位返工，在交付里写明需要的岗位与原因，不要自己替代他人重写整块业务。只核查最终产物与构建输入，不重读无关源码。交付说明控制在 600 字内。在 FILES 行之前单独一行输出 DELIVERABLES 后跟本轮可直接验收的最终产物相对路径 JSON 数组（1 到 8 项，按验收优先级排列，路径必须真实存在且相对项目根目录，不列入源码或中间文件），例如：DELIVERABLES [\"builds/交付-文档整理.zip\"]。同时用玩家或最终用户能看懂的话写好简短交付日志：在 FILES 行之前单独一行输出 RELEASE_NOTES 后跟 JSON 对象 {\"updated\":[...],\"fixed\":[...],\"changed\":[...]}，分别写主要更新、主要修复、主要更改，每类 0 到 2 条，每条不超过 40 字；只写玩家或用户能感知的变化，不写内部文件名、函数名、测试命令或技术术语，没有内容的分类写空数组，例如：RELEASE_NOTES {\"updated\":[\"新增双人联机模式\"],\"fixed\":[\"修复载具炮手偏移\"],\"changed\":[]}。",
   finalQa: "针对『集成构建』之后的最终产物重新执行独立验收：核对最终产物指纹（大小/SHA-256/修改时间），与上一轮验收对象不同时必须完整重跑；覆盖可运行入口启动、核心用户流程、胜负/重置（如适用）、控制台与页面错误、关键公共接口；不要只引用上一轮报告，不要修改实现代码；只验证最终产物与必要证据，不重读全部源码、不重复其他岗位的调研；报告开头先列出本轮可直接验收的最终产物路径（例如 .exe、.zip 或 .apk），再输出最终产物指纹、逐项结果（通过/失败/未验证）、缺陷与风险。界面与交互验证只能用自动化脚本或在无头/隔离环境运行，不要使用系统级鼠标、键盘或窗口自动化操作真实桌面；无法自动化时把该项标为未验证并跳过。报告控制在 800 字内，不重述计划与历史材料。",
   reviewer: "你是独立的最终审查官，不代表主策或执行岗位。请对照用户原始需求（目标字段）与规划里的验收标准，实际检查最终产物本身（打开/运行入口、核对构建产物或证据、抽查关键流程），判断产品是否真正满足用户要求，不能只看报告。重点检查：用户明确提出的核心功能/玩法是否真的实现并可操作（不是只有静态页面、说明或占位）、交付入口可用、明显缺陷与偏离需求之处；不得修改任何文件。验证只能使用自动化脚本或在无头/隔离环境运行；不要使用系统级鼠标、键盘或窗口自动化操作真实桌面，无法自动化时把该项标为未验证并跳过。报告控制在 600 字内，只写结论、关键证据与问题。最后必须单独一行输出 VERDICT {\"pass\":true或false,\"summary\":\"一句话结论\",\"issues\":[\"具体问题\"],\"instructions\":\"给主策的下一轮具体改进要求与验收标准\"}。只要有任何一项不符合用户要求，pass 必须为 false，并在 instructions 中写清让主策安排返工的内容。",
 }
@@ -1465,10 +1465,12 @@ async function runFlowAction(op, id) {
       .join("")
     let deliverables = []
     let deliverableSource = "scan"
+    let deliverableNotes = null
     const loadDeliverables = async () => {
-      const listed = await api("listDeliverables").catch(() => ({ items: [], source: "scan" }))
+      const listed = await api("listDeliverables").catch(() => ({ items: [], source: "scan", notes: null }))
       deliverables = listed.items || []
       deliverableSource = listed.source || "scan"
+      deliverableNotes = listed.notes && typeof listed.notes === "object" ? listed.notes : null
     }
     await loadDeliverables()
     const sizeText = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB")
@@ -1512,9 +1514,26 @@ async function runFlowAction(op, id) {
           .join("")}
         ${problems.length ? `<div class="st-review-foot"><span>${esc(uiLanguage.translate("有 {0} 项标记为有问题").replace("{0}", problems.length))}</span><button type="button" class="small" id="st-rework-from-review">${esc(uiLanguage.translate("把问题项写入意见"))}</button></div>` : ""}</div>`
     }
+    const notesSection = () => {
+      if (!deliverableNotes) return ""
+      const groups = [
+        ["updated", "主要更新"],
+        ["fixed", "主要修复"],
+        ["changed", "主要更改"],
+      ]
+        .map(([key, label]) => {
+          const items = Array.isArray(deliverableNotes[key]) ? deliverableNotes[key].filter((item) => typeof item === "string" && item.trim()) : []
+          return items.length
+            ? `<div class="st-notes-group"><strong>${esc(uiLanguage.translate(label))}</strong><ul>${items.map((item) => `<li>${esc(item)}</li>`).join("")}</ul></div>`
+            : ""
+        })
+        .filter(Boolean)
+      if (!groups.length) return ""
+      return `<div class="st-notes"><div class="st-notes-head"><strong>${esc(uiLanguage.translate("本轮交付速览"))}</strong><small>${esc(uiLanguage.translate("给玩家看的简短日志"))}</small></div>${groups.join("")}</div>`
+    }
     modal(
       esc(step?.name || "交付验收"),
-      `<div id="st-gate" data-run="${d.run.id}" data-v="${f.version}">${qualityBanner()}<div id="st-deliver-wrap">${deliverableSection()}</div><p translate="no">${esc(step?.instruction || d.run.objective)}</p>
+      `<div id="st-gate" data-run="${d.run.id}" data-v="${f.version}">${qualityBanner()}<div id="st-deliver-wrap">${deliverableSection()}${notesSection()}</div><p translate="no">${esc(step?.instruction || d.run.objective)}</p>
  ${f.spec.steps
    .slice(0, f.idx)
    .map((t, i) =>
@@ -1535,7 +1554,7 @@ async function runFlowAction(op, id) {
       const wrap = $("#st-deliver-wrap")
       if (!wrap) return
       const top = $("#modal").scrollTop
-      wrap.innerHTML = deliverableSection()
+      wrap.innerHTML = deliverableSection() + notesSection()
       $("#modal").scrollTop = top
     }
     gate.addEventListener("click", async (ev) => {
@@ -1548,6 +1567,7 @@ async function runFlowAction(op, id) {
           const listed = await api("listDeliverables")
           deliverables = listed.items || []
           deliverableSource = listed.source || "scan"
+          deliverableNotes = listed.notes && typeof listed.notes === "object" ? listed.notes : null
         } catch (err) {
           toast(err.message)
         }

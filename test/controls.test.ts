@@ -358,9 +358,21 @@ test("验收文件优先采用 AI 申报并过滤越界或缺失路径，无效�
   const nested = await setDeclared(["builds/报告 2027.pdf", "builds/报告 2027.PDF"])
   assert.equal(nested.source, "ai")
   assert.deepEqual(nested.items.map((x: any) => [x.path, x.kind, x.size]), [["子项目/builds/报告 2027.pdf", "pdf", 4096]])
+  f.app().store.run(
+    "UPDATE flow_results SET notes=? WHERE run=? AND idx=99",
+    JSON.stringify({ updated: ["- 新增文档归档", "长".repeat(120), "第三条"], fixed: ["修复路径校验"], changed: [] }),
+    run.id,
+  )
+  const withNotes = (await f.act("listDeliverables")) as any
+  assert.equal(withNotes.notes.updated.length, 2)
+  assert.equal(withNotes.notes.updated[0], "新增文档归档")
+  assert.equal(withNotes.notes.updated[1].length, 80)
+  assert.deepEqual(withNotes.notes.fixed, ["修复路径校验"])
+  assert.deepEqual(withNotes.notes.changed, [])
   const fallback = await setDeclared(["../outside.exe", "missing.zip"])
   assert.equal(fallback.source, "scan")
   assert.deepEqual(fallback.items.map((x: any) => x.path), ["run.bat"])
+  assert.equal(fallback.notes, null)
 })
 
 test("只要求桌面端且仅有安装程序时回退列出 setup exe", async (t) => {

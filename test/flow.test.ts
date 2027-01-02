@@ -456,7 +456,7 @@ test("集成构建由 AI 判断并申报可直接验收的交付文件，文档�
     if (context.环节 === "集成构建") {
       mkdirSync(join(input.cwd, "builds"), { recursive: true })
       writeFileSync(join(input.cwd, "builds", "交付-文档整理.zip"), Buffer.alloc(1024, 1))
-      return '已把整理后的文档打包为交付归档\nDELIVERABLES ["builds/交付-文档整理.zip"]\nFILES ["builds/交付-文档整理.zip"]'
+      return '已把整理后的文档打包为交付归档\nDELIVERABLES ["builds/交付-文档整理.zip"]\nRELEASE_NOTES {"updated":["新增文档打包交付"],"fixed":["修复交付清单漏列桌面端"],"changed":["整理项目文档"]}\nFILES ["builds/交付-文档整理.zip"]'
     }
     return context.环节 + "完成"
   })
@@ -465,13 +465,20 @@ test("集成构建由 AI 判断并申报可直接验收的交付文件，文档�
   assert.equal(f.run()?.state, "waiting_decision")
   const integrate = f.calls.find((c) => c.context.环节 === "集成构建")!
   assert.match(integrate.context.指令, /DELIVERABLES/)
+  assert.match(integrate.context.指令, /RELEASE_NOTES/)
   assert.match(integrate.context.指令, /文档整理/)
   const listed = (await f.act("listDeliverables")) as any
   assert.equal(listed.source, "ai")
   assert.deepEqual(listed.items.map((x: any) => [x.path, x.kind]), [["builds/交付-文档整理.zip", "zip"]])
   assert.equal(listed.items[0].size, 1024)
+  assert.deepEqual(listed.notes, {
+    updated: ["新增文档打包交付"],
+    fixed: ["修复交付清单漏列桌面端"],
+    changed: ["整理项目文档"],
+  })
   const result = f.flow().results.find((r: any) => r.idx === 2)!
   assert.ok(!String(result.body).includes("DELIVERABLES"))
+  assert.ok(!String(result.body).includes("RELEASE_NOTES"))
   assert.match(String(result.body), /打包为交付归档/)
 })
 
@@ -1600,7 +1607,7 @@ test("自动编排把顶层 QA 岗位与执行岗位分开并避免重复更新"
 
 test("旧房间保存的自动集成步骤升级为带 DELIVERABLES 协议的指令，自定义指令不被覆盖", () => {
   const legacy = [...LEGACY_INTEGRATE_INSTRUCTIONS]
-  assert.equal(legacy.length, 3)
+  assert.equal(legacy.length, 4)
   assert.ok(legacy.every((instruction) => instruction !== INTEGRATE_INSTRUCTION))
   for (const instruction of legacy) {
     const spec = team(1)
@@ -1641,16 +1648,19 @@ test("旧数据库缺少 deliverables 列与旧自动集成指令时打开自动
   if (!("detail" in created)) throw Error("创建房间失败")
   const room = created.detail.room.id
   app.store.exec("ALTER TABLE flow_results DROP COLUMN deliverables")
+  app.store.exec("ALTER TABLE flow_results DROP COLUMN notes")
   await app.close()
   app = await Workbench.open(dir, project, async () => ({ session: "s", text: "ok" }))
   const columns = app.store.all<{ name?: string }>("PRAGMA table_info(flow_results)").map((column) => column.name)
   assert.ok(columns.includes("deliverables"))
+  assert.ok(columns.includes("notes"))
   const migrated = app.snapshot(room).detail.flow!.spec.steps
   assert.equal(migrated.find((step) => step.id === "auto-integrate")?.instruction, INTEGRATE_INSTRUCTION)
   assert.equal(migrated.find((step) => step.id === "work")?.instruction, "实现")
   const listed = (await app.action({ op: "listDeliverables", room })) as any
   assert.equal(listed.source, "scan")
   assert.deepEqual(listed.items, [])
+  assert.equal(listed.notes, null)
 })
 
 test("DELIVERABLES 与 FILES 逆序和 CRLF 可解析，嵌套项目内带中文空格路径按工作区解析", async (t) => {
@@ -1665,7 +1675,7 @@ test("DELIVERABLES 与 FILES 逆序和 CRLF 可解析，嵌套项目内带中文
     mkdirSync(join(input.cwd, "game", "builds"), { recursive: true })
     writeFileSync(join(input.cwd, "game", "package.json"), "{}")
     writeFileSync(join(input.cwd, "game", "builds", "交付 报告.zip"), Buffer.alloc(1536))
-    return '整理完成\r\nFILES ["game/builds/交付 报告.zip"]\r\nDELIVERABLES ["builds/交付 报告.zip"]'
+    return '整理完成\r\nFILES ["game/builds/交付 报告.zip"]\r\nDELIVERABLES ["builds/交付 报告.zip"]\r\nRELEASE_NOTES {"updated":["- 文档统一归档"],"fixed":[],"changed":[" 交付文件整理为 ZIP ","超出条","第三条"]}'
   })
   await f.start("整理文档并交付")
   await f.idle()
@@ -1673,9 +1683,11 @@ test("DELIVERABLES 与 FILES 逆序和 CRLF 可解析，嵌套项目内带中文
   const listed = (await f.act("listDeliverables")) as any
   assert.equal(listed.source, "ai")
   assert.deepEqual(listed.items.map((x: any) => [x.path, x.kind, x.size]), [["game/builds/交付 报告.zip", "zip", 1536]])
+  assert.deepEqual(listed.notes, { updated: ["文档统一归档"], fixed: [], changed: ["交付文件整理为 ZIP", "超出条"] })
   const result = f.flow().results.find((r: any) => r.idx === 1)!
   assert.match(String(result.body), /^整理完成/)
   assert.ok(!String(result.body).includes("DELIVERABLES"))
+  assert.ok(!String(result.body).includes("RELEASE_NOTES"))
 })
 
 test("持续模式无进展指纹读取项目目录与隔离工作树状态，并按房间正确匹配", async (t) => {

@@ -22,6 +22,7 @@ import {
   syncReviewer,
   flowPrompt,
   flowReply,
+  normalizeReleaseNotes,
   refreshAutoInstructions,
   isFlowManager,
   pump,
@@ -1365,12 +1366,25 @@ export class Workbench implements AgentAdapter {
   private deliverables(id: string): {
     items: { path: string; full: string; kind: string; size: number; mtime: number }[]
     source: "ai" | "scan"
+    notes: { updated: string[]; fixed: string[]; changed: string[] } | null
   } {
     const root = this.project(id)
     const latest = this.store.get<{ id: string; objective: string; created_at: number }>(
       "SELECT id, objective, created_at FROM runs WHERE room_id=? ORDER BY created_at DESC LIMIT 1",
       id,
     )
+    let notes: { updated: string[]; fixed: string[]; changed: string[] } | null = null
+    if (latest) {
+      const rawNotes = this.store.get<{ notes: string | null }>(
+        "SELECT notes FROM flow_results WHERE run=? AND notes IS NOT NULL AND notes<>'' ORDER BY idx DESC, rowid DESC LIMIT 1",
+        latest.id,
+      )?.notes
+      if (rawNotes) {
+        try {
+          notes = normalizeReleaseNotes(JSON.parse(rawNotes))
+        } catch {}
+      }
+    }
     if (latest) {
       const declared = this.store.get<{ deliverables: string | null }>(
         "SELECT deliverables FROM flow_results WHERE run=? AND deliverables IS NOT NULL AND deliverables<>'' ORDER BY idx DESC, rowid DESC LIMIT 1",
@@ -1419,7 +1433,7 @@ export class Workbench implements AgentAdapter {
               items.push({ path: normalized, full, kind, size: info.size, mtime: Math.round(info.mtimeMs) })
             } catch {}
           }
-          if (items.length) return { items, source: "ai" }
+          if (items.length) return { items, source: "ai", notes }
         }
       }
     }
@@ -1601,6 +1615,7 @@ export class Workbench implements AgentAdapter {
     return {
       items: picked.map((x) => ({ path: x.path, full: x.full, kind: x.kind, size: x.size, mtime: Math.round(x.mtime) })),
       source: "scan",
+      notes,
     }
   }
   private async startFlowFromChat(id: string, goal: string, note = "", clarifyId = "") {
