@@ -96,7 +96,9 @@ let data,
   opSeq = 0,
   activeOp = 0,
   pointerHeld = false,
-  pointerDownAt = 0,
+  pointerHoldId = null,
+  pointerActiveAt = 0,
+  pointerButtons = 0,
   refreshPending = false,
   pointerReleaseTimer = 0,
   stick = true,
@@ -153,6 +155,17 @@ const uploadProgress = new Map()
 let attached = []
 const fileNodes = new Map()
 let filesSignature = ""
+const dragResetHandlers = new Set()
+const resetAllDragStates = () => {
+  for (const entry of [...dragResetHandlers]) {
+    if (!entry.element.isConnected) {
+      dragResetHandlers.delete(entry)
+      continue
+    }
+    entry.reset()
+  }
+}
+for (const eventName of ["drop", "dragend", "blur"]) window.addEventListener(eventName, resetAllDragStates)
 const DRAFTS_KEY = "rooms.drafts.v1"
 let draftSaveTimer = 0,
   draftNoticeShown = false
@@ -338,7 +351,7 @@ function guardUi() {
 
 async function refresh() {
   if (busy || loading) return
-  if (pointerHeld && Date.now() - pointerDownAt > 15000) releasePointerHold()
+  if (pointerHeld && Date.now() - pointerActiveAt > 120000) releasePointerHold()
   if (pointerHeld) {
     refreshPending = true
     return
@@ -377,7 +390,9 @@ document.addEventListener(
   (e) => {
     if (e.isPrimary && e.button === 0) {
       pointerHeld = true
-      pointerDownAt = Date.now()
+      pointerHoldId = e.pointerId
+      pointerActiveAt = Date.now()
+      pointerButtons = e.buttons || 1
     }
   },
   true,
@@ -390,10 +405,16 @@ function reattachFeedIfBottom() {
     stick = true
   }
 }
-function releasePointerHold() {
+function releasePointerHold(event) {
   if (!pointerHeld) return
+  if (event) {
+    if (event.type !== "blur" && event.pointerId !== pointerHoldId) return
+    if (event.type === "pointerup" && event.pointerType === "mouse" && event.button !== 0) return
+  }
   pointerHeld = false
-  pointerDownAt = 0
+  pointerHoldId = null
+  pointerActiveAt = 0
+  pointerButtons = 0
   reattachFeedIfBottom()
   if (!refreshPending) return
   clearTimeout(pointerReleaseTimer)
@@ -408,7 +429,10 @@ document.addEventListener("pointercancel", releasePointerHold, true)
 window.addEventListener(
   "pointermove",
   (e) => {
-    if (pointerHeld && e.buttons === 0) releasePointerHold()
+    if (!pointerHeld || e.pointerId !== pointerHoldId) return
+    pointerActiveAt = Date.now()
+    pointerButtons = e.buttons
+    if (e.pointerType === "mouse" && e.buttons === 0) releasePointerHold()
   },
   { capture: true, passive: true },
 )
@@ -2628,9 +2652,8 @@ function attachGoalDrop(form, textarea) {
   form.addEventListener("dragleave", () => {
     if (--depth <= 0) resetDrag()
   })
-  window.addEventListener("drop", resetDrag)
-  window.addEventListener("dragend", resetDrag)
-  window.addEventListener("blur", resetDrag)
+  for (const entry of [...dragResetHandlers]) if (!entry.element.isConnected) dragResetHandlers.delete(entry)
+  dragResetHandlers.add({ element: form, reset: resetDrag })
   form.addEventListener("drop", async (e) => {
     const files = [...(e.dataTransfer?.files || [])]
     if (!files.length) return
@@ -3066,9 +3089,7 @@ async function uploadFiles(files, source, list) {
     resetDrag()
     uploadDropped(files)
   })
-  window.addEventListener("drop", resetDrag)
-  window.addEventListener("dragend", resetDrag)
-  window.addEventListener("blur", resetDrag)
+  dragResetHandlers.add({ element: composer, reset: resetDrag })
   composer.addEventListener("paste", (e) => {
     pasteAttachments(e)
   })
@@ -4165,13 +4186,29 @@ window.addEventListener(
     const editable = target instanceof Element && target.closest("input,textarea,select,[contenteditable='true']")
     if (editable || !feedScrollKeys.has(ev.key)) return
     if (
-      (ev.key === " " || ev.key === "Spacebar") &&
       target instanceof Element &&
       target.closest("button,a,[role=button],summary,label")
     )
       return
+    const scoped =
+      target === document.body ||
+      target === document.documentElement ||
+      (target instanceof Element && !!target.closest("#feed"))
+    if (!scoped) return
+    const feed = $("#feed")
+    const beforeTop = feed ? feed.scrollTop : 0
+    const previousDetached = feedDetached
+    const previousStick = stick
     stick = false
     feedDetached = true
+    setTimeout(() => {
+      const current = $("#feed")
+      if (!current) return
+      if (current.scrollTop === beforeTop) {
+        feedDetached = previousDetached
+        stick = previousStick
+      } else if (feedDetached) reattachFeedIfBottom()
+    }, 0)
   },
   { passive: true },
 )
