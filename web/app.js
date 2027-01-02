@@ -1575,7 +1575,6 @@ function budgetInfo() {
   if (settings?.calls > 0) ratios.push(usage.calls / settings.calls)
   if (settings?.tokens > 0) ratios.push(usage.tokens / settings.tokens)
   if (settings?.cost > 0 && !usage.unpriced) ratios.push(usage.cost / settings.cost)
-  const ratio = ratios.length ? Math.min(1, Math.max(...ratios)) : null
   const parts = [
     uiLanguage.translate("调用") + " " + usage.calls + (settings?.calls ? "/" + settings.calls : ""),
   ]
@@ -1618,6 +1617,7 @@ function budgetInfo() {
     )
   if (usage.missing) parts.push(uiLanguage.translate("用量未知 {0} 次").replace("{0}", String(usage.missing)))
   if (usage.unpriced) parts.push(uiLanguage.translate("部分模型未设单价"))
+  const ratio = ratios.length ? Math.min(1, Math.max(...ratios)) : null
   const tone = ratio !== null && ratio >= 0.9 ? "danger" : ratio !== null && ratio >= 0.7 ? "warn" : ""
   return { text: parts.join(" · "), ratio, tone }
 }

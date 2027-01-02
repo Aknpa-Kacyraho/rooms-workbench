@@ -308,14 +308,16 @@ CREATE TABLE IF NOT EXISTS management_audit (
 export class RoomStore {
   private inTx = false
   readonly db: DbLike
+  readonly dataDir: string
 
-  private constructor(db: DbLike) {
+  private constructor(db: DbLike, path: string) {
     this.db = db
+    this.dataDir = dirname(path)
   }
 
   static async open(path: string): Promise<RoomStore> {
     const db = await loadDatabase(path)
-    const store = new RoomStore(db)
+    const store = new RoomStore(db, path)
     db.exec("PRAGMA busy_timeout = 5000")
     db.exec(SCHEMA)
     // Additive migrations. Multiple plugin instances may open the same DB concurrently,

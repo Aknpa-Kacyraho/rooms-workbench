@@ -23,12 +23,12 @@ export function persistentSignalLabel(signal: string) {
 export function isTransientPersistentError(text: string) {
   const value = String(text || "")
   if (
-    /登录|登陆|认证|鉴权|未授权|unauthori[sz]ed|forbidden|\b401\b|\b403\b|api[ _-]?key|apikey|密钥|token.{0,12}(无效|过期|非法|invalid|expired)|额度|余额|配额|quota|credit|billing|付费|账单|permission denied|eacces|eprem|只读文件系统|磁盘.{0,6}(满|空间)|no space|enospc|模型.{0,8}(不存在|不可用|未找到)|model.{0,8}(not found|unavailable)|没有收到有效交付/i.test(
+    /登录|登陆|认证|鉴权|未授权|unauthori[sz]ed|forbidden|\b401\b|\b403\b|api[ _-]?key|apikey|密钥|token.{0,12}(无效|过期|非法|invalid|expired)|额度(?:耗尽|不足|用尽)|余额不足|配额(?:耗尽|不足|用尽)|quota.{0,12}(?:exceeded|exhausted|insufficient|used up)|insufficient[_ ]quota|credit.{0,12}(?:exhausted|insufficient|balance)|billing|付费|账单|permission denied|eacces|eprem|只读文件系统|磁盘.{0,6}(满|空间)|no space|enospc|模型.{0,8}(不存在|不可用|未找到)|model.{0,8}(not found|unavailable)|没有收到有效交付/i.test(
       value,
     )
   )
     return false
-  return /timeout|timed out|超时|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ECONNABORTED|ENOTFOUND|EAI_AGAIN|socket|fetch failed|network|网络|连接.{0,8}(失败|中断|重置|断开)|断开|429|rate.?limit|too many requests|overloaded|\b502\b|\b503\b|\b504\b|temporarily|暂时|繁忙|stream|意外中断/i.test(
+  return /timeout|timed out|超时|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ECONNABORTED|ENOTFOUND|EAI_AGAIN|socket|fetch failed|network|网络|连接.{0,8}(失败|中断|重置|断开)|断开|429|rate.?limit|too many requests|overloaded|\b502\b|\b503\b|\b504\b|temporarily|暂时|繁忙|stream|意外中断|额度不足|限流|速率/i.test(
     value,
   )
 }
@@ -45,7 +45,7 @@ export function recordPersistentAttempt(db: RoomStore, runId: string, signal: st
     "SELECT persistent_stall_signal signal,persistent_stall_stamp stamp,persistent_stall_count count FROM runs WHERE id=?",
     runId,
   )
-  const count = row && row.signal === signal && row.stamp === stamp ? Number(row.count) + 1 : 1
+  const count = row && row.stamp === stamp ? Number(row.count) + 1 : 1
   const now = Date.now()
   if (count === 1)
     db.run(
@@ -94,10 +94,11 @@ export async function persistentWorldStamp(db: RoomStore, roomId: string, data =
       }
     } catch {}
   }
+  const skipData = data || db.dataDir || ""
   const parts: string[] = []
   for (const dir of [...dirs].sort()) {
     try {
-      parts.push(dir + "=" + (await projectStamp(dir, data)))
+      parts.push(dir + "=" + (await projectStamp(dir, skipData)))
     } catch {
       parts.push(dir + "=unavailable")
     }

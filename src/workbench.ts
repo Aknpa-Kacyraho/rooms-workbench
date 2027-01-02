@@ -181,7 +181,7 @@ export class Workbench implements AgentAdapter {
       "CREATE TABLE IF NOT EXISTS links(member TEXT PRIMARY KEY REFERENCES members(id) ON DELETE CASCADE, runtime TEXT NOT NULL, session TEXT, model TEXT NOT NULL, login INTEGER NOT NULL, UNIQUE(runtime,session)); CREATE TABLE IF NOT EXISTS projects(room TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE, directory TEXT NOT NULL)",
     )
     initBlueprints(db)
-    initFlow(db)
+    const staleFlowRuns = initFlow(db)
     initClarify(db)
     db.exec(`
       CREATE TABLE IF NOT EXISTS timeout_recovery(run TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE);
@@ -219,10 +219,12 @@ export class Workbench implements AgentAdapter {
         text: "上次关闭时仍有未结束的请求。已停止自动协作，请检查工具里的会话和文件变更，再决定是否继续。",
       })
     }
-    for (const row of db.all<{ id: string; room_id: string; persistent: number }>(
-      "SELECT r.id,r.room_id,r.persistent FROM runs r JOIN flow_runs f ON f.run=r.id WHERE r.state='running'",
-    )) {
-      app.service.pauseRun(row.id)
+    for (const runId of staleFlowRuns) {
+      const row = db.get<{ id: string; room_id: string; persistent: number }>(
+        "SELECT id,room_id,persistent FROM runs WHERE id=?",
+        runId,
+      )
+      if (!row) continue
       setRunPause(
         db,
         row.room_id,
@@ -730,7 +732,10 @@ export class Workbench implements AgentAdapter {
         }
         const timeout = err instanceof TurnTimeoutError
         if (run?.id !== flowId) return
-        const pauseKind = timeout ? "timeout" : /预算|额度|调用次数|上限/.test(detail) ? "budget" : "call_failed"
+        const budgetFailure = /已达本轮或会话调用上限|已达 Token 或费用预算|已设置费用预算|存在用量未知的调用|无法核算预算/.test(
+          detail,
+        )
+        const pauseKind = timeout ? "timeout" : budgetFailure ? "budget" : "call_failed"
         const pauseTitle = timeout ? "单轮等待超时" : pauseKind === "budget" ? "已达到运行预算" : "岗位调用失败"
         const wasRunning = run.state === "running"
         if (wasRunning) {
@@ -749,8 +754,10 @@ export class Workbench implements AgentAdapter {
           roomId,
           senderKind: "system",
           text: retry
-            ? "流程遇到可恢复错误，持续模式将自动退避重试；已成功的并行会话不会重跑。"
-            : "流程已暂停，请检查连接后恢复。已成功的并行会话不会重跑。",
+            ? "流程遇到可恢复错误，持续模式将自动退避重试；已保存的结果不会重跑，恢复后会重试未完成的会话。"
+            : run.persistent
+              ? "流程已暂停，请检查连接后恢复。已保存的结果不会重跑，恢复后会重试未完成的会话。"
+              : "流程已暂停，请检查连接后恢复。已成功的并行会话不会重跑。",
         })
         return
       }

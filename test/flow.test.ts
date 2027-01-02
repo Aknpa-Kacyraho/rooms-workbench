@@ -1699,7 +1699,7 @@ test("持续模式对瞬时错误自动退避重试，永久错误立即暂停",
       if (context.环节 === "规划") return 'TASK {"to":"开发0","text":"实现"}'
       if (context.环节 === "实现") {
         work++
-        if (work === 1) throw Error("网络连接中断 timeout")
+        if (work === 1) throw Error("网络连接中断 timeout，平台额度临时受限")
         return "完成"
       }
       return context.环节 + "完成"
@@ -1759,4 +1759,71 @@ test("持续模式重启后不会因 timeout_recovery 自动续跑", async (t) =
   const state = (await f.act("state")) as any
   assert.equal(state.detail.pause?.kind, "restart")
   assert.ok(state.detail.messages.some((m: any) => m.text.includes("持续模式在应用重启后已暂停")))
+
+  const g = await setup(t, team(1), async ({ context }) =>
+    context.环节 === "规划" ? 'TASK {"to":"开发0","text":"实现"}' : "完成",
+  )
+  await g.act("saveControls", { settings: { persistent: true }, revision: g.flow().revision })
+  await g.start()
+  await g.idle()
+  const stale = g.run()!
+  const calls = g.calls.length
+  g.app.store.run("UPDATE runs SET state='running' WHERE id=?", stale.id)
+  await g.reopen()
+  await delay(50)
+  assert.equal(g.run()?.state, "paused")
+  assert.equal(g.calls.length, calls)
+  const gstate = (await g.act("state")) as any
+  assert.equal(gstate.detail.pause?.kind, "restart")
+  assert.match(gstate.detail.pause?.detail || "", /持续模式不会在重启后自动续跑/)
+  assert.ok(gstate.detail.messages.some((m: any) => m.text.includes("持续模式在应用重启后已暂停")))
+})
+
+test("持续模式暂停后迟到的执行结果不会写入流程，恢复后会重新执行", async (t) => {
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => (release = resolve))
+  let attempts = 0
+  const f = await setup(t, team(1), async ({ context }) => {
+    if (context.环节 === "规划") return 'TASK {"to":"开发0","text":"实现"}'
+    if (context.环节 === "实现") {
+      attempts++
+      if (attempts === 1) {
+        await gate
+        return "迟到交付"
+      }
+      return "第二次交付"
+    }
+    return context.环节 + "完成"
+  })
+  await f.act("saveControls", { settings: { persistent: true }, revision: f.flow().revision })
+  await f.start()
+  for (let i = 0; i < 200 && !f.calls.some((call) => call.context.环节 === "实现"); i++) await delay(10)
+  await f.act("pause")
+  release()
+  await f.idle()
+  assert.equal(f.run()?.state, "paused")
+  assert.deepEqual(f.flow().results.map((row) => row.idx), [0])
+  await f.act("resume")
+  await f.idle()
+  assert.equal(f.run()?.state, "waiting_decision")
+  assert.equal(attempts, 2)
+  assert.equal(f.flow().results.find((row) => row.idx === 1)?.body, "第二次交付")
+})
+
+test("持续模式交替错误类型且文件无变化时同样触发无进展熔断", async (t) => {
+  let plans = 0
+  const f = await setup(t, team(1), async ({ context }) => {
+    if (context.环节 !== "规划") return "完成"
+    plans++
+    if (plans === 1 || plans === 3)
+      return 'ASK {"questions":[{"id":"q1","question":"选择样式？","why":"不确定","options":[{"label":"A","detail":"a"},{"label":"B","detail":"b"}]}]}'
+    return 'TASK {"to":"开发0"}'
+  })
+  await f.act("saveControls", { settings: { persistent: true }, revision: f.flow().revision })
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "paused")
+  assert.equal(plans, 3)
+  const state = (await f.act("state")) as any
+  assert.equal(state.detail.pause?.kind, "persistent_stalled")
 })

@@ -41,7 +41,11 @@ export function initFlow(db: RoomStore) {
       "CREATE TABLE IF NOT EXISTS flow_results(run TEXT REFERENCES runs(id),idx INTEGER,member TEXT REFERENCES members(id),body TEXT,artifact TEXT,PRIMARY KEY(run,idx,member));" +
       "CREATE TABLE IF NOT EXISTS run_pauses(room TEXT PRIMARY KEY REFERENCES rooms(id),run TEXT,kind TEXT NOT NULL,title TEXT NOT NULL,detail TEXT,member TEXT,step INTEGER,created_at INTEGER NOT NULL);",
   )
+  const interrupted = db
+    .all<{ run: string }>("SELECT f.run FROM flow_runs f JOIN runs r ON r.id=f.run WHERE r.state='running'")
+    .map((row) => row.run)
   db.run("UPDATE runs SET state='paused' WHERE state='running' AND id IN (SELECT run FROM flow_runs)")
+  return interrupted
 }
 export type RunPause = { run: string | null; kind: string; title: string; detail: string; member: string | null; step: number | null; createdAt: number }
 export function setRunPause(
@@ -1378,6 +1382,7 @@ export async function flowReply(
   if (!run || run.id !== e.metadata.flow || !valid()) return
   const persistent = !!run.persistent
   if (persistent && run.state !== "running") return
+  const alive = () => valid() && (!persistent || s.getActiveRun(e.roomId)?.state === "running")
   const idx = Number(e.metadata.index)
   if (!Number.isInteger(idx) || idx < cursor(db, run.id).idx) return
   if (e.metadata.purpose === "plan" && activeClarification(db, e.roomId)) return
@@ -1416,10 +1421,10 @@ export async function flowReply(
   if (e.metadata.purpose === "plan" && stepDef?.kind === "plan") {
     const asked = extractAsk(text)
     if (asked.questions.length && persistent) {
+      if (!alive()) return
       const note =
         "持续模式禁止通过 ASK 暂停等待用户。请对非阻断歧义自行选择成熟可逆的默认方案，在共用约定中列出关键假设后直接输出 TASK/STAFF；只有缺少关键凭证、必须改变核心目标、必须删除重要数据或必须提升权限时，才在回复开头输出 BLOCKED 说明。"
       db.run("INSERT OR REPLACE INTO flow_corrections VALUES(?,?,?,?)", run.id, idx, e.member.id, note)
-      if (!valid()) return
       await persistentRecoveryAttempt(s, db, e.roomId, run, "ask", "主策尝试提问，已自动要求其自行决策并重新规划。", {
         member: e.member.id,
         step: idx,
@@ -1503,7 +1508,7 @@ export async function flowReply(
         base,
         paths.filter((p) => typeof p === "string"),
       )
-      if (!valid()) return
+      if (!alive()) return
       if (diff.missing?.length) {
         const note =
           "工作台未找到申报文件 " + diff.missing.slice(0, 5).join("、") + "。请实际调用写入工具并确认文件存在，再交付。"
@@ -1516,7 +1521,7 @@ export async function flowReply(
           clip(body, 1200),
         )
         if (persistent) {
-          if (!valid()) return
+          if (!alive()) return
           await persistentRecoveryAttempt(
             s,
             db,
@@ -1580,7 +1585,7 @@ export async function flowReply(
     body = normalizeAssignees(design(db, e.roomId)!.spec, idx, body, run.objective)
     body = dropNonWorkerTasks(design(db, e.roomId)!.spec, idx, body)
   }
-  if (!valid()) return
+  if (!alive()) return
   const display =
     e.metadata.purpose === "plan"
       ? body
@@ -1615,6 +1620,7 @@ export async function flowReply(
       })
       if (stall.stop) return
     }
+    if (!alive()) return
     if (persistent || nextRound <= maxRounds) {
       const specNow = design(db, e.roomId)!.spec
       const autoPlanIdx = specNow.steps.findIndex((item) => item.id === "auto-plan")
@@ -1635,7 +1641,7 @@ export async function flowReply(
             )?.body ?? ""
           : ""
       const feedback = clip([verdict.summary, ...verdict.issues, verdict.instructions].filter(Boolean).join("\n"), 2000)
-      if (!valid()) return
+      if (!alive()) return
       db.transaction(() => {
         db.run("INSERT OR REPLACE INTO flow_review_rounds(run,rounds) VALUES(?,?)", run.id, nextRound)
         db.run("DELETE FROM flow_results WHERE run=? AND idx>=?", run.id, planIdx)
@@ -1660,6 +1666,7 @@ export async function flowReply(
   }
   const blocked = /^(?:\*{1,2})?\s*BLOCKED\b/i.test(body)
   if (blocked && e.metadata.purpose === "plan") {
+    if (!alive()) return
     setRunPause(db, e.roomId, run.id, "plan_blocked", "主策执行计划遇阻", clip(body, 900), {
       member: e.member.id,
       step: idx,
@@ -1671,9 +1678,10 @@ export async function flowReply(
   if (e.metadata.purpose === "plan") {
     const issue = assignmentIssue(design(db, e.roomId)!.spec, idx, body)
     if (issue) {
+      if (!alive()) return
       db.run("INSERT OR REPLACE INTO flow_corrections VALUES(?,?,?,?)", run.id, idx, e.member.id, clip(issue, 500))
       if (persistent) {
-        if (!valid()) return
+        if (!alive()) return
         await persistentRecoveryAttempt(
           s,
           db,
@@ -1694,7 +1702,7 @@ export async function flowReply(
       return
     }
   }
-  if (valid())
+  if (alive())
     db.transaction(() => {
       if (e.metadata.purpose === "plan")
         db.run("DELETE FROM flow_corrections WHERE run=? AND idx=? AND member=?", run.id, idx, e.member.id)
@@ -1703,7 +1711,7 @@ export async function flowReply(
       for (const item of failedStaff)
         db.run("INSERT INTO staffing VALUES(?,?,?,?,?,?)", randomUUID(), e.roomId, e.member.id, item.name, item.duty, item.reason)
     })
-  if (blocked && valid()) await status(s, e.roomId, e.member.name + " 报告遇阻，已记录为交付；其他岗位和后续步骤会继续，可在验收或退回时处理。")
+  if (blocked && alive()) await status(s, e.roomId, e.member.name + " 报告遇阻，已记录为交付；其他岗位和后续步骤会继续，可在验收或退回时处理。")
 }
 const status = (s: RoomService, id: string, text: string) => s.sendMessage({ roomId: id, senderKind: "system", text })
 
