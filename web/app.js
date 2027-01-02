@@ -96,6 +96,7 @@ let data,
   opSeq = 0,
   activeOp = 0,
   pointerHeld = false,
+  pointerDownAt = 0,
   refreshPending = false,
   pointerReleaseTimer = 0,
   stick = true,
@@ -337,6 +338,7 @@ function guardUi() {
 
 async function refresh() {
   if (busy || loading) return
+  if (pointerHeld && Date.now() - pointerDownAt > 15000) releasePointerHold()
   if (pointerHeld) {
     refreshPending = true
     return
@@ -373,20 +375,26 @@ async function refresh() {
 document.addEventListener(
   "pointerdown",
   (e) => {
-    if (e.isPrimary && e.button === 0) pointerHeld = true
+    if (e.isPrimary && e.button === 0) {
+      pointerHeld = true
+      pointerDownAt = Date.now()
+    }
   },
   true,
 )
+function reattachFeedIfBottom() {
+  if (!feedDetached) return
+  const feed = $("#feed")
+  if (feed && feed.scrollHeight - feed.scrollTop - feed.clientHeight <= 2) {
+    feedDetached = false
+    stick = true
+  }
+}
 function releasePointerHold() {
   if (!pointerHeld) return
   pointerHeld = false
-  if (feedDetached) {
-    const feed = $("#feed")
-    if (feed && feed.scrollHeight - feed.scrollTop - feed.clientHeight <= 2) {
-      feedDetached = false
-      stick = true
-    }
-  }
+  pointerDownAt = 0
+  reattachFeedIfBottom()
   if (!refreshPending) return
   clearTimeout(pointerReleaseTimer)
   pointerReleaseTimer = setTimeout(() => {
@@ -2026,7 +2034,9 @@ function syncRunbarJobs(box, jobs, t) {
   for (const job of jobs) {
     const key = String(job.id)
     let node = previous.get(key)
-    if (node && node.classList.contains("quiet") === !!job.quiet) {
+    const quietSince = job.quiet ? String(job.at || 0) : ""
+    const existingQuiet = node?.querySelector("[data-quiet-since]")?.getAttribute("data-quiet-since") || ""
+    if (node && node.classList.contains("quiet") === !!job.quiet && existingQuiet === quietSince) {
       const nameEl = node.querySelector("b")
       const textEl = node.querySelector("[data-job-text]")
       if (nameEl && nameEl.textContent !== job.name) nameEl.textContent = job.name
@@ -4153,10 +4163,22 @@ window.addEventListener(
     cancelFeedAuto()
     const target = ev.target
     const editable = target instanceof Element && target.closest("input,textarea,select,[contenteditable='true']")
-    if (!editable && feedScrollKeys.has(ev.key)) {
-      stick = false
-      feedDetached = true
-    }
+    if (editable || !feedScrollKeys.has(ev.key)) return
+    if (
+      (ev.key === " " || ev.key === "Spacebar") &&
+      target instanceof Element &&
+      target.closest("button,a,[role=button],summary,label")
+    )
+      return
+    stick = false
+    feedDetached = true
+  },
+  { passive: true },
+)
+window.addEventListener(
+  "keyup",
+  (ev) => {
+    if (feedScrollKeys.has(ev.key)) reattachFeedIfBottom()
   },
   { passive: true },
 )

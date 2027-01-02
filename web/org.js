@@ -135,10 +135,7 @@ function mountOrg(host, spec, selected, onSelect, onMove, onAdd, actions = {}) {
       },
       opt,
     )
-    return () => {
-    release()
-    cleanup.abort()
-  }
+    return () => cleanup.abort()
   }
 
   const cardW = 212,
