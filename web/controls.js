@@ -66,7 +66,13 @@ function launchBanner() {
   const c = d.controls.settings
   const mcp = [...new Set(Object.values(c.seats || {}).flatMap((s) => s.mcp || []))]
   const gateway = uiLanguage.translate("MCP 自动按需网关")
-  const direct = mcp.length ? uiLanguage.translate("（直连：{0}）").replace("{0}", mcp.join("、")) : ""
+  const direct = mcp.length
+    ? esc(
+        uiLanguage
+          .translate("（直连：{0}）")
+          .replace("{0}", mcp.join(uiLanguage.locale === "en" ? ", " : "、")),
+      )
+    : ""
   const reviewer = c.reviewer
     ? " · " + uiLanguage.translate("最终审查官（最多 {0} 轮）").replace("{0}", String(c.reviewRounds ?? 3))
     : ""

@@ -1298,7 +1298,7 @@ function flowSide() {
   const status = t
     ? `<div class="mode"><div><strong>${t.persistent ? esc(uiLanguage.translate("持续模式")) + " · " : ""}${state[t.state]} · ${t.usedWakes} / ${t.maxAutoWakes} 次${t.persistent ? " · " + esc(uiLanguage.translate("自动恢复")) + " " + Number(t.persistentRecoveries || 0) + "/20" : ""}</strong>${
         t.persistent && t.persistentDeadlineAt
-          ? `<small>${esc(uiLanguage.translate("持续至"))} ${esc(new Date(t.persistentDeadlineAt).toLocaleString(uiLanguage.locale))}</small>`
+          ? `<small>${esc(uiLanguage.translate("持续至"))} ${esc(new Date(t.persistentDeadlineAt).toLocaleString(uiLanguage.locale))}${persistentDeadlinePassed(t) ? ` · <span class="run-expired">${esc(uiLanguage.translate("已到期"))}</span>` : ""}</small>`
           : ""
       }<p translate="no">${esc(t.objective)}</p></div></div>`
     : ""
@@ -1352,13 +1352,18 @@ async function runFlowAction(op, id) {
     const run = d.run
     if (!run) return runFlowAction("launch")
     if (!persistentDeadlinePassed(run)) return act("resume")
-    if (
-      !window.confirm(
-        uiLanguage.translate("已到持续模式最长运行时间。将结束本轮并开始新一轮，当前未完成的步骤会被取消。要继续吗？"),
-      )
-    )
-      return
-    if (await act("cancel")) return runFlowAction("launch")
+    const isolated = !!(d?.controls?.state?.isolation && !d.controls.state.cleaned)
+    const question = isolated
+      ? "已到持续模式最长运行时间。将结束本轮，并先处理上一轮独立 Git 工作树后再启动新一轮。当前未完成的步骤会被取消。要继续吗？"
+      : "已到持续模式最长运行时间。将结束本轮并开始新一轮，当前未完成的步骤会被取消。要继续吗？"
+    if (!window.confirm(uiLanguage.translate(question))) return
+    if (await act("cancel")) {
+      if (isolated) {
+        toast(uiLanguage.translate("已结束本轮。请先在运行设置中清理或保留上一轮工作树，再启动新一轮。"))
+        return showControls()
+      }
+      return runFlowAction("launch")
+    }
     return
   }
   if (op === "gallery") {

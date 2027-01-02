@@ -4,7 +4,7 @@
 
 让 **Codex** 负责规划，**OpenCode** 开发界面，**DeepSeek Harness** 编写测试；也可以换用 **Claude Code**、**Gemini CLI**、**Qwen Code**、**GitHub Copilot CLI**、**Cursor CLI**、**Goose**，或通过 `data/agents/` 清单接入其他命令行 Agent。你可以在一个房间里看分工、查改动、验收结果，也可以只退回需要修改的任务。只装了一种工具，也能用两个独立会话开始协作。
 
-**[Windows x64 安装版](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/download/v0.30.2/Rooms-0.30.2-setup-x64.exe)** · **[下载最新版 · Windows x64 免安装包](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/latest)** · [直接下载 v0.30.2 ZIP](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/download/v0.30.2/Rooms-0.30.2-windows-x64.zip) · [快速开始](#快速开始) · [使用手册](docs/guide.zh-CN.md)
+**[Windows x64 安装版](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/download/v0.30.3/Rooms-0.30.3-setup-x64.exe)** · **[下载最新版 · Windows x64 免安装包](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/latest)** · [直接下载 v0.30.3 ZIP](https://github.com/Aknpa-Kacyraho/rooms-workbench/releases/download/v0.30.3/Rooms-0.30.3-windows-x64.zip) · [快速开始](#快速开始) · [使用手册](docs/guide.zh-CN.md)
 
 [![书签管理器示例，主策分工，前端和测试并行交付，等待人工验收](docs/images/workbench.png)](docs/images/workbench.png)
 

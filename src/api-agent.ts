@@ -344,7 +344,12 @@ function apiFailure(message: string, status: number, body: string): ApiFailure {
 function httpError(status: number, body: string, secret: string) {
   const detail = (secret && secret.length < 4 ? "" : redact(body, secret)).replace(/\s+/g, " ").trim().slice(0, 400)
   const suffix = detail ? "：" + detail : ""
+  const permanentQuota =
+    /insufficient[_ ]?quota|quota.{0,24}(?:exceeded|exhausted|used up)|credit.{0,24}(?:balance|exhausted|insufficient)|balance.{0,24}(?:too low|insufficient)|billing|payment required|余额不足|额度(?:耗尽|用尽)/i.test(
+      body,
+    )
   if (status === 401 || status === 403) return "认证失败，请检查 API Key" + suffix
+  if (status === 402 || (status === 429 && permanentQuota)) return "额度耗尽或余额不足，请检查模型账户" + suffix
   if (status === 404) return "接口或模型不存在（404），请检查 API 地址与模型名称" + suffix
   if (status === 429) return "请求受限或额度不足（429）" + suffix
   if (status >= 500) return "模型服务暂时不可用（HTTP " + status + "）"

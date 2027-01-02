@@ -1574,6 +1574,7 @@ test("持续模式错误分类识别归一化后的限流、服务不可用与�
     "模型不存在",
     "接口或模型不存在（404）",
     "磁盘空间不足",
+    "额度耗尽或余额不足，请检查模型账户",
     "没有收到有效交付",
   ])
     assert.equal(isTransientPersistentError(message), false, message)
@@ -1948,6 +1949,31 @@ test("持续模式手动暂停会取消待执行的瞬时错误恢复定时器",
   assert.equal(state.detail.pause?.kind, "manual")
 })
 
+test("持续模式取消后会取消待执行的瞬时错误恢复定时器", async (t) => {
+  let work = 0
+  const f = await setup(
+    t,
+    team(1),
+    async ({ context }) => {
+      if (context.环节 === "规划") return 'TASK {"to":"开发0","text":"实现"}'
+      if (context.环节 === "实现") {
+        work++
+        throw Error("网络连接中断 timeout")
+      }
+      return context.环节 + "完成"
+    },
+    { persistentDelayMs: 120 },
+  )
+  await f.act("saveControls", { settings: { persistent: true }, revision: f.flow().revision })
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "paused")
+  await f.act("cancel")
+  await delay(250)
+  assert.equal(work, 1)
+  assert.equal(f.app.store.get<{ state: string }>("SELECT state FROM runs ORDER BY rowid DESC LIMIT 1")?.state, "cancelled")
+})
+
 test("持续模式交替错误类型且文件无变化时同样触发无进展熔断", async (t) => {
   let plans = 0
   const f = await setup(t, team(1), async ({ context }) => {
@@ -1972,7 +1998,10 @@ test("持续模式在没有 Git 基线的项目里仍会纠正缺失的申报文
     if (context.环节 === "规划") return 'TASK {"to":"开发0","text":"实现"}'
     if (context.环节 === "实现") {
       attempts++
-      if (attempts === 1) return '说明\nFILES ["missing.txt"]'
+      if (attempts === 1) {
+        mkdirSync(join(f.project, "someDir"), { recursive: true })
+        return '目录不是文件\nFILES ["someDir"]'
+      }
       writeFileSync(join(f.project, "missing.txt"), "done")
       return '已创建文件\nFILES ["missing.txt"]'
     }
@@ -1987,6 +2016,29 @@ test("持续模式在没有 Git 基线的项目里仍会纠正缺失的申报文
   assert.equal(attempts, 2)
   const second = f.calls.filter((call) => call.context.环节 === "实现")[1]
   assert.match(second.context.人工意见 || "", /未找到申报文件/)
+})
+
+test("非持续模式超时自动恢复后再次触发预算暂停时保留新暂停原因", async (t) => {
+  const spec = team(1)
+  spec.steps = [spec.steps[1]]
+  let fail = true
+  const f = await setup(t, spec, async () => {
+    if (fail) {
+      fail = false
+      throw new TurnTimeoutError(30)
+    }
+    return "已完成"
+  })
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "paused")
+  f.app.store.run("UPDATE runs SET max_auto_wakes=used_wakes WHERE id=?", f.run()!.id)
+  await f.reopen()
+  await f.idle()
+  assert.equal(f.run()?.state, "paused")
+  const state = (await f.act("state")) as any
+  assert.equal(state.detail.pause?.kind, "wake_budget")
+  assert.equal(state.detail.messages.some((m: any) => m.text.includes("自动恢复流程")), false)
 })
 
 test("普通模式并行超时后迟到的普通失败不会删除超时自动恢复标记", async (t) => {
@@ -2086,4 +2138,212 @@ test("持续模式截止时间定时器会取消在途调用并暂停", async (t
   assert.match(state.detail.pause?.title || "", /最长运行时间/)
   assert.match(state.detail.pause?.detail || "", /取消在途调用|正在进行的调用已取消/)
   assert.equal(f.calls.length, 2)
+})
+
+test("持续模式无进展熔断后遗留的超时恢复标记不会在重启时覆盖暂停原因", async (t) => {
+  const spec = team(1)
+  spec.steps = [spec.steps[1]]
+  const f = await setup(
+    t,
+    spec,
+    async () => {
+      throw new TurnTimeoutError(30)
+    },
+    { persistentDelayMs: 20 },
+  )
+  await f.act("saveControls", { settings: { persistent: true }, revision: f.flow().revision })
+  await f.start()
+  for (let i = 0; i < 300; i++) {
+    const kind = ((await f.act("state")) as any).detail.pause?.kind
+    if (kind === "persistent_stalled") break
+    await delay(20)
+  }
+  await f.idle()
+  assert.equal(f.run()?.state, "paused")
+  assert.equal(f.app.store.get("SELECT 1 FROM timeout_recovery WHERE run=?", f.run()!.id), undefined)
+  let state = (await f.act("state")) as any
+  assert.equal(state.detail.pause?.kind, "persistent_stalled")
+  await f.reopen()
+  await f.idle()
+  state = (await f.act("state")) as any
+  assert.equal(f.run()?.state, "paused")
+  assert.equal(state.detail.pause?.kind, "persistent_stalled")
+  assert.notEqual(state.detail.pause?.title, "应用重启后已暂停")
+})
+
+test("持续模式并行任务在暂停后到达截止时间仍会取消在途调用并暂停", async (t) => {
+  let aborted = false
+  let entered!: () => void
+  const running = new Promise<void>((resolve) => (entered = resolve))
+  const spec = team(2)
+  spec.steps = [spec.steps[1]]
+  const f = await setup(
+    t,
+    spec,
+    async ({ context, input }) => {
+      if (context.会话 === "开发0") throw Error("网络连接中断 timeout")
+      entered()
+      await new Promise<void>((resolve) => {
+        if (input.signal?.aborted) return resolve()
+        input.signal?.addEventListener(
+          "abort",
+          () => {
+            aborted = true
+            resolve()
+          },
+          { once: true },
+        )
+      })
+      throw Error("aborted")
+    },
+    { persistentDelayMs: 5000 },
+  )
+  await f.act("saveControls", { settings: { persistent: true }, revision: f.flow().revision })
+  await f.start()
+  await running
+  for (let i = 0; i < 100 && f.run()?.state !== "paused"; i++) await delay(10)
+  assert.equal(f.run()?.state, "paused")
+  const run = f.run()!
+  const roomId = f.app.service.listRooms()[0].id
+  f.app.store.run("UPDATE runs SET persistent_deadline_at=? WHERE id=?", Date.now() + 60, run.id)
+  ;(f.app as any).armPersistentDeadline(roomId)
+  const end = Date.now() + 3000
+  while (Date.now() < end && !aborted) await delay(20)
+  await f.idle()
+  assert.equal(aborted, true)
+  const state = (await f.act("state")) as any
+  assert.equal(f.run()?.state, "paused")
+  assert.equal(state.detail.pause?.kind, "persistent_limit")
+  assert.match(state.detail.pause?.title || "", /最长运行时间/)
+  assert.equal(f.run()?.persistentRecoveries, 0)
+})
+
+test("持续模式在人工确认门等待到期时会暂停并要求重新开始", async (t) => {
+  const spec = team(1)
+  spec.steps = [spec.steps[1], spec.steps[2]]
+  const f = await setup(t, spec, async () => "已完成")
+  await f.act("saveControls", { settings: { persistent: true }, revision: f.flow().revision })
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "waiting_decision")
+  const run = f.run()!
+  const roomId = f.app.service.listRooms()[0].id
+  f.app.store.run("UPDATE runs SET persistent_deadline_at=? WHERE id=?", Date.now() + 60, run.id)
+  ;(f.app as any).armPersistentDeadline(roomId)
+  const end = Date.now() + 3000
+  while (Date.now() < end && f.run()?.state !== "paused") await delay(20)
+  assert.equal(f.run()?.state, "paused")
+  const state = (await f.act("state")) as any
+  assert.equal(state.detail.pause?.kind, "persistent_limit")
+  assert.match(state.detail.pause?.title || "", /最长运行时间/)
+})
+
+test("最终审查官空回复按审查回退处理并计入持续模式无进展熔断", async (t) => {
+  const spec = team(1)
+  spec.steps = [
+    { id: "auto-plan", name: "制定方案", kind: "plan", roles: ["lead"], instruction: "", input: "goal" },
+    { id: "auto-gate", name: "交付验收", kind: "gate", roles: [], instruction: "", input: "previous" },
+  ]
+  let reviews = 0
+  const f = await setup(
+    t,
+    spec,
+    async ({ context }) => {
+      if (context.环节 === "制定方案") return '共享约定\nTASK {"to":"开发0","text":"实现玩法"}'
+      if (context.环节 === "最终审查") {
+        reviews++
+        return ""
+      }
+      return context.环节 + "完成"
+    },
+    { persistentDelayMs: 20 },
+  )
+  await f.act("saveControls", { settings: { reviewer: true, reviewRounds: 1, persistent: true }, revision: f.flow().revision })
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "paused")
+  assert.equal(reviews, 3)
+  const state = (await f.act("state")) as any
+  assert.equal(state.detail.pause?.kind, "persistent_stalled")
+  assert.doesNotMatch(state.detail.pause?.detail || "", /回写房间/)
+})
+
+test("瞬时可重试错误的暂停分类不会被成员名中的永久关键词污染", async (t) => {
+  const spec = team(1)
+  spec.sessions[0].name = "认证助手"
+  spec.steps = [spec.steps[1]]
+  const f = await setup(
+    t,
+    spec,
+    async () => {
+      throw Error("网络连接中断 timeout")
+    },
+    { persistentDelayMs: 5000 },
+  )
+  await f.act("saveControls", { settings: { persistent: true }, revision: f.flow().revision })
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "paused")
+  await f.reopen()
+  const state = (await f.act("state")) as any
+  assert.equal(state.detail.pause?.kind, "restart")
+  assert.ok(state.detail.messages.some((m: any) => m.text.includes("持续模式在应用重启后已暂停")))
+})
+
+test("非持续模式迟到的缺失文件回复不会覆盖已有的超时暂停", async (t) => {
+  const spec = team(2)
+  spec.steps = [spec.steps[1]]
+  const f = await setup(t, spec, async ({ context }) => {
+    if (context.会话 === "开发0") {
+      await delay(60)
+      return '说明\nFILES ["missing.txt"]'
+    }
+    throw new TurnTimeoutError(30)
+  })
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "paused")
+  const state = (await f.act("state")) as any
+  assert.equal(state.detail.pause?.kind, "timeout")
+  assert.ok(f.app.store.get("SELECT 1 FROM timeout_recovery WHERE run=?", f.run()!.id))
+})
+
+test("持续模式文件指纹不可读时跳过无进展熔断并仍受自动恢复上限约束", async (t) => {
+  let plans = 0
+  const f = await setup(
+    t,
+    team(1),
+    async ({ context }) => {
+      if (context.环节 !== "规划") return "完成"
+      plans++
+      if (plans === 1) rmSync(f.project, { recursive: true, force: true })
+      return 'ASK {"questions":[{"id":"q1","question":"选择样式？","why":"不确定","options":[{"label":"A","detail":"a"},{"label":"B","detail":"b"}]}]}'
+    },
+    { persistentDelayMs: 5 },
+  )
+  await f.act("saveControls", { settings: { persistent: true }, revision: f.flow().revision })
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "paused")
+  assert.equal(plans, 21)
+  assert.equal(f.run()?.persistentRecoveries, 20)
+  const state = (await f.act("state")) as any
+  assert.equal(state.detail.pause?.kind, "persistent_limit")
+  assert.match(state.detail.pause?.detail || "", /20/)
+})
+
+test("旧版超时恢复触发器在重新打开数据库后升级为新语义", async (t) => {
+  const f = await setup(t, team(1), async ({ context }) =>
+    context.环节 === "规划" ? 'TASK {"to":"开发0","text":"实现"}' : "完成",
+  )
+  f.app.store.exec(`
+    DROP TRIGGER IF EXISTS clear_timeout_recovery;
+    CREATE TRIGGER clear_timeout_recovery AFTER UPDATE OF state ON runs
+    BEGIN DELETE FROM timeout_recovery WHERE run=NEW.id; END;
+  `)
+  await f.reopen()
+  const sql = f.app.store.get<{ sql: string }>(
+    "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='clear_timeout_recovery'",
+  )?.sql
+  assert.match(sql || "", /WHEN\s+OLD\.state\s*=\s*'paused'\s+AND\s+NEW\.state\s*<>\s*'paused'/i)
 })

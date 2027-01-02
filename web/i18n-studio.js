@@ -355,4 +355,6 @@ window.roomsEnglish.push([
   ["当前自定义步骤会被替换。自动编排按岗位层级生成：顶层岗位负责制定方案，非顶层执行岗位分工执行，有两名及以上直属执行岗的中层负责汇总；随后自动追加集成构建、最终复验（开启最终审查官时含最终审查），最后由你验收；测试/QA 岗位只参与最终复验，审查官只参与最终审查。","Your custom steps will be replaced. Auto-planning builds steps from the role hierarchy: top-level roles make the plan, non-top-level execution roles run the work, and managers with at least two direct execution reports summarize; integration build and final verification are appended (plus final review when the reviewer is enabled), then you review the delivery. QA roles only take part in final verification and the reviewer only in final review."],
   ["转为自动编排","Switch to auto-planning"],
   ["已到持续模式最长运行时间。将结束本轮并开始新一轮，当前未完成的步骤会被取消。要继续吗？","Persistent mode reached its maximum runtime. This run will end and a new one will start; unfinished steps will be cancelled. Continue?"],
+  ["已到持续模式最长运行时间。将结束本轮，并先处理上一轮独立 Git 工作树后再启动新一轮。当前未完成的步骤会被取消。要继续吗？","Persistent mode reached its maximum runtime. This run will end; handle the previous run's isolated Git worktrees before starting a new run. Unfinished steps will be cancelled. Continue?"],
+  ["已结束本轮。请先在运行设置中清理或保留上一轮工作树，再启动新一轮。","This run ended. Clean up or keep the previous worktrees in Run settings before starting a new run."],
 ])

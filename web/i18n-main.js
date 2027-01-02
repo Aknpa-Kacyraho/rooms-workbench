@@ -640,7 +640,6 @@ window.roomsEnglish.push([
   ["当前已达到调用上限，恢复时将追加 {0} 次调用。","The call limit has been reached. Resuming will add {0} calls."],
   ["当前已达到调用上限，确认追加 {0} 次调用并重试未完成岗位？","The call limit has been reached. Add {0} calls and retry unfinished roles?"],
   ["已到最长运行时间，请结束本轮并重新启动","Maximum runtime reached. End this run and start a new one."],
-  ["流程已暂停","Run paused"],
   ["项目目录可写","Project folder is writable"],
   ["项目目录不可用","Project folder is unavailable"],
   ["目录不存在、不是文件夹或不可写：{0}","The folder does not exist, is not a directory, or is not writable: {0}"],
@@ -656,4 +655,6 @@ window.roomsEnglish.push([
   ["已开启 Git 隔离，但项目目录下没有 .git。","Git isolation is on, but the project folder has no .git."],
   ["有待确认的需求澄清","A requirement clarification awaits confirmation"],
   ["请先完成或取消当前澄清。","Finish or cancel the current clarification first."],
+  ["上一轮工作树尚未处理","Previous worktrees are still pending"],
+  ["请先在运行设置中清理或保留上一轮工作树，再启动新流程。","Clean up or keep the previous run's worktrees in Run settings before starting a new workflow."],
 ])

@@ -278,9 +278,12 @@ test("持续模式运行栏按暂停类型展示真实原因，并显示追加�
       persistentDeadlineAt: Date.now() - 1000,
       updatedAt: Date.now(),
     },
-    pause: { kind: "persistent_limit", title: "持续模式已达最长运行时间", detail: "到期" },
+    pause: { kind: "manual", title: "已手动暂停", detail: "已手动暂停持续模式；点击恢复继续未完成的步骤。" },
   })
   assert.equal(expired.deadline, true)
+  assert.equal(expired.title, "持续模式已达最长运行时间")
+  assert.equal(expired.detail, "已到最长运行时间，请结束本轮并重新启动")
+  assert.equal(expired.topUp, 0)
   const timeout = evalInfo({
     run: { state: "paused", updatedAt: Date.now() },
     pause: { kind: "timeout", title: "单轮等待超时", detail: "请求超时" },
@@ -361,10 +364,27 @@ test("持续模式启动横幅与设置页面在英文模式下翻译完整", ()
     uiLanguage: { translate, locale: "en" },
   })
   assert.match(html, /MCP on-demand gateway/)
-  assert.match(html, /\(direct: github、filesystem\)/)
+  assert.match(html, /\(direct: github, filesystem\)/)
   assert.match(html, /Final reviewer \(up to 3 rounds\)/)
   assert.match(html, /Persistent mode is on:/)
   assert.doesNotMatch(html, /MCP 自动按需网关|最终审查官（最多|持续模式已开启/)
+  const injected = runInNewContext(controls.slice(start, end) + "\nlaunchBanner()", {
+    d: {
+      controls: {
+        settings: {
+          seats: { owner: { mcp: ["<img src=x onerror=alert(1)>"] } },
+          command: "",
+          calls: 0,
+          tokens: 0,
+        },
+      },
+    },
+    esc: (value: unknown) =>
+      String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;"),
+    uiLanguage: { translate, locale: "en" },
+  })
+  assert.match(injected, /&lt;img src=x onerror=alert\(1\)&gt;/)
+  assert.doesNotMatch(injected, /<img src=x/)
   for (const zh of [
     "可选直连 MCP · 无需勾选：rooms 按需网关已默认可用，智能体会自行发现并调用；只有希望某个 MCP 直接注入工具列表时才勾选（会随会话一起加载）",
     "可选直连 MCP · 此工具没有发现可配置的 MCP；rooms 按需网关仍可用",
@@ -380,6 +400,69 @@ test("持续模式启动横幅与设置页面在英文模式下翻译完整", ()
     assert.notEqual(translate(zh), zh, zh)
   const linked = exact.get("连续 {0} 次在「{1}」上未检测到项目文件变化或有效进展，已暂停等待你检查。")
   assert.ok(linked?.includes("{0}") && linked?.includes("{1}"))
+})
+
+test("真实 i18n 引擎可翻译带占位符与半角标点的持续模式动态消息", () => {
+  const sandbox: any = {
+    document: {
+      documentElement: { dataset: { language: "en", system: "en" }, lang: "" },
+      querySelectorAll: () => [],
+      getElementById: () => null,
+      addEventListener() {},
+    },
+    navigator: { language: "en" },
+    Event: class {},
+    Node: { TEXT_NODE: 3, ELEMENT_NODE: 1 },
+    MutationObserver: class {
+      observe() {}
+    },
+    console,
+  }
+  sandbox.window = { addEventListener() {}, dispatchEvent() {}, roomsEnglish: [] }
+  runInNewContext(read("web/i18n.js"), sandbox)
+  sandbox.roomsEnglish = sandbox.window.roomsEnglish
+  for (const file of ["web/i18n-studio.js", "web/i18n-controls.js", "web/i18n-errors.js", "web/i18n-main.js"])
+    runInNewContext(read(file), sandbox)
+  const api = runInNewContext("uiLanguage.init(); uiLanguage", sandbox)
+  const translate = (value: string) => api.translate(value)
+  const missing = translate(
+    "申报文件缺失（missing.txt），已自动要求 Worker 修正并重试。（持续模式自动处理第 1/3 次，全轮自动恢复 1/20 次）",
+  )
+  assert.match(missing, /Reported files are missing \(missing\.txt\)/)
+  assert.match(missing, /persistent mode handled it 1\/3; auto-recoveries this run: 1\/20/)
+  const plan = translate("派工前发现「缺少分工 Worker」，已自动要求主策修正规划并重新分工。（全轮自动恢复 1/20 次）")
+  assert.match(plan, /Found a dispatch issue: “Missing assignments: Worker”/)
+  assert.match(plan, /auto-recoveries this run: 1\/20/)
+  assert.equal(
+    translate("自动唤醒次数已用完，恢复时将按当前自动唤醒预算追加后继续。"),
+    "The auto-wake budget is used up. Resuming adds the current auto-wake budget and continues.",
+  )
+  assert.match(translate("目录不存在、不是文件夹或不可写：D:\\work"), /not writable: D:\\work/)
+  assert.match(translate("Codex、Claude。请确认已安装，或在团队里改选工具。"), /Codex, Claude\. Make sure/)
+})
+
+test("持续模式运行栏不翻译成员姓名，实时状态区独立且不包含每秒计时器", () => {
+  const start = app.indexOf("function wakeTopUpFor")
+  const end = app.indexOf("function copyDiagnostics")
+  const source = app.slice(start, end)
+  const translate = (value: string) =>
+    value === "请检查工具、登录状态与并发限制后恢复。" ? "Check the tool, sign-in state and concurrency limit, then resume." : value
+  const info = runInNewContext(source + "\nrunbarInfo()", {
+    d: {
+      members: [{ id: "m1", name: "测试" }],
+      run: { state: "paused", updatedAt: Date.now() },
+      pause: { kind: "dispatch_failed", title: "有会话未能启动", member: "m1", detail: "测试 · 请检查工具、登录状态与并发限制后恢复。" },
+    },
+    uiLanguage: { translate, locale: "en" },
+  })
+  assert.equal(info.memberName, "测试")
+  assert.equal(info.detail, "Check the tool, sign-in state and concurrency limit, then resume.")
+  assert.doesNotMatch(info.detail, /Testing|测试/)
+  assert.match(read("web/index.html"), /id="runbar-status" class="sr-only" role="status" aria-live="polite"/)
+  assert.doesNotMatch(app, /class="runbar-text" role="status"/)
+  assert.match(read("web/style.css"), /\.sr-only\s*\{/)
+  assert.match(read("web/studio.js"), /const isolated = !!\(d\?\.controls\?\.state\?\.isolation && !d\.controls\.state\.cleaned\)/)
+  assert.match(read("src/workbench.ts"), /上一轮工作树尚未处理/)
 })
 
 test("面板刷新与设计器编辑保留滚动位置", () => {

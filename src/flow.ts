@@ -23,7 +23,7 @@ import type { RuntimeKind } from "./types.ts"
 import { clip } from "./handoff.ts"
 import { collectDiff, type Baseline } from "./diff.ts"
 import { activeClarification, extractAsk, getClarification, openClarification } from "./clarify.ts"
-import { existsSync } from "node:fs"
+import { lstatSync, realpathSync } from "node:fs"
 import { isAbsolute, relative, resolve } from "node:path"
 
 type Design = { revision: number; spec: Blueprint }
@@ -344,15 +344,43 @@ function dropNonWorkerTasks(spec: Blueprint, idx: number, body: string) {
 function missingDeclaredFiles(directory: string, files: unknown[]) {
   if (!directory) return []
   const root = resolve(directory)
+  let realRoot = root
+  try {
+    realRoot = realpathSync(root)
+  } catch {}
   const missing: string[] = []
   for (const raw of files.slice(0, 32)) {
     if (typeof raw !== "string") continue
-    const rel = raw.replaceAll("\\", "/")
-    if (!rel || isAbsolute(rel) || rel.split("/").includes("..")) continue
+    const rel = raw.replaceAll("\\", "/").trim()
+    const invalid =
+      !rel ||
+      rel.length > 350 ||
+      rel.startsWith("/") ||
+      /^[A-Za-z]:/.test(rel) ||
+      rel.split("/").some((part) => !part || part === "." || part === "..") ||
+      /[\x00-\x1f\x7f*?"<>|]/.test(rel)
+    if (invalid) {
+      if (rel) missing.push(rel.slice(0, 120))
+      continue
+    }
     const target = resolve(root, rel)
-    const check = relative(root, target)
-    if (!check || check.startsWith("..") || isAbsolute(check)) continue
-    if (!existsSync(target)) missing.push(rel)
+    const inside = relative(root, target)
+    if (!inside || inside.startsWith("..") || isAbsolute(inside)) {
+      missing.push(rel)
+      continue
+    }
+    try {
+      const stat = lstatSync(target)
+      if (!stat.isFile()) {
+        missing.push(rel)
+        continue
+      }
+      const real = realpathSync(target)
+      const realInside = relative(realRoot, real)
+      if (!realInside || realInside.startsWith("..") || isAbsolute(realInside)) missing.push(rel)
+    } catch {
+      missing.push(rel)
+    }
   }
   return missing
 }
@@ -1396,13 +1424,15 @@ export async function flowReply(
   text: string,
   base: Baseline | null,
   valid: () => boolean,
+  cwd = "",
 ) {
   const db = s.store
   const run = s.getActiveRun(e.roomId)
   if (!run || run.id !== e.metadata.flow || !valid()) return
   const persistent = !!run.persistent
   if (persistent && run.state !== "running") return
-  const alive = () => valid() && (!persistent || s.getActiveRun(e.roomId)?.state === "running")
+  const running = () => valid() && s.getActiveRun(e.roomId)?.state === "running"
+  const alive = () => valid() && (!persistent || running())
   const idx = Number(e.metadata.index)
   if (!Number.isInteger(idx) || idx < cursor(db, run.id).idx) return
   if (e.metadata.purpose === "plan" && activeClarification(db, e.roomId)) return
@@ -1452,6 +1482,7 @@ export async function flowReply(
       return
     }
     if (asked.questions.length) {
+      if (!running()) return
       const explanation = clip(asked.text || "我想先确认几个需求问题，确认后再安排分工。", 12000)
       await s.sendMessage({
         roomId: e.roomId,
@@ -1494,9 +1525,6 @@ export async function flowReply(
   }
   const files = text.match(/(?:^|\n)FILES\s+(\[[^\n]*\])\s*$/)
   let body = clip(text.slice(0, files?.index ?? text.length).trim(), 12000)
-  if (!body && !staff.length && !verdict) throw Error("没有收到有效交付")
-  if (!body && !staff.length) body = verdict!.summary || "审查结论已记录"
-  if (!body) body = "已创建新岗位：" + staff.map((x) => x.name).join("、")
   if (stepDef?.id === "auto-review") {
     if (!verdict)
       verdict = {
@@ -1517,6 +1545,9 @@ export async function flowReply(
       12000,
     )
   }
+  if (!body && !staff.length && !verdict) throw Error("没有收到有效交付")
+  if (!body && !staff.length) body = verdict!.summary || "审查结论已记录"
+  if (!body) body = "已创建新岗位：" + staff.map((x) => x.name).join("、")
   let artifact: string | null = null
   if (files && e.metadata.purpose === "execute") {
     let paths: unknown
@@ -1530,9 +1561,10 @@ export async function flowReply(
       const missing = diff.missing?.length
         ? diff.missing
         : !base
-          ? missingDeclaredFiles(e.member.agent.directory || "", declared)
+          ? missingDeclaredFiles(cwd || e.member.agent.directory || "", declared)
           : []
       if (missing.length) {
+        if (!running()) return
         const note =
           "工作台未找到申报文件 " + missing.slice(0, 5).join("、") + "。请实际调用写入工具并确认文件存在，再交付。"
         db.run(
@@ -1551,7 +1583,7 @@ export async function flowReply(
             e.roomId,
             run,
             "missing_files:" + e.member.id,
-            e.member.name + " · " + note + " 已自动要求修正并重试。",
+            `申报文件缺失（${missing.slice(0, 5).join("、")}），已自动要求 ${e.member.name} 修正并重试。`,
             { member: e.member.id, step: idx },
           )
           return
@@ -1633,6 +1665,7 @@ export async function flowReply(
   if (addedNames.length) await status(s, e.roomId, "已自动新增岗位并加入执行步骤：" + addedNames.join("、"))
   if (staffWarnings.length) await status(s, e.roomId, "增岗提示：" + staffWarnings.join("；"))
   if (stepDef?.id === "auto-review" && verdict && !verdict.pass) {
+    if (!running()) return
     const maxRounds = limits(db, e.roomId).reviewRounds ?? 3
     const roundsRow = db.get<{ rounds: number }>("SELECT rounds FROM flow_review_rounds WHERE run=?", run.id)
     const nextRound = (roundsRow?.rounds ?? 0) + 1
@@ -1700,7 +1733,7 @@ export async function flowReply(
   }
   const blocked = /^(?:\*{1,2})?\s*BLOCKED\b/i.test(body)
   if (blocked && e.metadata.purpose === "plan") {
-    if (!alive()) return
+    if (!alive() || !running()) return
     setRunPause(db, e.roomId, run.id, "plan_blocked", "主策执行计划遇阻", clip(body, 900), {
       member: e.member.id,
       step: idx,
@@ -1712,7 +1745,7 @@ export async function flowReply(
   if (e.metadata.purpose === "plan") {
     const issue = assignmentIssue(design(db, e.roomId)!.spec, idx, body)
     if (issue) {
-      if (!alive()) return
+      if (!alive() || !running()) return
       db.run("INSERT OR REPLACE INTO flow_corrections VALUES(?,?,?,?)", run.id, idx, e.member.id, clip(issue, 500))
       if (persistent) {
         if (!alive()) return

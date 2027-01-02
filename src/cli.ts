@@ -1527,6 +1527,12 @@ function failure(detail: string, code: number | null) {
   const direct = detail.trim()
   if (/^连接模型服务失败|^请求模型超时/.test(direct)) return "连接模型服务失败，请检查网络及服务地址"
   if (/^认证失败，请检查 API Key/.test(direct)) return "认证失败，请检查此工具的登录状态或模型配置"
+  if (
+    /insufficient[_ ]?quota|quota.{0,24}(?:exceeded|exhausted|used up)|credit.{0,24}(?:balance|exhausted|insufficient)|balance.{0,24}(?:too low|insufficient)|billing|payment required|余额不足|额度(?:耗尽|用尽)/i.test(
+      detail,
+    )
+  )
+    return "额度耗尽或余额不足，请检查模型账户"
   if (/^请求受限或额度不足（429）/.test(direct)) return "请求受限或额度不足，请检查模型账户"
   if (
     /^(接口或模型不存在（404）|模型服务暂时不可用（HTTP|模型接口返回错误（HTTP|模型回复因输出长度|API 返回了无法解析|缺少 API 地址|已达到单轮最多|模型返回了空回复|工具参数不是有效的 JSON)/.test(

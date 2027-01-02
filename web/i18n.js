@@ -34,10 +34,17 @@ const uiLanguage = (() => {
       for (const [regex, english] of patterns) {
         const match = regex.exec(text)
         if (match && !match.slice(1).some((part) => part.includes(" · "))) {
-          out = english.replace(/\{(\d+)\}/g, (_, n) => exact.get(match[+n + 1]) ?? match[+n + 1] ?? "")
+          out = english.replace(/\{(\d+)\}/g, (_, n) => {
+            const part = match[+n + 1] ?? ""
+            return translate(part).replaceAll("、", ", ").replace(/；/g, "; ")
+          })
           break
         }
       }
+    }
+    if (!out && text.includes("；")) {
+      const parts = text.split("；").map(translate)
+      if (parts.some((part, i) => part !== text.split("；")[i])) out = parts.join("; ")
     }
     if (!out && text.includes(" · ")) out = text.split(" · ").map(translate).join(" · ")
     return out ? value.replace(text, () => out) : value
