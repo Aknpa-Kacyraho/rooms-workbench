@@ -19,7 +19,7 @@ export const MAX_MANAGER_STEPS = 12
 export function workflowManager(spec: Blueprint, logins: string[] = []): WorkflowManager | undefined {
   const profiles = new Map(spec.profiles.map((item) => [item.id, item]))
   const seats = spec.sessions.filter((seat) => seat.profile && profiles.has(seat.profile))
-  const roots = spec.roles.filter((role) => role.parent === null)
+  const roots = spec.roles.filter((role) => role.parent === null && !isReviewerRole(role) && !isQaRole(role))
   const candidates = roots
     .map((role) => ({ role, seat: seats.find((seat) => seat.role === role.id) }))
     .filter((item): item is { role: Role; seat: Seat } => !!item.seat)

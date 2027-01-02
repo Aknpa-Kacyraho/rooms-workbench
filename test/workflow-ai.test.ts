@@ -236,6 +236,18 @@ test("主骨架生成：仅基于岗位职责，强制规划步骤与可复用�
     /最多 12 步/,
   )
 
+  // 主策选择排除 QA/审查官岗位
+  const qaOnlySpec = teamSpec()
+  qaOnlySpec.roles = [
+    { id: "qa-only", name: "测试", department: "", duty: "最终复验与回归测试", parent: null },
+    { id: "dev-only", name: "开发", department: "", duty: "实现功能", parent: "qa-only" },
+  ]
+  qaOnlySpec.sessions = [
+    { id: "s-qa-only", name: "测试", role: "qa-only", profile: "p-qa" },
+    { id: "s-dev-only", name: "开发", role: "dev-only", profile: "p-dev" },
+  ]
+  assert.equal(workflowManager(qaOnlySpec), undefined)
+
   // 多顶层岗位时仍追加系统步骤，集成构建应交给主策而不是排在最前的 QA/其他顶层岗位
   const multi = teamSpec()
   multi.roles.unshift({ id: "qa-root", name: "测试验收", department: "", duty: "质量验收", parent: null })
@@ -385,10 +397,13 @@ test("自动编排前端步骤与后端重建保持同构，并识别系统步�
   const studio = readFileSync(new URL("../web/studio.js", import.meta.url), "utf8")
   const start = studio.indexOf("function autoSteps(")
   const end = studio.indexOf("function exampleTeam(", start)
-  assert.ok(start >= 0 && end > start)
-  const front = new Function("uiLanguage", studio.slice(start, end) + "\nreturn autoSteps;")(
-    { translate: (value: string) => value },
-  ) as (spec: Blueprint, reviewer?: boolean) => Blueprint["steps"]
+  const constantsStart = studio.indexOf("const AUTO_INSTRUCTIONS = {")
+  const constantsEnd = studio.indexOf("\n}\n", constantsStart) + 3
+  assert.ok(start >= 0 && end > start && constantsStart >= 0 && constantsEnd > constantsStart)
+  const front = new Function(
+    "uiLanguage",
+    studio.slice(constantsStart, constantsEnd) + "\n" + studio.slice(start, end) + "\nreturn autoSteps;",
+  )({ translate: (value: string) => value }) as (spec: Blueprint, reviewer?: boolean) => Blueprint["steps"]
   const source = teamSpec()
   source.roles.push(
     { id: "lead2", name: "技术组长", department: "研发", duty: "协调前后端并汇总", parent: "lead" },
@@ -401,23 +416,78 @@ test("自动编排前端步骤与后端重建保持同构，并识别系统步�
     { id: "s-ui2", name: "客户端", role: "ui2", profile: "p-extra" },
     { id: "s-api2", name: "服务端", role: "api2", profile: "p-extra" },
   )
-  const shape = (steps: Blueprint["steps"]) =>
-    steps.map((step) => ({
-      id: step.id,
-      name: step.name,
-      kind: step.kind,
-      roles: step.roles,
-      input: step.input,
-      ...(step.dependsOn ? { dependsOn: step.dependsOn } : {}),
-    }))
   for (const reviewer of [false, true]) {
     const backend = structuredClone(source)
     backend.steps = [
       { id: "auto-plan", name: "制定方案", kind: "plan", roles: ["lead"], instruction: "", input: "goal" },
     ]
     assert.equal(ensureStaffingSteps(backend, reviewer), true)
-    assert.deepEqual(shape(front(source, reviewer)), shape(backend.steps))
+    assert.deepEqual(front(source, reviewer), backend.steps)
     assert.equal(ensureStaffingSteps(backend, reviewer), false)
   }
+  // 扁平多顶层 + 顶层 QA + 质量负责人：系统步骤齐全，QA/管理岗不误分
+  const flat = teamSpec()
+  flat.roles = flat.roles.filter((role) => !["ui", "api"].includes(role.id))
+  flat.sessions = flat.sessions.filter((seat) => !["s-ui", "s-api"].includes(seat.id))
+  flat.roles.push(
+    { id: "peer", name: "前端", department: "研发", duty: "实现界面", parent: null },
+    { id: "qa-root", name: "测试", department: "研发", duty: "最终复验与回归测试", parent: null },
+    { id: "quality-lead", name: "质量负责人", department: "管理", duty: "负责质量与效率管理，统筹验收", parent: null },
+  )
+  flat.profiles.push({ id: "p-extra", runtime: "opencode", model: "", effort: "" })
+  flat.sessions.push(
+    { id: "s-peer", name: "前端", role: "peer", profile: "p-extra" },
+    { id: "s-qa-root", name: "测试", role: "qa-root", profile: "p-extra" },
+    { id: "s-quality-lead", name: "质量负责人", role: "quality-lead", profile: "p-extra" },
+  )
+  const flatBackend = structuredClone(flat)
+  flatBackend.steps = [{ id: "auto-plan", name: "制定方案", kind: "plan", roles: ["lead"], instruction: "", input: "goal" }]
+  assert.equal(ensureStaffingSteps(flatBackend, false), true)
+  assert.deepEqual(flatBackend.steps.map((step) => step.name), ["制定方案", "集成构建", "最终复验", "交付验收"])
+  const flatPlan = flatBackend.steps[0]
+  assert.ok(flatPlan.roles.includes("lead") && flatPlan.roles.includes("peer") && flatPlan.roles.includes("quality-lead"))
+  assert.ok(!flatPlan.roles.includes("qa-root"))
+  assert.deepEqual(flatBackend.steps.find((step) => step.name === "最终复验")?.roles, ["qa", "qa-root"])
+  assert.deepEqual(front(flat, false), flatBackend.steps)
   assert.match(studio, /const isAuto = \(s\) =>[\s\S]*?auto-integrate[\s\S]*?auto-final-qa[\s\S]*?auto-review/)
+})
+
+test("主策首次输出校验失败也会重试，连续失败返回第二次错误", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wf-repair2-"))
+  const project = join(dir, "project")
+  mkdirSync(project)
+  const prompts: string[] = []
+  let second = true
+  const app = await Workbench.open(dir, project, async (input) => {
+    prompts.push(input.prompt)
+    if (prompts.length === 1)
+      return {
+        session: "gen",
+        text: JSON.stringify({ steps: [{ name: "实现", kind: "work", roles: ["不存在的岗位"], instruction: "做" }] }),
+      }
+    return {
+      session: "gen",
+      text: second
+        ? JSON.stringify({
+            steps: [
+              { name: "执行计划", kind: "plan", roles: ["主策"], instruction: "" },
+              { name: "实现", kind: "work", roles: ["前端"], instruction: "做", input: "all", dependsOn: ["执行计划"] },
+            ],
+          })
+        : "仍然不是 JSON",
+    }
+  })
+  try {
+    const ok = await app.action({ op: "generateWorkflow", spec: teamSpec() })
+    assert.equal(prompts.length, 2)
+    assert.match(prompts[1], /引用了不存在的岗位/)
+    assert.equal(ok.steps[1].name, "实现")
+    second = false
+    prompts.length = 0
+    await assert.rejects(app.action({ op: "generateWorkflow", spec: teamSpec() }), /没有返回可解析/)
+    assert.equal(prompts.length, 2)
+  } finally {
+    await app.close()
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
 })

@@ -1432,6 +1432,39 @@ test("重复批量 STAFF 会顺延编号而不是叠加后缀", async (t) => {
   assert.equal(f.flow().spec.roles.filter((role) => role.name.startsWith("Worker")).length, 4)
 })
 
+test("自动编排中 STAFF 新增审查官但未开启最终审查官时会提示暂不参与", async (t) => {
+  const spec = team(1)
+  spec.steps = [
+    { id: "auto-plan", name: "制定方案", kind: "plan", roles: ["lead"], instruction: "", input: "goal" },
+    { id: "auto-gate", name: "交付验收", kind: "gate", roles: [], instruction: "", input: "previous" },
+  ]
+  const f = await setup(t, spec, async ({ context }) => {
+    if (context.环节 === "制定方案")
+      return 'TASK {"to":"开发0","text":"实现功能"}\nSTAFF {"name":"审查官","duty":"独立审查官：对照需求检查最终产物","reason":"需要独立审查"}'
+    return context.环节 + "完成"
+  })
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "waiting_decision")
+  const after = f.flow().spec
+  assert.ok(after.roles.some((role) => role.name === "审查官"))
+  assert.ok(!after.steps.some((step) => step.id === "auto-review"))
+  assert.ok(!f.calls.some((call) => call.context.会话 === "审查官"))
+  const snap = (await f.act("state")) as any
+  assert.ok(snap.detail.messages.some((m: any) => m.text.includes("审查官") && m.text.includes("启用最终审查官")))
+})
+
+test("单主策且无执行下属的自动编排保持精简，只有开启审查官时才增加系统步骤", () => {
+  const spec = team(0)
+  spec.roles.push({ id: "rev", name: "审查官", department: "", duty: "独立审查官：对照用户需求检查最终产物", parent: "lead" })
+  spec.sessions.push({ id: "rev0", name: "审查官", role: "rev", profile: "cx" })
+  spec.steps = [{ id: "auto-plan", name: "制定方案", kind: "plan", roles: ["lead"], instruction: "", input: "goal" }]
+  assert.equal(ensureStaffingSteps(spec, false), true)
+  assert.deepEqual(spec.steps.map((step) => step.name), ["制定方案", "交付验收"])
+  assert.equal(ensureStaffingSteps(spec, true), true)
+  assert.deepEqual(spec.steps.map((step) => step.name), ["制定方案", "集成构建", "最终复验", "最终审查", "交付验收"])
+})
+
 test("自动编排把顶层 QA 岗位与执行岗位分开并避免重复更新", () => {
   const spec = team(1)
   spec.roles.push({ id: "qa-root", name: "质量验收", department: "", duty: "质量验收与回归测试", parent: null })

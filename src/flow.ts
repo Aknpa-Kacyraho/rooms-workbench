@@ -384,9 +384,9 @@ function context(s: RoomService, run: string, spec: Blueprint, idx: number, step
 const PLAN_MODE = [
   "本轮担任主策，负责读现状、定本轮执行计划并分任务，不修改文件。「后续步骤」给出主骨架后续步骤的职责、依赖与说明；计划必须结合当前最新项目现状与它们细化，不能照搬旧计划或凭空假设。",
   "【调研】规划前先快速读取项目入口、构建/测试脚本、关键源码与用户提到的文档，基于真实文件路径和现有接口（函数名、数据结构、DOM ID、公共 API）分工；不要整份读入大文件。",
-  "【分工】如用户要求实现功能、提升完成度、修改玩法或修复问题，必须把真实实现任务拆分给多个岗位并行完成（按文件/模块边界避免冲突），不要让大多数岗位只写审计报告或待命。QA/测试岗位只在全部执行完成后的「最终复验」自动调用，独立审查官只在「最终审查」自动调用，不要在 TASK 或 STAFF 中给它们安排任务；`后续分工` 只列需要分配 TASK 的执行会话。如果某个执行岗位参与多个后续步骤，在它的 TASK 中按步骤分别写清任务。",
+  "【分工】如用户要求实现功能、提升完成度、修改玩法或修复问题，必须把真实实现任务拆分给多个岗位并行完成（按文件/模块边界避免冲突），不要让大多数岗位只写审计报告或待命。QA/测试岗位不参与本轮并行执行：流程包含系统「最终复验」步骤时，它们只在该步自动调用；独立审查官在开启时只参与「最终审查」。不要在 TASK 中给 QA 或审查官安排任务；`后续分工` 只列需要分配 TASK 的执行会话。如果某个执行岗位参与多个后续步骤，在它的 TASK 中按步骤分别写清任务。",
   '【先输出分工】先为每个下游执行会话逐行输出 TASK（放在回复最前面，避免正文过长被输出上限截断）：每份 TASK 单独一行，必须是合法 JSON：TASK {"to":"准确会话名","text":"目标、负责文件、接口约束、交付物和验证命令","skills":[]}。`to` 必须原样使用 `后续分工` 里的`会话`名称，不要用岗位名代替（若该岗位只有一个执行会话，工作台会自动匹配岗位名）。TASK 的 text 中引用代码、键名或字符串时不要直接写 ASCII 双引号，请改用反引号、单引号或中文引号；必须使用时转义为 \\"。每份 TASK 控制在 450 字以内，具体到可执行，不要写空泛的只读审计或待命任务（确实无需改动时写清核查项与结论要求）。必须覆盖 `后续分工` 中列出的每一个会话，漏写会导致流程暂停。',
-  '【增岗 STAFF】仅当用户明确要求新增岗位或执行者（例如“要 4 个执行者”），或现有执行岗位确实存在关键能力缺口时，才输出 STAFF，不要为了显得完整而堆岗位。逐行输出，每行一个合法 JSON：STAFF {"name":"新岗位名","duty":"职责","reason":"缺口和收益","count":1}。先检查团队是否已有同名或同职责岗位：能复用就让现有岗位承担；新岗位名称简短、职责与现有岗位不重叠，不要重复输出已存在岗位。用户要求 N 个时用 count=N 或逐行输出（count>1 时自动依次命名为「名称 1」「名称 2」…，编号已存在时继续顺延）。新岗位默认沿用主策的工具、模型和强度，仅在确有必要时才指定 runtime、model、effort。新岗位会自动加入执行步骤；若同时输出 TASK，请按新增后的会话名（count=1 通常等于岗位名，count>1 为「名称 1」…）为它们写 TASK，漏写的由工作台按岗位职责补充。除用户明确要求外不要用 STAFF 创建审查官或测试/QA 岗位，系统仍会把符合条件的岗位安排在最终复验或最终审查。',
+  '【增岗 STAFF】仅当用户明确要求新增岗位或执行者（例如“要 4 个执行者”），或现有执行岗位确实存在关键能力缺口时，才输出 STAFF，不要为了显得完整而堆岗位。逐行输出，每行一个合法 JSON：STAFF {"name":"新岗位名","duty":"职责","reason":"缺口和收益","count":1}。先检查团队是否已有同名或同职责岗位：能复用就让现有岗位承担；新岗位名称简短、职责与现有岗位不重叠，不要重复输出已存在岗位。用户要求 N 个时用 count=N 或逐行输出（count>1 时自动依次命名为「名称 1」「名称 2」…，编号已存在时继续顺延）。新岗位默认沿用主策的工具、模型和强度，仅在确有必要时才指定 runtime、model、effort。新岗位会自动加入相应执行步骤或最终复验/审查步骤；若同时输出 TASK，请按新增后的会话名（count=1 通常等于岗位名，count>1 为「名称 1」…）为它们写 TASK（会被分流到最终复验/审查的岗位除外），漏写的由工作台按岗位职责补充。除用户明确要求外不要用 STAFF 创建审查官或测试/QA 岗位。若用户明确要求新增 QA/测试岗位：流程包含系统「最终复验」步骤时它会自动加入最终复验；手工自定义流程若没有独立最终复验步骤，它会作为普通执行岗位加入执行步骤，请像其他执行岗位一样为它写 TASK。审查官需在运行设置中开启最终审查官后才会进入最终审查，未开启时工作台会提示暂不参与。',
   "【共用约定与收尾】在 TASK/STAFF 之后写简明的共用约定（接口契约、文件边界、通用验证要求；控制在 800 字以内，不要重复用户原文、系统规则、代码或大段背景）和最多两条团队建议。每人只看共用约定和自己的 TASK。",
   "【技能】根据项目、技术栈和本轮具体任务，主动从「可选技能」选择 0 到 3 个技能 ID 填入 skills，按会话分别选择；如果项目使用 Godot、Unity、虚幻引擎或 Three.js，涉及对应引擎的代码、场景、资源、触控/输入、构建或测试任务必须填入对应引擎技能 ID；有明确实现或验证方法的任务不要全部留空。无需用户指定，不要重复固定技能，不相关时用空数组。",
 ].join("\n")
@@ -693,10 +693,13 @@ function isAutoSteps(steps: Blueprint["steps"]) {
   )
 }
 export function isQaRole(role: Blueprint["roles"][number]) {
+  const name = (role.name || "").trim()
+  const duty = (role.duty || "").trim()
+  if (/负责人|经理|主管|组长|总监|主策|项目经理|\blead\b|\bmanager\b|统筹/i.test(name)) return false
   return (
-    /测试|质量|QA|质检/i.test(role.name) ||
-    /^(QA|测试|质量)/i.test((role.duty || "").trim()) ||
-    /独立测试|质量审计|回归测试|验收报告/.test(role.duty || "")
+    /测试|质量|QA|QC|质检/i.test(name) ||
+    /^(QA|QC|测试|质量)/i.test(duty) ||
+    /独立测试|质量审计|回归测试|验收报告/.test(duty)
   )
 }
 export function isReviewerRole(role: Blueprint["roles"][number]) {
@@ -744,38 +747,43 @@ export function ensureStaffingSteps(spec: Blueprint, reviewer = false) {
       input: "all",
     })
   if (!result.length) return false
-  if (workers.length) {
-    const integrator = roots[0] || workers[0]
-    const qa = qaRoles.filter((role) => role.id !== integrator.id)
+  const integrator = roots[0] || workers[0] || exec[0]
+  const hasSystemSteps = workers.length > 0 || exec.length > 1 || qaRoles.length > 0 || (reviewer && reviewers.length > 0)
+  if (hasSystemSteps) {
     const depend = result.filter((step) => step.kind !== "plan").map((step) => step.id)
-    result.push({
-      id: "auto-integrate",
-      name: "集成构建",
-      kind: "work",
-      roles: [integrator.id],
-      instruction: INTEGRATE_INSTRUCTION,
-      input: "previous",
-      ...(depend.length ? { dependsOn: depend } : {}),
-    })
-    result.push({
-      id: "auto-final-qa",
-      name: "最终复验",
-      kind: "work",
-      roles: (qa.length ? qa : [integrator]).map((role) => role.id),
-      instruction: FINAL_QA_INSTRUCTION,
-      input: "all",
-      dependsOn: ["auto-integrate"],
-    })
-    if (reviewer && reviewers.length)
+    if (integrator)
       result.push({
-        id: "auto-review",
-        name: "最终审查",
+        id: "auto-integrate",
+        name: "集成构建",
         kind: "work",
-        roles: reviewers.map((role) => role.id),
-        instruction: REVIEWER_INSTRUCTION,
-        input: "all",
-        dependsOn: ["auto-final-qa"],
+        roles: [integrator.id],
+        instruction: INTEGRATE_INSTRUCTION,
+        input: "previous",
+        ...(depend.length ? { dependsOn: depend } : {}),
       })
+    const qa = qaRoles.filter((role) => role.id !== integrator?.id)
+    const finalRoles = qa.length ? qa : integrator ? [integrator] : []
+    if (finalRoles.length) {
+      result.push({
+        id: "auto-final-qa",
+        name: "最终复验",
+        kind: "work",
+        roles: finalRoles.map((role) => role.id),
+        instruction: FINAL_QA_INSTRUCTION,
+        input: "all",
+        ...(integrator ? { dependsOn: ["auto-integrate"] } : {}),
+      })
+      if (reviewer && reviewers.length)
+        result.push({
+          id: "auto-review",
+          name: "最终审查",
+          kind: "work",
+          roles: reviewers.map((role) => role.id),
+          instruction: REVIEWER_INSTRUCTION,
+          input: "all",
+          dependsOn: ["auto-final-qa"],
+        })
+    }
   }
   result.push({ id: "auto-gate", name: "交付验收", kind: "gate", roles: [], instruction: "", input: "previous" })
   if (JSON.stringify(result) === JSON.stringify(spec.steps)) return false
@@ -875,17 +883,17 @@ export function addStaffingWorkers(
     return target
   }
   const routeRole = (role: Blueprint["roles"][number]) => {
-    if (autoSteps) return
     if (isReviewerRole(role)) {
+      if (!reviewerEnabled) warnings.push("岗位「" + role.name + "」是审查官，启用最终审查官后才会加入最终审查")
+      if (autoSteps) return
       const reviewStep = spec.steps.find((step) => step.id === "auto-review")
-      if (reviewStep) {
-        if (!reviewStep.roles.includes(role.id)) {
-          reviewStep.roles.push(role.id)
-          specChanged = true
-        }
-      } else if (!reviewerEnabled) warnings.push("岗位「" + role.name + "」是审查官，启用最终审查官后才会加入最终审查")
+      if (reviewStep && !reviewStep.roles.includes(role.id)) {
+        reviewStep.roles.push(role.id)
+        specChanged = true
+      }
       return
     }
+    if (autoSteps) return
     if (isQaRole(role)) {
       const qaStep = spec.steps.find((step) => step.id === "auto-final-qa")
       if (qaStep) {
@@ -893,7 +901,7 @@ export function addStaffingWorkers(
           const assigned = qaStep.roles
             .map((id) => spec.roles.find((item) => item.id === id))
             .filter((item): item is Blueprint["roles"][number] => !!item)
-          if (assigned.length === 1 && assigned[0].id === actorRole?.id) qaStep.roles = [role.id]
+          if (assigned.length === 1 && !isQaRole(assigned[0]) && !isReviewerRole(assigned[0])) qaStep.roles = [role.id]
           else qaStep.roles.push(role.id)
           specChanged = true
         }
@@ -961,8 +969,9 @@ export function addStaffingWorkers(
         continue
       }
       if (fullCapacity()) {
-        warnings.push("岗位、会话或模型配置已达 64 项上限，部分 STAFF 未创建")
-        break
+        if (!warnings.some((warning) => warning.includes("已达 64 项上限")))
+          warnings.push("岗位、会话或模型配置已达 64 项上限，部分 STAFF 未创建")
+        continue
       }
       const chosen = resolveProfile(item)
       if (!chosen) {

@@ -216,6 +216,8 @@ test("设计器自动编排按钮、系统步骤识别与岗位增补提示已�
   assert.match(studioSource, /b\("auto",/)
   assert.match(studioSource, /autoSteps\(spec, reviewerEnabled\)/)
   assert.match(studioSource, /const isAuto = \(s\) =>[\s\S]*?auto-integrate[\s\S]*?auto-final-qa[\s\S]*?auto-review/)
+  assert.match(studioSource, /\["auto-integrate", "auto-final-qa", "auto-review"\]\.includes\(step\.id\)/)
+  assert.match(studioSource, /const AUTO_INSTRUCTIONS = \{[\s\S]*?VERDICT/)
   assert.match(read("web/i18n-studio.js"), /当前为自动编排/)
   assert.match(read("web/i18n-errors.js"), /最多 12 步/)
   assert.match(read("src/workflow-ai.ts"), /workflowRepairPrompt/)

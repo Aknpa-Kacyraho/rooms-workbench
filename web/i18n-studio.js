@@ -352,7 +352,4 @@ window.roomsEnglish.push([
   ["转为自动编排？","Switch to auto-planning?"],
   ["当前自定义步骤会被替换。自动编排按岗位层级生成：顶层岗位负责制定方案，非顶层执行岗位分工执行，有两名及以上直属执行岗的中层负责汇总；随后自动追加集成构建、最终复验（开启最终审查官时含最终审查），最后由你验收；测试/QA 岗位只参与最终复验，审查官只参与最终审查。","Your custom steps will be replaced. Auto-planning builds steps from the role hierarchy: top-level roles make the plan, non-top-level execution roles run the work, and managers with at least two direct execution reports summarize; integration build and final verification are appended (plus final review when the reviewer is enabled), then you review the delivery. QA roles only take part in final verification and the reviewer only in final review."],
   ["转为自动编排","Switch to auto-planning"],
-  ["检查各岗位交付是否已进入最终产物，重新构建或打包最终产物并记录路径、大小和验证结果。","Check that every role's delivery is part of the final product, rebuild or package it, and record its path, size and verification results."],
-  ["针对集成构建后的最终产物重新执行独立验收，报告逐项结果、缺陷与风险。","Independently verify the final product after the integration build and report item-by-item results, defects and risks."],
-  ["独立审查最终产物是否符合用户需求与验收标准；不通过时打回主策安排返工。","Independently review whether the final product meets the user's requirements and acceptance criteria; send it back to the Manager for rework when it does not pass."],
 ])
