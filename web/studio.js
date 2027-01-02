@@ -1189,6 +1189,8 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
 
 function flowControls() {
   const run = d.run
+  const wakeSetting = Number(d?.controls?.settings?.wakeBudget ?? 0)
+  const wakeAdd = Number.isInteger(wakeSetting) && wakeSetting >= 30 ? Math.min(1000, wakeSetting) : 100
   if (d.clarification && !d.room.archivedAt)
     return '<span class="badge">等待需求确认</span>' + btn("roomMenu", icon("more"), "", "small", "房间选项")
   return (
@@ -1197,7 +1199,7 @@ function flowControls() {
           ? btn("gate", "查看交付", "", "primary")
           : btn(
               run.state === "paused" ? "resume" : "pause",
-              run.state === "paused" ? (run.usedWakes >= run.maxAutoWakes ? "追加 30 次并恢复" : "恢复") : "暂停",
+              run.state === "paused" ? (run.usedWakes >= run.maxAutoWakes ? "追加 " + wakeAdd + " 次并恢复" : "恢复") : "暂停",
               "",
               "muted",
             )) + (d.jobs.length ? btn("stop", "停止", "", "danger") : "")

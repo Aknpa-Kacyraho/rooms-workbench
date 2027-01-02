@@ -415,6 +415,8 @@ function render(next) {
     managed = r.mode === "managed",
     paused = d.run?.state === "paused",
     limit = d.run && d.run.usedWakes >= d.run.maxAutoWakes
+  const wakeSetting = Number(d?.controls?.settings?.wakeBudget ?? 0)
+  const wakeAdd = Number.isInteger(wakeSetting) && wakeSetting >= 30 ? Math.min(1000, wakeSetting) : 100
   document.body.classList.toggle(
     "st-first",
     !arch && !d.flow && r.name === "协作大厅" && !d.messages.length && !active().length,
@@ -458,7 +460,7 @@ function render(next) {
       ? btn("restore", "恢复房间", "", "primary")
       : d.flow
         ? flowControls()
-        : `${d.jobs.length ? btn("stop", icon("stop", 15) + "停止", "", "danger") : ""}${managed && !d.stage ? btn("stage", icon("plus", 16) + "启动阶段", "", "primary") : ""}${d.run ? btn(auto, icon(auto === "resume" ? "play" : "pause", 15) + (limit ? "追加 30 次" : paused ? "恢复" : "暂停") + `<span>${d.run.usedWakes}/${d.run.maxAutoWakes}</span>`, "", "muted", "自动唤醒次数，手动消息单独计算") : ""}${d.closed ? btn("resume", "开始新一轮", "", "muted") : ""}${btn("roomMenu", icon("more"), "", "small", "房间选项")}`,
+        : `${d.jobs.length ? btn("stop", icon("stop", 15) + "停止", "", "danger") : ""}${managed && !d.stage ? btn("stage", icon("plus", 16) + "启动阶段", "", "primary") : ""}${d.run ? btn(auto, icon(auto === "resume" ? "play" : "pause", 15) + (limit ? "追加 " + wakeAdd + " 次" : paused ? "恢复" : "暂停") + `<span>${d.run.usedWakes}/${d.run.maxAutoWakes}</span>`, "", "muted", "自动唤醒次数，手动消息单独计算") : ""}${d.closed ? btn("resume", "开始新一轮", "", "muted") : ""}${btn("roomMenu", icon("more"), "", "small", "房间选项")}`,
   )
   const pending = d.decisions.filter((x) => x.state === "pending")
   if (d.flow?.waiting) pending.push({ id: "gate" })
@@ -3596,7 +3598,7 @@ async function click(op, id) {
       if (d.flow) return flowMenu()
       modal(
         esc(d.room.name),
-        `<label>项目目录</label><p>${esc(d.directory)}</p><p>自动协作每轮最多唤醒 30 次，手动发送独立计算。暂停后仍可手动发送，已经启动的工作会继续。</p>` +
+        `<label>项目目录</label><p>${esc(d.directory)}</p><p>自动协作每轮默认最多唤醒 100 次，手动发送独立计算。暂停后仍可手动发送，已经启动的工作会继续。</p>` +
           (d.room.archivedAt
             ? btn("restore", "恢复房间", "", "line")
             : btn("editDirectory", icon("folder", 16) + " 更改项目目录", "", "line") +

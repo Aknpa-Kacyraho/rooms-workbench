@@ -49,6 +49,7 @@ type Settings = {
   timeout: number
   reviewer: boolean
   reviewRounds: number
+  wakeBudget: number
   seats: Record<string, { access: Access; calls: number; input: number; output: number; mcp: string[] }>
   cost: number
 }
@@ -76,12 +77,17 @@ const defaults: Settings = {
   timeout: 120,
   reviewer: false,
   reviewRounds: 3,
+  wakeBudget: 0,
   seats: {},
   cost: 0,
 }
 export function limits(db: RoomStore, id: string): Settings {
   const row = db.get<{ settings: string }>("SELECT settings FROM control_settings WHERE room=?", id)
   return row ? JSON.parse(row.settings) : defaults
+}
+export function wakeTopUp(rules?: { wakeBudget?: number }) {
+  const custom = Number(rules?.wakeBudget ?? 0)
+  return Number.isInteger(custom) && custom >= 30 ? Math.min(1000, custom) : 100
 }
 function amount(value: unknown, max = 1e9, integer = true) {
   const x = Number(value ?? 0)
@@ -103,6 +109,7 @@ export class Controls {
     const current = limits(this.db, id)
     const command = String(input.command ?? "").trim()
     if (command) validateCommand(command)
+    const wakeBudget = input.wakeBudget === undefined || input.wakeBudget === "" ? 0 : Number(input.wakeBudget)
     const settings: Settings = {
       localOnly: input.localOnly === true,
       isolated: input.isolated === true,
@@ -115,9 +122,12 @@ export class Controls {
       timeout: input.timeout === undefined || input.timeout === "" ? 120 : Number(input.timeout),
       reviewer: input.reviewer === true,
       reviewRounds: input.reviewRounds === undefined || input.reviewRounds === "" ? 3 : Number(input.reviewRounds),
+      wakeBudget,
       seats: {},
     }
     if (!settings.parallel) throw Error("并发数应为 1 至 8")
+    if (!Number.isInteger(wakeBudget) || (wakeBudget !== 0 && (wakeBudget < 30 || wakeBudget > 1000)))
+      throw Error("自动唤醒预算应为 0（自动）或 30 至 1000 次")
     if (!Number.isInteger(settings.timeout) || settings.timeout < 1 || settings.timeout > 720)
       throw Error("单轮超时时间应为 1 至 720 分钟")
     if (!Number.isInteger(settings.reviewRounds) || settings.reviewRounds < 1 || settings.reviewRounds > 12)

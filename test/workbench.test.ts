@@ -300,7 +300,7 @@ test("达到工作台唤醒上限时拦截自动转交，手动消息仍可送�
     assert.equal(t.s.getRun(run.id).usedWakes, 1)
     assert.equal(t.s.listDeliveries(t.room).length, 2)
     await t.act("resume")
-    assert.equal(t.s.getRun(run.id).maxAutoWakes, 31)
+    assert.equal(t.s.getRun(run.id).maxAutoWakes, 101)
   } finally {
     await t.close()
   }

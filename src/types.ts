@@ -289,7 +289,7 @@ export interface RoomPolicy {
 
 export const DEFAULT_POLICY: RoomPolicy = {
   maxWorkers: 5,
-  maxAutoWakes: 30,
+  maxAutoWakes: 100,
   reservedWakes: 1,
   maxChainDepth: 3,
   maxChainWakes: 6,

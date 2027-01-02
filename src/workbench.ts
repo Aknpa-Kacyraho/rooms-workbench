@@ -1,5 +1,5 @@
 import { gameSkills } from "./game-skills.ts"
-import { Controls, limits } from "./controls.ts"
+import { Controls, limits, wakeTopUp } from "./controls.ts"
 import { cleanupIsolation, syncIsolation, captureIsolation } from "./isolation.ts"
 import { ancestors, initBlueprints, normalize, listTemplates, saveTemplate, deleteTemplate } from "./blueprint.ts"
 import {
@@ -1935,7 +1935,7 @@ export class Workbench implements AgentAdapter {
         if (run) {
           if (run.usedWakes >= run.maxAutoWakes) {
             if (s.listDecisions({ roomId: id, state: "pending" }).length) throw Error("请先处理待决策事项")
-            s.addBudget(run.id, 30)
+            s.addBudget(run.id, wakeTopUp(limits(this.store, id)))
           }
           s.resumeRun(run.id)
           clearRunPause(this.store, id, run.id)

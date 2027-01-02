@@ -31,6 +31,7 @@ window.roomsEnglish.push([
   ["预算、重试和并发数超出范围","Budget, retries or concurrency out of range"],
   ["并发数应为 1 至 8","Concurrency must be between 1 and 8"],
   ["单轮超时时间应为 1 至 720 分钟","Set the turn timeout to 1–720 minutes"],
+  ["自动唤醒预算应为 0（自动）或 30 至 1000 次","Auto-wake budget must be 0 (automatic) or between 30 and 1000"],
   ["请在下一轮开始前切换工具范围","Change tool access before the next run"],
   ["运行期间不能切换隔离方式或验证命令","Isolation and verification commands cannot change during a run"],
   ["权限无效","Invalid permissions"],

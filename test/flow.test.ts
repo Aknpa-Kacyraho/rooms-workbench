@@ -8,6 +8,7 @@ import type { Blueprint } from "../src/blueprint.ts"
 import { TurnTimeoutError, type CliInput } from "../src/cli.ts"
 import { buildGeneratedFlow } from "../src/workflow-ai.ts"
 import { FINAL_QA_INSTRUCTION, REVIEWER_INSTRUCTION, ensureStaffingSteps } from "../src/flow.ts"
+import { wakeTopUp } from "../src/controls.ts"
 import { Workbench } from "../src/workbench.ts"
 import { saveApiProviders } from "../src/api.ts"
 import { tmpdir } from "./temp.ts"
@@ -1452,6 +1453,35 @@ test("自动编排中 STAFF 新增审查官但未开启最终审查官时会提�
   assert.ok(!f.calls.some((call) => call.context.会话 === "审查官"))
   const snap = (await f.act("state")) as any
   assert.ok(snap.detail.messages.some((m: any) => m.text.includes("审查官") && m.text.includes("启用最终审查官")))
+})
+
+test("自动唤醒预算默认 100，可由运行设置自定义并校验范围，恢复追加同额预算", async (t) => {
+  assert.equal(wakeTopUp({ wakeBudget: 0 }), 100)
+  assert.equal(wakeTopUp({ wakeBudget: 50 }), 50)
+  assert.equal(wakeTopUp({ wakeBudget: 150 }), 150)
+  const f = await setup(t, team(1), async ({ context }) => (context.环节 === "规划" ? 'TASK {"to":"开发0","text":"实现"}' : "完成"))
+  await assert.rejects(
+    f.act("saveControls", { settings: { wakeBudget: 10 }, revision: f.flow().revision }),
+    /自动唤醒预算/,
+  )
+  await assert.rejects(
+    f.act("saveControls", { settings: { wakeBudget: 1001 }, revision: f.flow().revision }),
+    /自动唤醒预算/,
+  )
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.maxAutoWakes, 100)
+  await f.act("confirmFlow", f.review())
+  await f.idle()
+  await f.act("confirmFlow", f.review())
+  await f.idle()
+  assert.equal(f.run(), undefined)
+  await f.act("saveControls", { settings: { wakeBudget: 150 }, revision: f.flow().revision })
+  const saved = (await f.act("state")) as any
+  assert.equal(saved.detail.controls.settings.wakeBudget, 150)
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.maxAutoWakes, 150)
 })
 
 test("单主策且无执行下属的自动编排保持精简，只有开启审查官时才增加系统步骤", () => {

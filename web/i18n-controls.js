@@ -242,6 +242,8 @@ window.roomsEnglish.push([
   ["并行会话","Parallel sessions"],
   ["执行失败自动重试","Retries on failure"],
   ["本轮 Token 预算","Token budget per run"],
+  ["自动唤醒预算（0 为自动）","Auto-wake budget (0 = automatic)"],
+  ["自动唤醒预算控制每轮自动唤醒与步骤调用次数：填 0 时按步骤与审查轮数自动估算，最低 100 次；也可填 30 至 1000 自定义每轮上限。用完后流程会暂停，恢复时按该预算追加。设置过高可能持续产生更多模型调用与费用。","The auto-wake budget controls automatic wake-ups and step calls per run. 0 estimates it from steps and review rounds, with a minimum of 100. You can also set a custom limit from 30 to 1000. When exhausted the run pauses; resuming adds the same budget. Higher values may keep consuming more model calls and cost."],
   ["本轮估算费用上限","Estimated cost limit per run"],
   ["单轮超时（分钟）","Turn timeout (minutes)"],
   ["预算填 0 表示不另设限制。按已回报用量拦截后续调用，在途调用可能超出预算。单价请使用同一币种，不折算缓存优惠。自动重试可能重复写文件。单轮超时默认 120 分钟，可设 1 至 720 分钟，已开始的调用不受后续修改影响。","Set a budget to 0 for no additional limit. Reported usage controls future calls. Calls in progress may exceed the budget. Use one currency for all prices. Estimates exclude cache discounts. Retries may repeat file writes. The timeout defaults to 120 minutes (range 1–720). Changes affect new calls only."],

@@ -1633,7 +1633,7 @@ async function dispatch(s: RoomService, id: string) {
   if (run.usedWakes >= run.maxAutoWakes) {
     if (occupied.size) return
     s.pauseRun(run.id)
-    setRunPause(db, id, run.id, "wake_budget", "已达到本轮调用上限", "自动唤醒次数已用完，可手动追加 30 次后继续。")
+    setRunPause(db, id, run.id, "wake_budget", "已达到本轮调用上限", "自动唤醒次数已用完，恢复时将按当前自动唤醒预算追加后继续。")
     await status(s, id, "已达到本轮调用上限，手动追加预算后再继续。")
     return
   }
@@ -1695,7 +1695,9 @@ export async function launchFlow(s: RoomService, id: string, goal: string, revis
   const total = spec.steps.reduce((n, step) => n + targets(spec, step).length, 0)
   const hasReview = spec.steps.some((step) => step.id === "auto-review")
   const reviewRounds = Math.min(12, Math.max(1, rules.reviewRounds ?? 3))
-  const budget = Math.min(1000, Math.max(total * (hasReview ? 1 + reviewRounds : 1), 30))
+  const autoBudget = Math.min(1000, Math.max(total * (hasReview ? 1 + reviewRounds : 1), 100))
+  const customBudget = Number(rules.wakeBudget ?? 0)
+  const budget = Number.isInteger(customBudget) && customBudget >= 30 ? Math.min(1000, customBudget) : autoBudget
   const run = s.store.transaction(() => {
     const started = s.startRun(id, goal, {
       maxAutoWakes: budget,

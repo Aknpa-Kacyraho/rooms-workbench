@@ -86,6 +86,7 @@ window.roomsEnglish.push([
   ["此会话暂不调用模型。","This session will not call a model yet."],
   ["已保存到「团队模板」","Saved to Team templates"],
   ["追加 30 次并恢复","Add 30 calls and resume"],
+  ["追加 {0} 次并恢复","Add {0} calls and resume"],
   ["搭建你的 AI 团队","Build your AI team"],
   ["岗位建议 · {0}","Role suggestions · {0}"],
   ["查看 {0} 步流程","View workflow ({0} steps)"],

@@ -159,8 +159,10 @@ function showControls() {
  <p>外部 MCP 默认通过 rooms 按需网关提供：会话启动时只加载这一个轻量网关，智能体需要 GitHub、浏览器、Blender、COMSOL、Godot 等能力时会自己调用 mcp_list → mcp_tools → mcp_call，目标服务才启动，不会一次性加载全部，也不需要你手动勾选。下方复选框是可选的直连注入，不勾选即可。</p><div class="rc-cols">
  ${num("parallel", "并行会话", c.parallel, 8, 1, 1)}${num("retries", "执行失败自动重试", c.retries, 3)}
  ${num("calls", "本轮调用上限", c.calls, 10000)}${num("tokens", "本轮 Token 预算", c.tokens)}
- ${num("cost", "本轮估算费用上限", c.cost, 1e9, "any")}${num("timeout", "单轮超时（分钟）", c.timeout ?? 120, 720, "1", 1)}</div>
+ ${num("cost", "本轮估算费用上限", c.cost, 1e9, "any")}${num("timeout", "单轮超时（分钟）", c.timeout ?? 120, 720, "1", 1)}
+ ${num("wakeBudget", "自动唤醒预算（0 为自动）", c.wakeBudget ?? 0, 1000, "1", 0)}</div>
  <p>预算填 0 表示不另设限制。按已回报用量拦截后续调用，在途调用可能超出预算。单价请使用同一币种，不折算缓存优惠。自动重试可能重复写文件。单轮超时默认 120 分钟，可设 1 至 720 分钟，已开始的调用不受后续修改影响。</p>
+ <p>自动唤醒预算控制每轮自动唤醒与步骤调用次数：填 0 时按步骤与审查轮数自动估算，最低 100 次；也可填 30 至 1000 自定义每轮上限。用完后流程会暂停，恢复时按该预算追加。设置过高可能持续产生更多模型调用与费用。</p>
   <h3>最终审查官</h3>
   <label class="choice"><input type="checkbox" name="reviewer" ${c.reviewer ? "checked" : ""} ${locked}>启用最终审查官</label>
   <p>开启后工作流（自动或自定义）会在交付验收前增加「最终审查」：独立审查官对照你的原始需求与验收标准检查最终产物，不符合就自动打回主策重新规划并返工，循环直到通过或达到轮数上限。关闭后工作流不包含此步骤。仅在下一轮开始前切换。</p>
