@@ -95,7 +95,11 @@ let data,
   busyAt = 0,
   opSeq = 0,
   activeOp = 0,
+  pointerHeld = false,
+  refreshPending = false,
+  pointerReleaseTimer = 0,
   stick = true,
+  feedDetached = false,
   unread = false,
   hostReadySent = false,
   dialogRevision = 0,
@@ -146,6 +150,8 @@ const attachments = new Map()
 const uploading = new Map()
 const uploadProgress = new Map()
 let attached = []
+const fileNodes = new Map()
+let filesSignature = ""
 const DRAFTS_KEY = "rooms.drafts.v1"
 let draftSaveTimer = 0,
   draftNoticeShown = false
@@ -318,22 +324,32 @@ function endOp(token) {
 function guardUi() {
   const veil = $("#veil")
   if (!veil) return
-  const sideOpen = document.body.classList.contains("navOpen") || document.body.classList.contains("sideOpen")
-  if (!veil.hidden && (!sideOpen || innerWidth > 1060)) veil.hidden = true
-  const modal = $("#modal")
-  if (modal?.open) {
-    const box = $("#dialog")
-    if (!box || !box.childElementCount || box.offsetHeight === 0) modal.close()
-  }
+  const sideNarrow = window.matchMedia("(max-width: 1060px)").matches
+  const navNarrow = window.matchMedia("(max-width: 780px)").matches
+  if (!sideNarrow) document.body.classList.remove("sideOpen")
+  if (!navNarrow) document.body.classList.remove("navOpen")
+  const drawer =
+    (sideNarrow && document.body.classList.contains("sideOpen")) ||
+    (navNarrow && document.body.classList.contains("navOpen"))
+  if (!drawer) veil.hidden = true
+  else if (veil.hidden) veil.hidden = false
 }
 
 async function refresh() {
   if (busy || loading) return
+  if (pointerHeld) {
+    refreshPending = true
+    return
+  }
   loading = true
   const before = data
   try {
     guardUi()
     const next = await api("state")
+    if (pointerHeld) {
+      refreshPending = true
+      return
+    }
     if (!busy && data === before) {
       const text = JSON.stringify(next)
       if (text === lastStateText) {
@@ -354,6 +370,41 @@ async function refresh() {
     loading = false
   }
 }
+document.addEventListener(
+  "pointerdown",
+  (e) => {
+    if (e.isPrimary && e.button === 0) pointerHeld = true
+  },
+  true,
+)
+function releasePointerHold() {
+  if (!pointerHeld) return
+  pointerHeld = false
+  if (feedDetached) {
+    const feed = $("#feed")
+    if (feed && feed.scrollHeight - feed.scrollTop - feed.clientHeight <= 2) {
+      feedDetached = false
+      stick = true
+    }
+  }
+  if (!refreshPending) return
+  clearTimeout(pointerReleaseTimer)
+  pointerReleaseTimer = setTimeout(() => {
+    if (pointerHeld) return
+    refreshPending = false
+    void refresh()
+  }, 0)
+}
+document.addEventListener("pointerup", releasePointerHold, true)
+document.addEventListener("pointercancel", releasePointerHold, true)
+window.addEventListener(
+  "pointermove",
+  (e) => {
+    if (pointerHeld && e.buttons === 0) releasePointerHold()
+  },
+  { capture: true, passive: true },
+)
+window.addEventListener("blur", releasePointerHold)
 async function act(op, p = {}) {
   const token = beginOp()
   if (!token) return false
@@ -400,6 +451,7 @@ function render(next) {
     tab = "成员"
     unread = false
     stick = true
+    feedDetached = false
   }
   if (changed || firstLoad) {
     attached = attachments.get(next.detail.room.id) ?? []
@@ -703,7 +755,7 @@ function renderFeed(reset, keepPosition = false) {
     return
   }
   const previousLast = reset ? -1 : d.messages.findIndex((m) => m.id === feedLastId)
-  const follow = reset || (!keepPosition && !feedRevealId && (stick || isNearBottom(feed)))
+  const follow = reset || (!keepPosition && !feedRevealId && (stick || (!feedDetached && isNearBottom(feed))))
   const feedTop = feed.getBoundingClientRect().top
   let anchor = null
   if (!reset && feedRows.size && !follow) {
@@ -771,6 +823,7 @@ function renderFeed(reset, keepPosition = false) {
   if (reset || follow) {
     feed.scrollTop = feed.scrollHeight
     stick = true
+    feedDetached = false
   } else if (modified) {
     const mounted = anchor && [...feed.children].find((el) => el.dataset.feedKey === anchor.key)
     if (mounted) feed.scrollTop += mounted.getBoundingClientRect().top - feedTop - anchor.top
@@ -1585,6 +1638,7 @@ function syncNotifyToggle() {
   })
 }
 let runbarSignature = ""
+let runbarJobsSignature = ""
 let queueSignature = ""
 let budgetNoticeRun = ""
 function formatBudgetNumber(n) {
@@ -1906,6 +1960,7 @@ function runbarInfo() {
       const updatedAt = job.updatedAt || job.started || 0
       const quiet = !!updatedAt && Date.now() - updatedAt > 30000
       return {
+        id: job.id || job.member + ":" + updatedAt,
         name: name(job.member),
         text: jobActivity(job),
         quiet,
@@ -1948,6 +2003,48 @@ function copyDiagnostics() {
       .catch(() => toast(text))
   else toast(text)
 }
+function runbarJobHtml(job, t) {
+  const quiet = job.quiet
+    ? ` · <span data-quiet-since="${job.at || 0}">${esc(t("已 {0} 秒无新输出").replace("{0}", String(job.seconds)))}</span>`
+    : ""
+  return `<span class="runbar-job${job.quiet ? " quiet" : ""}" data-job-id="${esc(job.id)}"><b>${esc(job.name)}</b> <span data-job-text>${esc(job.text)}</span>${quiet}</span>`
+}
+function syncRunbarJobs(box, jobs, t) {
+  let host = box.querySelector(".runbar-jobs")
+  if (!jobs.length) {
+    host?.remove()
+    return
+  }
+  if (!host) {
+    host = document.createElement("div")
+    host.className = "runbar-jobs"
+    box.append(host)
+  }
+  const previous = new Map([...host.children].map((node) => [node.dataset.jobId || "", node]))
+  const template = document.createElement("template")
+  const nextNodes = []
+  for (const job of jobs) {
+    const key = String(job.id)
+    let node = previous.get(key)
+    if (node && node.classList.contains("quiet") === !!job.quiet) {
+      const nameEl = node.querySelector("b")
+      const textEl = node.querySelector("[data-job-text]")
+      if (nameEl && nameEl.textContent !== job.name) nameEl.textContent = job.name
+      if (textEl && textEl.textContent !== job.text) textEl.textContent = job.text
+    } else {
+      node?.remove()
+      template.innerHTML = runbarJobHtml(job, t)
+      node = template.content.firstElementChild
+    }
+    if (node) nextNodes.push(node)
+  }
+  const keep = new Set(nextNodes)
+  for (const node of previous.values()) if (!keep.has(node)) node.remove()
+  for (let i = 0; i < nextNodes.length; i++) {
+    const node = nextNodes[i]
+    if (host.children[i] !== node) host.insertBefore(node, host.children[i] || null)
+  }
+}
 function renderRunbar() {
   const box = $("#runbar")
   if (!box) return
@@ -1964,10 +2061,14 @@ function renderRunbar() {
       announcer.dataset.text = ""
     }
     runbarSignature = ""
+    runbarJobsSignature = ""
     return
   }
   const t = uiLanguage.translate
   const budget = budgetInfo()
+  const jobsSig = (info.jobs || [])
+    .map((job) => `${job.id}:${job.name}:${job.text}:${job.quiet ? "q" : "a"}:${job.at || 0}`)
+    .join("|")
   const sig = [
     room,
     info.kind,
@@ -1980,90 +2081,92 @@ function renderRunbar() {
     info.pauseKind || "",
     info.memberName || "",
     info.since || 0,
-    (info.jobs || []).map((job) => job.name + ":" + job.text + ":" + job.quiet + ":" + (job.at || 0)).join("|"),
     budget?.text || "",
     budget?.tone || "",
     budget?.ratio ?? "",
     uiLanguage.locale || "",
   ].join("~")
-  if (sig === runbarSignature && !box.hidden) return
-  runbarSignature = sig
-  box.hidden = false
-  box.className = "runbar " + (info.tone || "")
-  const elapsedLabel = info.kind === "clarify" ? t("已等待") : info.kind === "pause" ? t("已暂停") : t("已用时")
-  const elapsed = info.since
-    ? `<span class="runbar-elapsed"> · ${esc(elapsedLabel)} <span data-since="${info.since}">${esc(clarifyElapsed(info.since))}</span></span>`
-    : ""
-  const jobs =
-    info.jobs && info.jobs.length
-      ? `<div class="runbar-jobs">${info.jobs
-          .map(
-            (job) =>
-              `<span class="runbar-job${job.quiet ? " quiet" : ""}"><b>${job.name}</b> ${esc(job.text)}${job.quiet ? ` · <span data-quiet-since="${job.at || 0}">${esc(t("已 {0} 秒无新输出").replace("{0}", String(job.seconds)))}</span>` : ""}</span>`,
-          )
-          .join("")}</div>`
+  if (sig !== runbarSignature || box.hidden || !box.querySelector(".runbar-main")) {
+    runbarSignature = sig
+    box.hidden = false
+    box.className = "runbar " + (info.tone || "")
+    const elapsedLabel = info.kind === "clarify" ? t("已等待") : info.kind === "pause" ? t("已暂停") : t("已用时")
+    const elapsed = info.since
+      ? `<span class="runbar-elapsed"> · ${esc(elapsedLabel)} <span data-since="${info.since}">${esc(clarifyElapsed(info.since))}</span></span>`
       : ""
-  let actions = ""
-  if (info.kind === "gate") actions = btn("gate", t("查看交付"), "", "small")
-  else if (info.kind === "clarify")
-    actions = '<button type="button" class="small" data-runbar="clarify">' + esc(t("去回答")) + "</button>"
-  else if (info.kind === "pause") {
-    const failedMember = info.member && !info.manual && d?.members?.some((member) => member.id === info.member)
-    const resumeLabel = info.deadline
-      ? t("开始新一轮")
-      : info.topUp
-        ? t("追加 {0} 次并恢复").replace("{0}", String(info.topUp))
-        : info.manual
-          ? t("恢复")
-          : t("只重试未完成岗位")
-    const primary = info.deadline
-      ? btn("restartRun", resumeLabel, "", "small")
-      : btn("resume", resumeLabel, "", "small")
-    actions =
-      (failedMember && !info.deadline
-        ? primary +
-          '<button type="button" class="small plain" data-runbar="retry-model">' +
-          esc(t("换模型后重试")) +
-          "</button>"
-        : primary) +
-      btn("controls", t("运行设置"), "", "small plain") +
-      '<button type="button" class="small plain" data-runbar="diagnose">' +
-      esc(t("复制诊断")) +
-      "</button>"
-  }
-  const rawOpen = !!box.querySelector(".runbar-raw")?.open
-  const raw =
-    info.raw && info.raw !== info.detail
-      ? `<details class="runbar-raw"${rawOpen ? " open" : ""}><summary>${esc(t("原始信息"))}</summary><pre>${esc(info.raw)}</pre></details>`
-      : ""
-  const budgetHtml = budget
-    ? `<div class="runbar-budget ${budget.tone || ""}"><span>${esc(budget.text)}</span>${
-        budget.ratio !== null
-          ? `<span class="runbar-budget-bar" role="progressbar" aria-label="${esc(t("本轮预算使用比例"))}" aria-valuetext="${Math.round(budget.ratio * 100)}%" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(budget.ratio * 100)}"><i></i></span><b>${Math.round(budget.ratio * 100)}%</b>`
-          : ""
-      }</div>`
-    : ""
-  box.innerHTML = `<div class="runbar-main"><span class="runbar-dot"></span><div class="runbar-text"><strong>${esc(info.title)}</strong>
-    <small>${info.memberName ? `<span translate="no">${esc(info.memberName)}</span> · ` : ""}${esc(info.detail)}${info.detail && elapsed ? " ·" : ""}${elapsed}</small>${budgetHtml}${raw}</div><div class="runbar-actions">${actions}</div></div>${jobs}`
-  const announcer = $("#runbar-status")
-  if (announcer) {
-    const spoken = [info.title, info.memberName, info.detail].filter(Boolean).join(" · ")
-    if (announcer.dataset.text !== spoken) {
-      announcer.dataset.text = spoken
-      announcer.textContent = spoken
+    const jobs =
+      info.jobs && info.jobs.length
+        ? `<div class="runbar-jobs">${info.jobs.map((job) => runbarJobHtml(job, t)).join("")}</div>`
+        : ""
+    let actions = ""
+    if (info.kind === "gate") actions = btn("gate", t("查看交付"), "", "small")
+    else if (info.kind === "clarify")
+      actions = '<button type="button" class="small" data-runbar="clarify">' + esc(t("去回答")) + "</button>"
+    else if (info.kind === "pause") {
+      const failedMember = info.member && !info.manual && d?.members?.some((member) => member.id === info.member)
+      const resumeLabel = info.deadline
+        ? t("开始新一轮")
+        : info.topUp
+          ? t("追加 {0} 次并恢复").replace("{0}", String(info.topUp))
+          : info.manual
+            ? t("恢复")
+            : t("只重试未完成岗位")
+      const primary = info.deadline
+        ? btn("restartRun", resumeLabel, "", "small")
+        : btn("resume", resumeLabel, "", "small")
+      actions =
+        (failedMember && !info.deadline
+          ? primary +
+            '<button type="button" class="small plain" data-runbar="retry-model">' +
+            esc(t("换模型后重试")) +
+            "</button>"
+          : primary) +
+        btn("controls", t("运行设置"), "", "small plain") +
+        '<button type="button" class="small plain" data-runbar="diagnose">' +
+        esc(t("复制诊断")) +
+        "</button>"
     }
+    const rawOpen = !!box.querySelector(".runbar-raw")?.open
+    const raw =
+      info.raw && info.raw !== info.detail
+        ? `<details class="runbar-raw"${rawOpen ? " open" : ""}><summary>${esc(t("原始信息"))}</summary><pre>${esc(info.raw)}</pre></details>`
+        : ""
+    const budgetHtml = budget
+      ? `<div class="runbar-budget ${budget.tone || ""}"><span>${esc(budget.text)}</span>${
+          budget.ratio !== null
+            ? `<span class="runbar-budget-bar" role="progressbar" aria-label="${esc(t("本轮预算使用比例"))}" aria-valuetext="${Math.round(budget.ratio * 100)}%" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(budget.ratio * 100)}"><i></i></span><b>${Math.round(budget.ratio * 100)}%</b>`
+            : ""
+        }</div>`
+      : ""
+    box.innerHTML = `<div class="runbar-main"><span class="runbar-dot"></span><div class="runbar-text"><strong>${esc(info.title)}</strong>
+    <small>${info.memberName ? `<span translate="no">${esc(info.memberName)}</span> · ` : ""}${esc(info.detail)}${info.detail && elapsed ? " ·" : ""}${elapsed}</small>${budgetHtml}${raw}</div><div class="runbar-actions">${actions}</div></div>${jobs}`
+    runbarJobsSignature = jobsSig
+    const announcer = $("#runbar-status")
+    if (announcer) {
+      const spoken = [info.title, info.memberName, info.detail].filter(Boolean).join(" · ")
+      if (announcer.dataset.text !== spoken) {
+        announcer.dataset.text = spoken
+        announcer.textContent = spoken
+      }
+    }
+    if (budget?.ratio !== null && budget?.ratio !== undefined) {
+      const fill = box.querySelector(".runbar-budget-bar i")
+      if (fill) fill.style.width = Math.round(budget.ratio * 100) + "%"
+    }
+    if (budget?.ratio !== null && budget?.ratio >= 0.9 && d?.run?.id && budgetNoticeRun !== d.run.id) {
+      budgetNoticeRun = d.run.id
+      toast(
+        uiLanguage.translate("本轮预算已使用 {0}%，请留意剩余额度").replace("{0}", String(Math.round(budget.ratio * 100))),
+      )
+    }
+    pinFeedBottom()
+    return
   }
-  if (budget?.ratio !== null && budget?.ratio !== undefined) {
-    const fill = box.querySelector(".runbar-budget-bar i")
-    if (fill) fill.style.width = Math.round(budget.ratio * 100) + "%"
+  if (jobsSig !== runbarJobsSignature) {
+    syncRunbarJobs(box, info.jobs || [], t)
+    runbarJobsSignature = jobsSig
+    pinFeedBottom()
   }
-  if (budget?.ratio !== null && budget?.ratio >= 0.9 && d?.run?.id && budgetNoticeRun !== d.run.id) {
-    budgetNoticeRun = d.run.id
-    toast(
-      uiLanguage.translate("本轮预算已使用 {0}%，请留意剩余额度").replace("{0}", String(Math.round(budget.ratio * 100))),
-    )
-  }
-  pinFeedBottom()
 }
 {
   const runbar = $("#runbar")
@@ -2386,7 +2489,12 @@ function enhanceDirectoryFields(root) {
 }
 function openDirectoryPicker(target) {
   const existing = document.getElementById("dirpicker")
-  if (existing) existing.remove()
+  if (existing) {
+    try {
+      existing.close()
+    } catch {}
+    existing.remove()
+  }
   const dlg = document.createElement("dialog")
   dlg.id = "dirpicker"
   dlg.innerHTML = `<div class="dir-body">
@@ -2406,6 +2514,7 @@ function openDirectoryPicker(target) {
     upButton = part("[data-dirup]")
   let current = (target?.value || "").trim() || (d?.directory || data?.workspace || "")
   let parent = null
+  let loadSeq = 0
   dlg.showModal()
   const close = () => dlg.close()
   part("[data-dirpick]").onclick = () => {
@@ -2436,10 +2545,11 @@ function openDirectoryPicker(target) {
     if (e.target === dlg) close()
   })
   async function load(path) {
+    const seq = ++loadSeq
     statusEl.textContent = "读取中…"
     try {
       const res = await api("browseDirectory", { path })
-      if (!dlg.isConnected) return
+      if (!dlg.isConnected || seq !== loadSeq) return
       current = res.path
       parent = res.parent
       pathEl.value = res.path
@@ -2473,7 +2583,7 @@ function openDirectoryPicker(target) {
         (res.hidden ? `（另有 ${res.hidden} 个未显示）` : "") +
         " · 单击文件夹进入"
     } catch (err) {
-      if (!dlg.isConnected) return
+      if (!dlg.isConnected || seq !== loadSeq) return
       statusEl.textContent = err.message || "无法读取此目录"
     }
   }
@@ -2489,6 +2599,10 @@ function attachGoalDrop(form, textarea) {
   let depth = 0,
     uploading = false
   const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files")
+  const resetDrag = () => {
+    depth = 0
+    form.classList.remove("dragging-file")
+  }
   form.addEventListener("dragenter", (e) => {
     if (!hasFiles(e)) return
     e.preventDefault()
@@ -2502,11 +2616,11 @@ function attachGoalDrop(form, textarea) {
     form.classList.add("dragging-file")
   })
   form.addEventListener("dragleave", () => {
-    if (--depth <= 0) {
-      depth = 0
-      form.classList.remove("dragging-file")
-    }
+    if (--depth <= 0) resetDrag()
   })
+  window.addEventListener("drop", resetDrag)
+  window.addEventListener("dragend", resetDrag)
+  window.addEventListener("blur", resetDrag)
   form.addEventListener("drop", async (e) => {
     const files = [...(e.dataTransfer?.files || [])]
     if (!files.length) return
@@ -2626,10 +2740,11 @@ function decision(id) {
   )
 }
 function togglePanel(show) {
+  const narrow = window.matchMedia("(max-width: 1060px)").matches
   document.body.classList.remove("navOpen")
-  document.body.classList.toggle("sideOpen", show && innerWidth <= 1060)
-  if (innerWidth > 1060) document.body.classList.toggle("sideOff", !show)
-  $("#veil").hidden = !show || innerWidth > 1060
+  document.body.classList.toggle("sideOpen", show && narrow)
+  if (!narrow) document.body.classList.toggle("sideOff", !show)
+  $("#veil").hidden = !show || !narrow
 }
 function closeSides() {
   document.body.classList.remove("navOpen", "sideOpen")
@@ -2644,6 +2759,7 @@ function target(id) {
 }
 function bottom(smooth = false) {
   stick = true
+  feedDetached = false
   unread = false
   if (chatAutoGrow.has(room)) {
     chatAutoGrow.delete(room)
@@ -2692,38 +2808,64 @@ async function send() {
     box.focus()
   }
 }
-function renderFiles() {
-  const box = $("#files")
-  const tasks = (uploadProgress.get(room) || []).filter((task) => task.status === "uploading")
-  box.hidden = !attached.length && !tasks.length
-  if (box.hidden) {
-    box.innerHTML = ""
-    pinFeedBottom()
-    return
-  }
-  box.innerHTML =
-    attached
-      .map(
-        (f, i) =>
-          `<span class="file-chip" title="${esc(f.path)}">${icon("file", 14)}<b>${esc(f.name)}</b><small>${Math.max(1, Math.round(f.size / 1024))} KB</small><button type="button" data-rm="${i}" aria-label="移除附件">${icon("close", 12)}</button></span>`,
-      )
-      .join("") +
-    tasks
-      .map(
-        (task) =>
-          `<span class="file-chip upload-chip" data-upload="${esc(task.id)}" title="${esc(task.name)}">${icon("file", 14)}<b>${esc(task.name)}</b><small class="upload-meta"><progress class="upload-progress" max="100" value="${Math.max(0, Math.min(100, task.percent || 0))}" aria-label="${esc(task.name)}"></progress><span class="upload-pct">${Math.max(0, Math.min(100, task.percent || 0))}%</span></small><button type="button" data-cancel-upload="${esc(task.id)}" aria-label="${esc(uiLanguage.translate("取消上传"))}">${icon("close", 12)}</button></span>`,
-      )
-      .join("")
-  pinFeedBottom()
+function uploadChipHtml(task) {
+  const percent = Math.max(0, Math.min(100, Number(task.percent) || 0))
+  return `<span class="file-chip upload-chip" data-upload="${esc(task.id)}" title="${esc(task.name)}">${icon("file", 14)}<b>${esc(task.name)}</b><small class="upload-meta"><progress class="upload-progress" max="100" value="${percent}" aria-label="${esc(task.name)}"></progress><span class="upload-pct">${percent}%</span></small><button type="button" data-cancel-upload="${esc(task.id)}" aria-label="${esc(uiLanguage.translate("取消上传"))}">${icon("close", 12)}</button></span>`
 }
-function updateUploadChip(task) {
-  const chip = document.querySelector(`#files [data-upload="${task.id}"]`)
-  if (!chip) return
+function paintUploadChip(chip, task) {
   const percent = Math.max(0, Math.min(100, Number(task.percent) || 0))
   const bar = chip.querySelector("progress")
   if (bar) bar.value = percent
   const label = chip.querySelector(".upload-pct")
   if (label) label.textContent = percent + "%"
+}
+function renderFiles() {
+  const box = $("#files")
+  const tasks = (uploadProgress.get(room) || []).filter((task) => task.status === "uploading")
+  box.hidden = !attached.length && !tasks.length
+  if (box.hidden) {
+    if (box.innerHTML) box.innerHTML = ""
+    fileNodes.clear()
+    filesSignature = ""
+    pinFeedBottom()
+    return
+  }
+  const wanted = []
+  attached.forEach((f, i) =>
+    wanted.push({
+      key: `a:${i}:${f.path}:${f.name}:${f.size || 0}`,
+      html: `<span class="file-chip" title="${esc(f.path)}">${icon("file", 14)}<b>${esc(f.name)}</b><small>${Math.max(1, Math.round(f.size / 1024))} KB</small><button type="button" data-rm="${i}" aria-label="移除附件">${icon("close", 12)}</button></span>`,
+    }),
+  )
+  tasks.forEach((task) => wanted.push({ key: `u:${task.id}`, html: uploadChipHtml(task), task }))
+  const signature = wanted.map((item) => item.key).join("|")
+  const template = document.createElement("template")
+  const next = new Map()
+  for (const item of wanted) {
+    let node = fileNodes.get(item.key)
+    if (!node) {
+      template.innerHTML = item.html
+      node = template.content.firstElementChild
+    }
+    if (item.task && node) paintUploadChip(node, item.task)
+    if (node) next.set(item.key, node)
+  }
+  if (signature !== filesSignature) {
+    for (const [key, node] of fileNodes) if (!next.has(key)) node.remove()
+    for (let i = 0; i < wanted.length; i++) {
+      const node = next.get(wanted[i].key)
+      if (node && box.children[i] !== node) box.insertBefore(node, box.children[i] || null)
+    }
+    while (box.children.length > wanted.length) box.lastElementChild.remove()
+    filesSignature = signature
+  }
+  fileNodes.clear()
+  for (const [key, node] of next) fileNodes.set(key, node)
+  pinFeedBottom()
+}
+function updateUploadChip(task) {
+  const chip = document.querySelector(`#files [data-upload="${task.id}"]`)
+  if (chip) paintUploadChip(chip, task)
 }
 function cancelUpload(id) {
   for (const tasks of uploadProgress.values()) {
@@ -2889,6 +3031,10 @@ async function uploadFiles(files, source, list) {
   }
   let depth = 0
   const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files")
+  const resetDrag = () => {
+    depth = 0
+    composer.classList.remove("dragging")
+  }
   composer.addEventListener("dragenter", (e) => {
     if (!hasFiles(e)) return
     e.preventDefault()
@@ -2901,19 +3047,18 @@ async function uploadFiles(files, source, list) {
     e.dataTransfer.dropEffect = "copy"
   })
   composer.addEventListener("dragleave", () => {
-    if (--depth <= 0) {
-      depth = 0
-      composer.classList.remove("dragging")
-    }
+    if (--depth <= 0) resetDrag()
   })
   composer.addEventListener("drop", (e) => {
     const files = [...(e.dataTransfer?.files || [])]
     if (!files.length) return
     e.preventDefault()
-    depth = 0
-    composer.classList.remove("dragging")
+    resetDrag()
     uploadDropped(files)
   })
+  window.addEventListener("drop", resetDrag)
+  window.addEventListener("dragend", resetDrag)
+  window.addEventListener("blur", resetDrag)
   composer.addEventListener("paste", (e) => {
     pasteAttachments(e)
   })
@@ -2992,6 +3137,14 @@ window.addEventListener("keydown", (e) => {
   }
 })
 window.addEventListener("blur", closeCtxMenu)
+window.addEventListener("resize", closeCtxMenu)
+window.addEventListener(
+  "scroll",
+  (e) => {
+    if (ctxMenu && !(e.target instanceof Node && ctxMenu.contains(e.target))) closeCtxMenu()
+  },
+  true,
+)
 async function manageRoom(op, id) {
   const token = beginOp()
   if (!token) return
@@ -3228,25 +3381,9 @@ function closeMemberInspector() {
   inspectorOutJob = ""
   miSyncSide()
   if (!el || el.hidden) return
-  if (reducedMotion.matches || typeof el.animate !== "function") {
-    el.hidden = true
-    el.innerHTML = ""
-    return
-  }
   el.getAnimations().forEach((a) => a.cancel())
-  const anim = el.animate(
-    [
-      { opacity: 1, transform: "translateX(0) scale(1)" },
-      { opacity: 0, transform: "translateX(30px) scale(0.985)" },
-    ],
-    { id: "mi-out", duration: 170, easing: "cubic-bezier(.4,0,.9,.4)", fill: "both" },
-  )
-  anim.onfinish = () => {
-    if (seq !== inspectorCloseSeq) return
-    el.hidden = true
-    el.innerHTML = ""
-    anim.cancel()
-  }
+  el.hidden = true
+  el.innerHTML = ""
 }
 function miSyncSide() {
   const side = $("#side")
@@ -3275,15 +3412,6 @@ function openMemberInspector(id) {
   el.hidden = false
   miSyncSide()
   renderInspector()
-  if (!reducedMotion.matches && typeof el.animate === "function") {
-    el.animate(
-      [
-        { opacity: 0, transform: "translateX(34px) scale(0.985)" },
-        { opacity: 1, transform: "translateX(0) scale(1)" },
-      ],
-      { id: "mi-in", duration: 260, easing: "cubic-bezier(.2,.8,.2,1)" },
-    )
-  }
 }
 function miSet(sel, html) {
   const el = $(sel)
@@ -3844,6 +3972,7 @@ async function click(op, id) {
       const visible = chatVisible(total)
       feedRevealId = d.messages[Math.max(0, total - visible)]?.id || ""
       stick = false
+      feedDetached = true
       render(data)
       return
     }
@@ -3856,6 +3985,7 @@ async function click(op, id) {
       chatAutoGrow.delete(room)
       feedRevealId = d.messages[0]?.id || ""
       stick = false
+      feedDetached = true
       render(data)
       return
     }
@@ -3864,6 +3994,7 @@ async function click(op, id) {
       chatAutoGrow.delete(room)
       feedRevealId = ""
       stick = true
+      feedDetached = false
       unread = false
       if (room) {
         chatBannerHidden.delete(room)
@@ -3969,7 +4100,10 @@ document.addEventListener("change", (e) => {
 $("#feed").onscroll = () => {
   const el = $("#feed")
   if (performance.now() < feedAutoUntil) return
-  stick = isNearBottom(el)
+  const distance = el.scrollHeight - el.scrollTop - el.clientHeight
+  if (feedDetached) stick = distance <= 2
+  else stick = distance <= 48
+  if (stick && feedDetached) feedDetached = false
   if (stick && chatAutoGrow.has(room)) {
     chatAutoGrow.delete(room)
     chatLimits.delete(room)
@@ -3984,7 +4118,11 @@ $("#feed").onscroll = () => {
 }
 $("#feed").addEventListener("scrollend", () => {
   feedAutoUntil = 0
-  stick = isNearBottom($("#feed"))
+  const el = $("#feed")
+  const distance = el.scrollHeight - el.scrollTop - el.clientHeight
+  if (feedDetached) stick = distance <= 2
+  else stick = distance <= 48
+  if (stick && feedDetached) feedDetached = false
 })
 const feedScrollKeys = new Set(["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " ", "Spacebar"])
 function cancelFeedAuto() {
@@ -4001,7 +4139,10 @@ for (const eventName of ["wheel", "touchstart", "pointerdown"]) {
     eventName,
     (ev) => {
       cancelFeedAuto()
-      if (ev.target instanceof Element && ev.target.closest("#feed")) stick = false
+      if (ev.target instanceof Element && ev.target.closest("#feed")) {
+        stick = false
+        feedDetached = true
+      }
     },
     { passive: true },
   )
@@ -4012,7 +4153,10 @@ window.addEventListener(
     cancelFeedAuto()
     const target = ev.target
     const editable = target instanceof Element && target.closest("input,textarea,select,[contenteditable='true']")
-    if (!editable && feedScrollKeys.has(ev.key)) stick = false
+    if (!editable && feedScrollKeys.has(ev.key)) {
+      stick = false
+      feedDetached = true
+    }
   },
   { passive: true },
 )
@@ -4077,7 +4221,7 @@ setInterval(() => {
     const seconds = Math.max(0, Math.round((Date.now() - (Number(el.dataset.quietSince) || Date.now())) / 1000))
     el.textContent = uiLanguage.translate("已 {0} 秒无新输出").replace("{0}", String(seconds))
   }
-  renderRunbar()
+  if (!pointerHeld) renderRunbar()
   if (d?.flow && d.run?.persistent && d.run.persistentDeadlineAt && persistentDeadlinePassed(d.run)) {
     if (d.run.state === "paused") {
       const controls = $("#controls")

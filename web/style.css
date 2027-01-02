@@ -1179,8 +1179,7 @@ dialog {
 }
 dialog::backdrop,
 #veil {
-  background: #112a2855;
-  backdrop-filter: blur(3px);
+  background: #112a2873;
 }
 #dialog {
   padding: 24px 28px;
@@ -1246,6 +1245,7 @@ footer button {
   padding: 12px 20px;
   border-radius: 12px;
   max-width: min(500px, 90vw);
+  pointer-events: none;
 }
 #veil {
   position: fixed;
@@ -1254,7 +1254,7 @@ footer button {
 }
 @media (min-width: 1061px) {
   aside {
-    transition: margin-right 240ms var(--ease-out), opacity 170ms ease, visibility 240ms;
+    transition: none;
   }
   .sideOff aside {
     margin-right: calc(-1 * var(--panel-width));
@@ -1266,8 +1266,7 @@ footer button {
 @media (max-width: 1060px) {
   aside {
     visibility: hidden;
-    translate: 100% 0;
-    transition: translate 235ms var(--ease-out), visibility 235ms;
+    transition: none;
     position: absolute;
     right: 0;
     inset-block: 0;
@@ -1276,14 +1275,12 @@ footer button {
   }
   .sideOpen aside {
     visibility: visible;
-    translate: 0 0;
   }
 }
 @media (max-width: 780px) {
   nav {
     visibility: hidden;
-    translate: -100% 0;
-    transition: translate 235ms var(--ease-out), visibility 235ms;
+    transition: none;
     position: absolute;
     left: 0;
     inset-block: 0;
@@ -1292,7 +1289,6 @@ footer button {
   }
   .navOpen nav {
     visibility: visible;
-    translate: 0 0;
   }
   .menu,
   .mobile {
@@ -1629,35 +1625,6 @@ footer button {
 @keyframes pulseDot {
   0%, 100% { box-shadow: 0 0 0 0 #72d3aa66; }
   50% { box-shadow: 0 0 0 4px #72d3aa00; }
-}
-dialog {
-  opacity: 0;
-  translate: 0 7px;
-  transition: opacity 155ms ease, translate 195ms var(--ease-out),
-    display 195ms allow-discrete, overlay 195ms allow-discrete;
-}
-dialog[open] {
-  opacity: 1;
-  translate: 0 0;
-}
-dialog::backdrop,
-#veil {
-  opacity: 0;
-  transition: opacity 180ms ease, display 180ms allow-discrete, overlay 180ms allow-discrete;
-}
-dialog[open]::backdrop,
-#veil:not([hidden]) {
-  opacity: 1;
-}
-@starting-style {
-  dialog[open] {
-    opacity: 0;
-    translate: 0 9px;
-  }
-  dialog[open]::backdrop,
-  #veil:not([hidden]) {
-    opacity: 0;
-  }
 }
 dialog:not([open]), dialog:not([open])::backdrop, #veil[hidden] {
   pointer-events: none;
@@ -2241,38 +2208,9 @@ form.dragging-file textarea[name="goal"] {
   margin-top: 8px;
 }
 
-/* member work inspector motion */
-#inspector {
-  will-change: transform, opacity;
-}
-#inspector .mi-head {
-  animation: miHeadIn 320ms var(--ease-out) both;
-}
-@keyframes miHeadIn {
-  from { opacity: 0; transform: translateY(-6px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-#inspector .mi-sec,
-#inspector .mi-footnote {
-  animation: miSecIn 300ms var(--ease-out) both;
-}
-#inspector .mi-sec:nth-child(1) { animation-delay: 20ms; }
-#inspector .mi-sec:nth-child(2) { animation-delay: 55ms; }
-#inspector .mi-sec:nth-child(3) { animation-delay: 90ms; }
-#inspector .mi-sec:nth-child(4) { animation-delay: 125ms; }
-#inspector .mi-sec:nth-child(5) { animation-delay: 160ms; }
-#inspector .mi-footnote { animation-delay: 190ms; }
-@keyframes miSecIn {
-  from { opacity: 0; transform: translateY(9px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-#mi-status .mi-pop {
-  animation: miPop 340ms var(--ease-out);
-}
-@keyframes miPop {
-  0% { opacity: 0.45; transform: scale(0.94); }
-  55% { opacity: 1; transform: scale(1.05); }
-  100% { opacity: 1; transform: scale(1); }
+/* member work inspector (no block animations on scrollable drawer) */
+#inspector .mi-pop {
+  animation: none;
 }
 .mi-close {
   transition: background 0.16s ease, color 0.16s ease, transform 0.24s var(--ease-out);
@@ -2295,13 +2233,8 @@ form.dragging-file textarea[name="goal"] {
   transition: background 0.22s ease, color 0.22s ease;
 }
 .mi-step .badge.running {
-  background: linear-gradient(90deg, #def4ea, #c6f0df, #def4ea);
-  background-size: 200% 100%;
-  animation: miShimmer 1.9s linear infinite;
-}
-@keyframes miShimmer {
-  from { background-position: 200% 0; }
-  to { background-position: -200% 0; }
+  background: #def4ea;
+  animation: none;
 }
 .mi-live-dot {
   display: inline-block;
@@ -2311,25 +2244,13 @@ form.dragging-file textarea[name="goal"] {
   border-radius: 50%;
   background: #2fbf8f;
   box-shadow: 0 0 0 0 #34c38f00;
-  animation: breatheDot 1.5s ease-in-out infinite;
   vertical-align: 1px;
 }
 .mi-output {
   transition: box-shadow 0.25s ease, background 0.25s ease;
 }
-.mi-output.mi-flash {
-  animation: miFlash 0.55s ease-out;
-}
-@keyframes miFlash {
-  0% { box-shadow: 0 0 0 0 #72d3aa99; }
-  100% { box-shadow: 0 0 0 8px #72d3aa00; }
-}
 #mi-follow-btn:not([hidden]) {
-  animation: miFadeUp 190ms var(--ease-out) both;
-}
-@keyframes miFadeUp {
-  from { opacity: 0; transform: translateY(4px); }
-  to { opacity: 1; transform: translateY(0); }
+  animation: none;
 }
 #mi-follow-btn {
   transition: background 0.16s ease, border-color 0.16s ease, transform 0.16s var(--ease-out);
@@ -2368,7 +2289,7 @@ form.dragging-file textarea[name="goal"] {
 
 /* member inspector layout: keep the role list clickable on desktop */
 #inspector {
-  transition: right 240ms var(--ease-out);
+  transition: none;
 }
 @media (min-width: 1061px) {
   body:not(.sideOff) #inspector {

@@ -318,7 +318,6 @@ internal static class Rooms {
         int reloadAttempts = 0;
         bool allowClose = false;
         bool trayReady = false;
-        bool trayHintShown = false;
         try {
             Directory.CreateDirectory(userData);
             form = new Form();
@@ -377,12 +376,6 @@ internal static class Rooms {
                 if (!allowClose && trayReady && ready && e.CloseReason == CloseReason.UserClosing) {
                     e.Cancel = true;
                     form.Hide();
-                    if (!trayHintShown) {
-                        trayHintShown = true;
-                        try {
-                            tray.ShowBalloonTip(3500, "Rooms 仍在后台运行", "任务会继续运行。右键托盘图标可退出 Rooms。", ToolTipIcon.Info);
-                        } catch (Exception) {}
-                    }
                     return;
                 }
                 shuttingDown = true;

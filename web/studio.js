@@ -275,6 +275,8 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
     () => {
       closed = true
       if (generating) cancelGenerate()
+      overlay.hidden = true
+      overlay.innerHTML = ""
       clean?.()
       $("#modal").removeEventListener("cancel", escape)
     },
