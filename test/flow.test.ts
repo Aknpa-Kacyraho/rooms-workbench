@@ -2065,6 +2065,45 @@ test("持续模式在没有 Git 基线的项目里仍会纠正缺失的申报文
   assert.match(second.context.人工意见 || "", /未找到申报文件/)
 })
 
+test("工作区内嵌套项目根下的申报文件按嵌套根解析而不误判缺失", async (t) => {
+  const f = await setup(t, team(1), async ({ context }) => {
+    if (context.环节 === "规划") return 'TASK {"to":"开发0","text":"实现"}'
+    if (context.环节 === "实现") {
+      const nested = join(f.project, "Dormitory1406")
+      mkdirSync(join(nested, "docs", "reports"), { recursive: true })
+      mkdirSync(join(nested, "tools", "audit"), { recursive: true })
+      writeFileSync(join(nested, "project.godot"), "config_version=5\n")
+      writeFileSync(join(nested, "docs", "reports", "round-v14-baseline.md"), "baseline")
+      writeFileSync(join(nested, "tools", "audit", "bathroom_wall_affine_audit.gd"), "extends SceneTree\n")
+      return '完成\nFILES ["docs/reports/round-v14-baseline.md", "tools/audit/bathroom_wall_affine_audit.gd"]'
+    }
+    return context.环节 + "完成"
+  })
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "waiting_decision")
+  assert.equal(f.flow().idx, 2)
+  assert.equal(((await f.act("state")) as any).detail.pause ?? null, null)
+})
+
+test("嵌套目录缺少项目根标记时同名申报文件仍判缺失", async (t) => {
+  const f = await setup(t, team(1), async ({ context }) => {
+    if (context.环节 === "规划") return 'TASK {"to":"开发0","text":"实现"}'
+    if (context.环节 === "实现") {
+      mkdirSync(join(f.project, "plain", "docs", "reports"), { recursive: true })
+      writeFileSync(join(f.project, "plain", "docs", "reports", "round-v14-baseline.md"), "baseline")
+      return '完成\nFILES ["docs/reports/round-v14-baseline.md"]'
+    }
+    return context.环节 + "完成"
+  })
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "paused")
+  const state = (await f.act("state")) as any
+  assert.equal(state.detail.pause?.kind, "missing_files")
+  assert.match(state.detail.pause?.detail || "", /round-v14-baseline\.md/)
+})
+
 test("非持续模式超时自动恢复后再次触发预算暂停时保留新暂停原因", async (t) => {
   const spec = team(1)
   spec.steps = [spec.steps[1]]

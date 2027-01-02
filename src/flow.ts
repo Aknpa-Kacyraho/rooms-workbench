@@ -23,8 +23,8 @@ import type { RuntimeKind } from "./types.ts"
 import { clip } from "./handoff.ts"
 import { collectDiff, type Baseline } from "./diff.ts"
 import { activeClarification, extractAsk, getClarification, openClarification } from "./clarify.ts"
-import { lstatSync, realpathSync } from "node:fs"
-import { isAbsolute, relative, resolve } from "node:path"
+import { lstatSync, readdirSync, realpathSync } from "node:fs"
+import { isAbsolute, join, relative, resolve } from "node:path"
 
 type Design = { revision: number; spec: Blueprint }
 type Binding = { sid: string; member: string }
@@ -419,13 +419,68 @@ function dropNonWorkerTasks(spec: Blueprint, idx: number, body: string) {
     })
     .join("\n")
 }
-function missingDeclaredFiles(directory: string, files: unknown[]) {
-  if (!directory) return []
+const NESTED_PROJECT_MARKERS = [
+  ".git",
+  "project.godot",
+  "package.json",
+  "pyproject.toml",
+  "Cargo.toml",
+  "go.mod",
+  "pom.xml",
+  "build.gradle",
+  "build.gradle.kts",
+  "composer.json",
+  "Gemfile",
+  "pubspec.yaml",
+  "CMakeLists.txt",
+]
+const NESTED_SCAN_SKIP = new Set(["node_modules", "dist", "build", "builds", "target", "vendor", "__pycache__", "artifacts", ".tmp", ".godot"])
+function nestedProjectRoots(root: string, realRoot: string) {
+  const roots: { root: string; realRoot: string }[] = []
+  const queue: { dir: string; depth: number }[] = [{ dir: root, depth: 0 }]
+  let visited = 0
+  while (queue.length && visited < 300 && roots.length < 16) {
+    const current = queue.shift()!
+    visited++
+    let entries
+    try {
+      entries = readdirSync(current.dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.startsWith(".") || NESTED_SCAN_SKIP.has(entry.name)) continue
+      const child = join(current.dir, entry.name)
+      const marker = NESTED_PROJECT_MARKERS.some((name) => {
+        try {
+          lstatSync(join(child, name))
+          return true
+        } catch {
+          return false
+        }
+      })
+      if (marker) {
+        try {
+          const realChild = realpathSync(child)
+          const inside = relative(realRoot, realChild)
+          if (inside && !inside.startsWith("..") && !isAbsolute(inside)) roots.push({ root: child, realRoot: realChild })
+        } catch {}
+        continue
+      }
+      if (current.depth + 1 < 3) queue.push({ dir: child, depth: current.depth + 1 })
+    }
+  }
+  return roots
+}
+function resolveDeclaredFiles(directory: string, files: unknown[]) {
+  if (!directory) return { files: [], missing: [] }
   const root = resolve(directory)
   let realRoot = root
   try {
     realRoot = realpathSync(root)
   } catch {}
+  const roots = [{ root, realRoot }, ...nestedProjectRoots(root, realRoot)]
+  const resolved: string[] = []
   const missing: string[] = []
   for (const raw of files.slice(0, 32)) {
     if (typeof raw !== "string") continue
@@ -438,29 +493,34 @@ function missingDeclaredFiles(directory: string, files: unknown[]) {
       rel.split("/").some((part) => !part || part === "." || part === "..") ||
       /[\x00-\x1f\x7f*?"<>|]/.test(rel)
     if (invalid) {
-      if (rel) missing.push(rel.slice(0, 120))
-      continue
-    }
-    const target = resolve(root, rel)
-    const inside = relative(root, target)
-    if (!inside || inside.startsWith("..") || isAbsolute(inside)) {
-      missing.push(rel)
-      continue
-    }
-    try {
-      const stat = lstatSync(target)
-      if (!stat.isFile()) {
-        missing.push(rel)
-        continue
+      if (rel) {
+        missing.push(rel.slice(0, 120))
+        resolved.push(rel)
       }
-      const real = realpathSync(target)
-      const realInside = relative(realRoot, real)
-      if (!realInside || realInside.startsWith("..") || isAbsolute(realInside)) missing.push(rel)
-    } catch {
+      continue
+    }
+    let found = ""
+    for (const candidate of roots) {
+      const target = resolve(candidate.root, rel)
+      const inside = relative(candidate.root, target)
+      if (!inside || inside.startsWith("..") || isAbsolute(inside)) continue
+      try {
+        const stat = lstatSync(target)
+        if (!stat.isFile()) continue
+        const real = realpathSync(target)
+        const realInside = relative(candidate.realRoot, real)
+        if (!realInside || realInside.startsWith("..") || isAbsolute(realInside)) continue
+        found = relative(root, target).replaceAll("\\", "/")
+        break
+      } catch {}
+    }
+    if (found) resolved.push(found)
+    else {
       missing.push(rel)
+      resolved.push(rel)
     }
   }
-  return missing
+  return { files: resolved, missing }
 }
 function requiresTaskAssignments(step?: Step) {
   return !!step && step.kind === "plan" && (step.id.startsWith("wf_") || step.id === "auto-plan")
@@ -1665,13 +1725,10 @@ export async function flowReply(
     } catch {}
     if (Array.isArray(paths) && paths.length) {
       const declared = paths.filter((p): p is string => typeof p === "string")
-      const diff = await collectDiff(base, declared)
+      const checked = resolveDeclaredFiles(cwd || e.member.agent.directory || "", declared)
+      const diff = await collectDiff(base, checked.files)
       if (!alive()) return
-      const missing = diff.missing?.length
-        ? diff.missing
-        : !base
-          ? missingDeclaredFiles(cwd || e.member.agent.directory || "", declared)
-          : []
+      const missing = [...new Set([...(diff.missing || []), ...checked.missing])]
       if (missing.length) {
         if (!running()) return
         const note =
