@@ -225,6 +225,22 @@ test("设计器自动编排按钮、系统步骤识别与岗位增补提示已�
   assert.match(read("src/flow.ts"), /增岗提示/)
 })
 
+test("持续模式设置、确认提示、安全状态与桌面分发清单已接线", () => {
+  const controls = read("web/controls.js")
+  assert.match(controls, /name="persistent"/)
+  assert.match(controls, /num\("persistentHours"/)
+  assert.match(controls, /持续模式已开启/)
+  assert.match(read("src/persistent.ts"), /PERSISTENT_STALL_LIMIT = 3/)
+  assert.match(read("src/controls.ts"), /persistentHours/)
+  assert.match(read("src/store.ts"), /persistent_deadline_at/)
+  assert.match(read("src/workbench.ts"), /armPersistentRecovery/)
+  assert.match(read("src/flow.ts"), /persistent_stalled/)
+  assert.match(read("web/studio.js"), /确认并启动持续模式/)
+  assert.match(read("web/app.js"), /持续模式/)
+  assert.match(read("web/i18n-controls.js"), /持续模式（谨慎开启）/)
+  assert.match(read("scripts/build-desktop.ps1"), / persistent\.ts /)
+})
+
 test("面板刷新与设计器编辑保留滚动位置", () => {
   assert.match(app, /const top = e\.scrollTop[\s\S]*?e\.innerHTML = v[\s\S]*?if \(top\) e\.scrollTop = top/)
   assert.match(app, /const bodyTop = body\?\.scrollTop \|\| 0/)

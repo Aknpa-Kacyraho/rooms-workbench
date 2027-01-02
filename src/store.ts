@@ -157,6 +157,13 @@ CREATE TABLE IF NOT EXISTS runs (
   max_chain_wakes INTEGER NOT NULL DEFAULT 6,
   max_concurrent_wakes INTEGER NOT NULL DEFAULT 2,
   max_pending_per_session INTEGER NOT NULL DEFAULT 3,
+  persistent INTEGER NOT NULL DEFAULT 0,
+  persistent_deadline_at INTEGER NOT NULL DEFAULT 0,
+  persistent_recoveries INTEGER NOT NULL DEFAULT 0,
+  persistent_stall_count INTEGER NOT NULL DEFAULT 0,
+  persistent_stall_signal TEXT NOT NULL DEFAULT '',
+  persistent_stall_stamp TEXT NOT NULL DEFAULT '',
+  persistent_last_progress_at INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -328,6 +335,13 @@ export class RoomStore {
     migrate("tasks", "stage_id", "ALTER TABLE tasks ADD COLUMN stage_id TEXT")
     migrate("tasks", "iteration", "ALTER TABLE tasks ADD COLUMN iteration INTEGER")
     migrate("runs", "stage_id", "ALTER TABLE runs ADD COLUMN stage_id TEXT")
+    migrate("runs", "persistent", "ALTER TABLE runs ADD COLUMN persistent INTEGER NOT NULL DEFAULT 0")
+    migrate("runs", "persistent_deadline_at", "ALTER TABLE runs ADD COLUMN persistent_deadline_at INTEGER NOT NULL DEFAULT 0")
+    migrate("runs", "persistent_recoveries", "ALTER TABLE runs ADD COLUMN persistent_recoveries INTEGER NOT NULL DEFAULT 0")
+    migrate("runs", "persistent_stall_count", "ALTER TABLE runs ADD COLUMN persistent_stall_count INTEGER NOT NULL DEFAULT 0")
+    migrate("runs", "persistent_stall_signal", "ALTER TABLE runs ADD COLUMN persistent_stall_signal TEXT NOT NULL DEFAULT ''")
+    migrate("runs", "persistent_stall_stamp", "ALTER TABLE runs ADD COLUMN persistent_stall_stamp TEXT NOT NULL DEFAULT ''")
+    migrate("runs", "persistent_last_progress_at", "ALTER TABLE runs ADD COLUMN persistent_last_progress_at INTEGER NOT NULL DEFAULT 0")
     migrate("decisions", "stage_id", "ALTER TABLE decisions ADD COLUMN stage_id TEXT")
     migrate("decisions", "stage_revision", "ALTER TABLE decisions ADD COLUMN stage_revision INTEGER")
     migrate("deliveries", "stage_id", "ALTER TABLE deliveries ADD COLUMN stage_id TEXT")

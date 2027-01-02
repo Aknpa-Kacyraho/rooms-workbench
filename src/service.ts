@@ -213,6 +213,11 @@ export class RoomService {
       maxChainWakes: r.max_chain_wakes,
       maxConcurrentWakes: r.max_concurrent_wakes,
       maxPendingPerSession: r.max_pending_per_session,
+      persistent: !!r.persistent,
+      persistentDeadlineAt: Number(r.persistent_deadline_at ?? 0),
+      persistentRecoveries: Number(r.persistent_recoveries ?? 0),
+      persistentStallCount: Number(r.persistent_stall_count ?? 0),
+      persistentLastProgressAt: Number(r.persistent_last_progress_at ?? 0),
       createdAt: r.created_at,
       updatedAt: r.updated_at,
     }
@@ -856,9 +861,15 @@ export class RoomService {
     intIn("maxActiveTasksPerWorker", p.maxActiveTasksPerWorker, 1, 10)
     const id = this.id("run")
     const now = this.now()
+    const persistent = p.persistent === true
+    const persistentDeadlineAt = persistent
+      ? p.persistentDeadlineAt && p.persistentDeadlineAt > 0
+        ? p.persistentDeadlineAt
+        : now + 24 * 3600000
+      : 0
     this.store.run(
-      `INSERT INTO runs (id, room_id, objective, state, max_auto_wakes, used_wakes, reserved_wakes, max_chain_depth, max_chain_wakes, max_concurrent_wakes, max_pending_per_session, created_at, updated_at)
-       VALUES (?, ?, ?, 'running', ?, 0, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO runs (id, room_id, objective, state, max_auto_wakes, used_wakes, reserved_wakes, max_chain_depth, max_chain_wakes, max_concurrent_wakes, max_pending_per_session, persistent, persistent_deadline_at, created_at, updated_at)
+       VALUES (?, ?, ?, 'running', ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       roomId,
       objective || room.objective,
@@ -868,6 +879,8 @@ export class RoomService {
       p.maxChainWakes,
       p.maxConcurrentWakes,
       p.maxPendingPerSession,
+      persistent ? 1 : 0,
+      persistentDeadlineAt,
       now,
       now,
     )

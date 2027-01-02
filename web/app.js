@@ -451,7 +451,7 @@ function render(next) {
   }
   put(
     "#head",
-    `<div><strong${r.name === "协作大厅" ? "" : ' translate="no"'}>${esc(r.name)}</strong><span class="badge">${arch ? "已归档" : d.flow ? "自定义流程" : d.lean ? "精简协作" : managed ? "管理模式" : "自由模式"}</span></div><button data-do="project" title="${esc(d.directory)}">${icon("folder", 14)}<span>${esc(d.directory)}</span></button>`,
+    `<div><strong${r.name === "协作大厅" ? "" : ' translate="no"'}>${esc(r.name)}</strong><span class="badge">${arch ? "已归档" : d.flow ? "自定义流程" : d.lean ? "精简协作" : managed ? "管理模式" : "自由模式"}</span>${d.run?.persistent ? '<span class="badge">持续模式</span>' : ""}</div><button data-do="project" title="${esc(d.directory)}">${icon("folder", 14)}<span>${esc(d.directory)}</span></button>`,
   )
   const auto = paused || limit || !d.run ? "resume" : "pause"
   put(
@@ -460,7 +460,7 @@ function render(next) {
       ? btn("restore", "恢复房间", "", "primary")
       : d.flow
         ? flowControls()
-        : `${d.jobs.length ? btn("stop", icon("stop", 15) + "停止", "", "danger") : ""}${managed && !d.stage ? btn("stage", icon("plus", 16) + "启动阶段", "", "primary") : ""}${d.run ? btn(auto, icon(auto === "resume" ? "play" : "pause", 15) + (limit ? "追加 " + wakeAdd + " 次" : paused ? "恢复" : "暂停") + `<span>${d.run.usedWakes}/${d.run.maxAutoWakes}</span>`, "", "muted", "自动唤醒次数，手动消息单独计算") : ""}${d.closed ? btn("resume", "开始新一轮", "", "muted") : ""}${btn("roomMenu", icon("more"), "", "small", "房间选项")}`,
+        : `${d.jobs.length ? btn("stop", icon("stop", 15) + "停止", "", "danger") : ""}${managed && !d.stage ? btn("stage", icon("plus", 16) + "启动阶段", "", "primary") : ""}${d.run ? btn(auto, icon(auto === "resume" ? "play" : "pause", 15) + (limit ? "追加 " + (d.run.persistent ? 1000 : wakeAdd) + " 次" : paused ? "恢复" : "暂停") + `<span>${d.run.usedWakes}/${d.run.maxAutoWakes}</span>`, "", "muted", "自动唤醒次数，手动消息单独计算") : ""}${d.closed ? btn("resume", "开始新一轮", "", "muted") : ""}${btn("roomMenu", icon("more"), "", "small", "房间选项")}`,
   )
   const pending = d.decisions.filter((x) => x.state === "pending")
   if (d.flow?.waiting) pending.push({ id: "gate" })
@@ -1579,6 +1579,29 @@ function budgetInfo() {
   const parts = [
     uiLanguage.translate("调用") + " " + usage.calls + (settings?.calls ? "/" + settings.calls : ""),
   ]
+  if (d.run.persistent) {
+    if (d.run.maxAutoWakes > 0) ratios.push(d.run.usedWakes / d.run.maxAutoWakes)
+    parts.unshift(
+      uiLanguage.translate("持续模式") +
+        " · " +
+        uiLanguage.translate("安全调用") +
+        " " +
+        d.run.usedWakes +
+        "/" +
+        d.run.maxAutoWakes +
+        " · " +
+        uiLanguage.translate("自动恢复") +
+        " " +
+        Number(d.run.persistentRecoveries || 0) +
+        "/20" +
+        (d.run.persistentDeadlineAt
+          ? " · " +
+            uiLanguage.translate("持续至") +
+            " " +
+            new Date(d.run.persistentDeadlineAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+          : ""),
+    )
+  }
   if (usage.tokens || settings?.tokens)
     parts.push(
       uiLanguage.translate("Token") +

@@ -118,6 +118,11 @@ export interface WorkRun {
   maxChainWakes: number
   maxConcurrentWakes: number
   maxPendingPerSession: number
+  persistent: boolean
+  persistentDeadlineAt: number
+  persistentRecoveries: number
+  persistentStallCount: number
+  persistentLastProgressAt: number
   createdAt: number
   updatedAt: number
 }
@@ -285,6 +290,8 @@ export interface RoomPolicy {
   maxPendingPerSession: number
   maxReviewRounds: number
   maxActiveTasksPerWorker: number
+  persistent?: boolean
+  persistentDeadlineAt?: number
 }
 
 export const DEFAULT_POLICY: RoomPolicy = {

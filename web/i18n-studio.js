@@ -87,6 +87,7 @@ window.roomsEnglish.push([
   ["已保存到「团队模板」","Saved to Team templates"],
   ["追加 30 次并恢复","Add 30 calls and resume"],
   ["追加 {0} 次并恢复","Add {0} calls and resume"],
+  ["确认并启动持续模式","Confirm and start in persistent mode"],
   ["搭建你的 AI 团队","Build your AI team"],
   ["岗位建议 · {0}","Role suggestions · {0}"],
   ["查看 {0} 步流程","View workflow ({0} steps)"],

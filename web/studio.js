@@ -1190,7 +1190,11 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
 function flowControls() {
   const run = d.run
   const wakeSetting = Number(d?.controls?.settings?.wakeBudget ?? 0)
-  const wakeAdd = Number.isInteger(wakeSetting) && wakeSetting >= 30 ? Math.min(1000, wakeSetting) : 100
+  const wakeAdd = run?.persistent
+    ? 1000
+    : Number.isInteger(wakeSetting) && wakeSetting >= 30
+      ? Math.min(1000, wakeSetting)
+      : 100
   if (d.clarification && !d.room.archivedAt)
     return '<span class="badge">等待需求确认</span>' + btn("roomMenu", icon("more"), "", "small", "房间选项")
   return (
@@ -1291,7 +1295,11 @@ function flowSide() {
     : ""
   const edit = btn("editStudio", icon("sliders", 15) + (t ? " 查看设计" : " 编辑团队"), "", "plain")
   const status = t
-    ? `<div class="mode"><div><strong>${state[t.state]} · ${t.usedWakes} / ${t.maxAutoWakes} 次</strong><p translate="no">${esc(t.objective)}</p></div></div>`
+    ? `<div class="mode"><div><strong>${t.persistent ? esc(uiLanguage.translate("持续模式")) + " · " : ""}${state[t.state]} · ${t.usedWakes} / ${t.maxAutoWakes} 次${t.persistent ? " · " + esc(uiLanguage.translate("自动恢复")) + " " + Number(t.persistentRecoveries || 0) + "/20" : ""}</strong>${
+        t.persistent && t.persistentDeadlineAt
+          ? `<small>${esc(uiLanguage.translate("持续至"))} ${esc(new Date(t.persistentDeadlineAt).toLocaleString(uiLanguage.locale))}</small>`
+          : ""
+      }<p translate="no">${esc(t.objective)}</p></div></div>`
     : ""
   const gate = f.waiting ? btn("gate", "查看交付并决定", "", "primary") : ""
   if (tab === "决策") return proposals + gate || empty("暂无待决定事项", "需要人工确认时，流程会在此等候。")
@@ -1361,6 +1369,7 @@ async function runFlowAction(op, id) {
     )
   if (op === "dismissProposal") return act(op, { proposal: id })
   if (op === "launch") {
+    const persistent = d.controls?.settings?.persistent === true
     const missing = f.spec.sessions.find(
       (s) =>
         f.spec.steps.some((t) => t.roles.includes(s.role)) &&
@@ -1379,7 +1388,7 @@ async function runFlowAction(op, id) {
  <label>本轮目标<textarea name="goal" rows="5" placeholder="说明要交付什么、允许修改的范围和验收标准" required maxlength="5000"></textarea></label>
  <p>启动后主策会先读取最新项目现状与本轮目标，自动生成本轮执行计划并给各岗位分配 TASK；执行计划不会改动主骨架。</p>
  ${launchBanner()}<div id="launch-preflight" class="preflight" hidden></div><p>预计 ${f.calls} 次会话调用，最多 ${f.parallel} 个并行。使用本机账户，可能产生费用。</p>`,
-        "开始执行",
+        persistent ? "确认并启动持续模式" : "开始执行",
       ),
     )
     {

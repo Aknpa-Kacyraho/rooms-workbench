@@ -58,7 +58,7 @@ Copy-Item -LiteralPath "$webview\LICENSE.txt" -Destination "$out\WebView2-LICENS
 & $compiler /nologo /target:exe /optimize+ "/out:$out\runtime\Restricted.exe" "$PSScriptRoot\Restricted.cs"
 if ($LASTEXITCODE -ne 0) { throw '编译权限助手失败。' }
 $files = @('package.json','LICENSE','使用说明.txt')
-$files += 'api-fetch.ts api-agent.ts api.ts clarify.ts controls.ts verification.ts isolation.ts adapter.ts blueprint.ts cli.ts desktop.ts diff.ts dsh-login.yml dsh-mcp-gateway.yml dsh-model.yml dsh-off-blender.yml dsh-off-browse.yml dsh-off-comsol.yml dsh-off-github.yml dsh-off-playwright.yml flow.ts game-skills.ts proxy.ts skills.json update-fetch.ts updates.ts handoff.ts mcp-gateway.ts policy.ts protocol.ts server.ts service.ts store.ts types.ts workbench.ts workflow-ai.ts'.Split(' ') | ForEach-Object { "src/$_" }
+$files += 'api-fetch.ts api-agent.ts api.ts clarify.ts controls.ts verification.ts isolation.ts adapter.ts blueprint.ts cli.ts desktop.ts diff.ts dsh-login.yml dsh-mcp-gateway.yml dsh-model.yml dsh-off-blender.yml dsh-off-browse.yml dsh-off-comsol.yml dsh-off-github.yml dsh-off-playwright.yml flow.ts game-skills.ts persistent.ts proxy.ts skills.json update-fetch.ts updates.ts handoff.ts mcp-gateway.ts policy.ts protocol.ts server.ts service.ts store.ts types.ts workbench.ts workflow-ai.ts'.Split(' ') | ForEach-Object { "src/$_" }
 $files += 'i18n.js i18n-studio.js i18n-controls.js i18n-errors.js i18n-main.js markdown.js controls.js app.js index.html mark.svg workspace.svg org.css org.js studio.css studio.js style.css team.css team.js'.Split(' ') | ForEach-Object { "web/$_" }
 foreach ($name in $files) { Copy-Item -LiteralPath "$root\$name" -Destination "$out\$name" -Force }
 Copy-Item -LiteralPath $node -Destination "$out\runtime\node.exe" -Force

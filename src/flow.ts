@@ -2,6 +2,19 @@ import { skillContext, selectedSkills, skillMenu, taskSkills } from "./game-skil
 import { randomUUID } from "node:crypto"
 import { MCP_GATEWAY_GUIDE, hasRoomsMcp, isRuntime, validateSelection } from "./cli.ts"
 import { limits } from "./controls.ts"
+import {
+  PERSISTENT_MAX_RECOVERIES,
+  PERSISTENT_MAX_HOURS,
+  PERSISTENT_MIN_HOURS,
+  PERSISTENT_DEFAULT_HOURS,
+  PERSISTENT_SAFETY_CALLS,
+  PERSISTENT_STALL_LIMIT,
+  incrementPersistentRecovery,
+  persistentSignalLabel,
+  persistentWorldStamp,
+  recordPersistentAttempt,
+  resetPersistentStall,
+} from "./persistent.ts"
 import { ancestors, dependencies, normalize, type Blueprint } from "./blueprint.ts"
 import type { RoomService } from "./service.ts"
 import type { RoomStore } from "./store.ts"
@@ -391,6 +404,11 @@ const PLAN_MODE = [
   "【技能】根据项目、技术栈和本轮具体任务，主动从「可选技能」选择 0 到 3 个技能 ID 填入 skills，按会话分别选择；如果项目使用 Godot、Unity、虚幻引擎或 Three.js，涉及对应引擎的代码、场景、资源、触控/输入、构建或测试任务必须填入对应引擎技能 ID；有明确实现或验证方法的任务不要全部留空。无需用户指定，不要重复固定技能，不相关时用空数组。",
 ].join("\n")
 
+const PERSISTENT_PLAN_RULE =
+  "【持续模式已开启】不要输出 ASK 或停下来等待用户。对不影响交付成果、成本或权限的歧义（命名、布局、目录结构、多种合理技术方案、非必要素材等），请自行选择成熟、可逆的默认方案，并在共用约定中明确写出你采用的假设，然后直接输出 TASK/STAFF 继续规划。只有确实缺少关键凭证、必须改变核心目标、必须删除重要数据或必须提升操作权限时，才在回复开头输出 BLOCKED 说明阻塞点与需要的授权。"
+const PERSISTENT_REVIEW_RULE =
+  "【持续模式审查要求】只把真正不符合用户原始需求、验收标准或可运行性的缺陷列为 issues；不要把个人偏好、可延后改进或原始目标之外的新增需求当作不通过理由。已在上轮修复的问题不要重复提出；如果需要继续返工，请给出与上轮不同或更具体的可验证要求。"
+
 export function flowPrompt(s: RoomService, e: DeliveryEnvelope) {
   const run = s.getActiveRun(e.roomId)
   const spec = design(s.store, e.roomId)?.spec
@@ -449,11 +467,14 @@ export function flowPrompt(s: RoomService, e: DeliveryEnvelope) {
           : '先读后写，只改本岗位负责的文件，遵守共用约定里的接口和文件边界，不重复或覆盖其他岗位的改动。只读取完成本岗位任务必需的文件片段：大文件用搜索/摘录定位，不要整份读入上下文；长命令输出重定向到文件或只看关键片段与末尾摘要，不要整份打印大文件或测试日志；不要重复其他岗位的调研，也不要在回复里粘贴代码、日志或整份文档。涉及文件修改时必须实际调用工具写入并核对文件存在，自测后报告改动、验证、风险；报告控制在 500 字以内，只写改动的文件、关键实现、验证命令与结果、遗留问题。完成后可将你负责的文件用 git add + git commit 提交到当前本地分支（不要 push，不要提交或暂存其他会话的文件；遇到并发冲突不要强行处理，在交付里说明）。本地提交是可选的，不是交付条件：git add/commit 如因并发锁、.git/index.lock、权限或冲突失败，不要反复争抢，也不要把提交失败当作任务阻塞或输出 BLOCKED；保留工作区改动并照常完成交付，在交付里说明未提交即可。若产出可运行的程序、网页或安装/压缩包，请把最终可直接验收的产物写进 FILES：未要求打包时优先交付可直接运行的入口（例如 .exe、dist/index.html）；要求打包、安装包或 APK 时交付对应 .zip/.7z/.apk/.msi 等安装或压缩产物，并放到 builds/、dist/ 或 release/ 等交付目录。不要申报 tools/、scripts/、SDK 构建工具或测试探针等内部文件，只提交与用户本轮目标对应的最终产物让用户直接验收。末尾单独一行 FILES 后跟改动的相对路径 JSON 数组，例如 FILES ["src/main.ts"]。只有在你完全无法推进（缺少关键上游交付、文件权限或工具不可用，且没有任何可交付进展）时，才在回复开头写 BLOCKED 说明阻塞点、影响和需要的支援；只要完成了部分工作或只剩人工验收、截图、可选本地提交，就按正常交付输出，把未完成项写在遗留里，不要写 BLOCKED。'
   const askRule =
     step.kind === "plan"
-      ? '如果本轮目标存在会显著改变交付成果、工作范围、成本或不可逆操作的重大歧义，且无法从项目文件、现有配置或上下文确定，请不要输出 TASK 或 STAFF，也不要开始分工；只输出一行 ASK 指令（可附简短说明）：ASK {"questions":[{"id":"q1","question":"问题文本","why":"为什么需要确认","options":[{"label":"选项A","detail":"简短说明"},{"label":"选项B","detail":"简短说明"}]}]}。问题 1 到 3 道（最多 5 道），每题 2 到 5 个互斥单选项，用户会看到选择题和自由输入框；不要问能从项目文件或现有上下文直接确定的问题，不要为了确认而确认。明确、低风险或可自行决定细节的任务直接按原流程输出 TASK，不要输出 ASK。若人工意见或目标中已包含用户确认的需求复述，直接据此规划，不要再次 ASK。'
+      ? run.persistent
+        ? PERSISTENT_PLAN_RULE
+        : '如果本轮目标存在会显著改变交付成果、工作范围、成本或不可逆操作的重大歧义，且无法从项目文件、现有配置或上下文确定，请不要输出 TASK 或 STAFF，也不要开始分工；只输出一行 ASK 指令（可附简短说明）：ASK {"questions":[{"id":"q1","question":"问题文本","why":"为什么需要确认","options":[{"label":"选项A","detail":"简短说明"},{"label":"选项B","detail":"简短说明"}]}]}。问题 1 到 3 道（最多 5 道），每题 2 到 5 个互斥单选项，用户会看到选择题和自由输入框；不要问能从项目文件或现有上下文直接确定的问题，不要为了确认而确认。明确、低风险或可自行决定细节的任务直接按原流程输出 TASK，不要输出 ASK。若人工意见或目标中已包含用户确认的需求复述，直接据此规划，不要再次 ASK。'
       : ""
   return [
     mode,
     ...(askRule ? [askRule] : []),
+    ...(run.persistent && step.id === "auto-review" ? [PERSISTENT_REVIEW_RULE] : []),
     ...(policy.localOnly && step.kind === "work"
       ? [
           "优先用专用文件工具。遵守本步指定的自测方式；简单写入只需写入并读取核对一次，核对通过后结束，不重复用 Shell 检查相同事项。遇到失败或复杂改动仍须充分排查、自测。" +
@@ -1283,6 +1304,68 @@ export async function designChatReply(
     })
   for (const note of notes) await s.sendMessage({ roomId: e.roomId, senderKind: "system", text: note })
 }
+async function pausePersistentLimit(
+  s: RoomService,
+  db: RoomStore,
+  roomId: string,
+  run: { id: string; state: string },
+  detail: string,
+  extra: { member?: string | null; step?: number | null } = {},
+) {
+  setRunPause(db, roomId, run.id, "persistent_limit", "持续模式已暂停：需要你决定是否继续", detail, extra)
+  if (run.state === "running") s.pauseRun(run.id)
+  await status(s, roomId, "持续模式已暂停：" + detail)
+}
+async function persistentFailureAttempt(
+  s: RoomService,
+  db: RoomStore,
+  roomId: string,
+  run: { id: string; state: string },
+  signal: string,
+  extra: { member?: string | null; step?: number | null } = {},
+) {
+  const stamp = await persistentWorldStamp(db, roomId)
+  const current = s.getActiveRun(roomId)
+  if (!current || current.id !== run.id || current.state !== "running") return { stop: true, count: 0 }
+  const attempt = recordPersistentAttempt(db, run.id, signal, stamp)
+  if (!attempt.stop) return { stop: false, count: attempt.count }
+  const label = persistentSignalLabel(signal)
+  const detail = `连续 ${attempt.count} 次在「${label}」上未检测到项目文件变化或有效进展，已暂停等待你检查。`
+  setRunPause(db, roomId, run.id, "persistent_stalled", "持续模式已暂停：连续无进展", detail, extra)
+  if (run.state === "running") s.pauseRun(run.id)
+  await status(s, roomId, `持续模式已暂停：连续 ${attempt.count} 次无进展（${label}）。请检查项目与模型输出后手动恢复。`)
+  return { stop: true, count: attempt.count }
+}
+async function persistentRecoveryAttempt(
+  s: RoomService,
+  db: RoomStore,
+  roomId: string,
+  run: { id: string; state: string },
+  signal: string,
+  text: string,
+  extra: { member?: string | null; step?: number | null } = {},
+) {
+  const stall = await persistentFailureAttempt(s, db, roomId, run, signal, extra)
+  if (stall.stop) return false
+  const recoveries = incrementPersistentRecovery(db, run.id)
+  if (recoveries > PERSISTENT_MAX_RECOVERIES) {
+    await pausePersistentLimit(
+      s,
+      db,
+      roomId,
+      run,
+      `本轮已自动恢复 ${PERSISTENT_MAX_RECOVERIES} 次仍在继续失败，已暂停等待你决定。`,
+      extra,
+    )
+    return false
+  }
+  await status(
+    s,
+    roomId,
+    `${text}（持续模式自动处理第 ${stall.count}/${PERSISTENT_STALL_LIMIT} 次，全轮自动恢复 ${recoveries}/${PERSISTENT_MAX_RECOVERIES} 次）`,
+  )
+  return true
+}
 export async function flowReply(
   s: RoomService,
   e: DeliveryEnvelope,
@@ -1293,6 +1376,8 @@ export async function flowReply(
   const db = s.store
   const run = s.getActiveRun(e.roomId)
   if (!run || run.id !== e.metadata.flow || !valid()) return
+  const persistent = !!run.persistent
+  if (persistent && run.state !== "running") return
   const idx = Number(e.metadata.index)
   if (!Number.isInteger(idx) || idx < cursor(db, run.id).idx) return
   if (e.metadata.purpose === "plan" && activeClarification(db, e.roomId)) return
@@ -1330,6 +1415,17 @@ export async function flowReply(
   }
   if (e.metadata.purpose === "plan" && stepDef?.kind === "plan") {
     const asked = extractAsk(text)
+    if (asked.questions.length && persistent) {
+      const note =
+        "持续模式禁止通过 ASK 暂停等待用户。请对非阻断歧义自行选择成熟可逆的默认方案，在共用约定中列出关键假设后直接输出 TASK/STAFF；只有缺少关键凭证、必须改变核心目标、必须删除重要数据或必须提升权限时，才在回复开头输出 BLOCKED 说明。"
+      db.run("INSERT OR REPLACE INTO flow_corrections VALUES(?,?,?,?)", run.id, idx, e.member.id, note)
+      if (!valid()) return
+      await persistentRecoveryAttempt(s, db, e.roomId, run, "ask", "主策尝试提问，已自动要求其自行决策并重新规划。", {
+        member: e.member.id,
+        step: idx,
+      })
+      return
+    }
     if (asked.questions.length) {
       const explanation = clip(asked.text || "我想先确认几个需求问题，确认后再安排分工。", 12000)
       await s.sendMessage({
@@ -1419,6 +1515,19 @@ export async function flowReply(
           note,
           clip(body, 1200),
         )
+        if (persistent) {
+          if (!valid()) return
+          await persistentRecoveryAttempt(
+            s,
+            db,
+            e.roomId,
+            run,
+            "missing_files:" + e.member.id,
+            e.member.name + " · " + note + " 已自动要求修正并重试。",
+            { member: e.member.id, step: idx },
+          )
+          return
+        }
         setRunPause(db, e.roomId, run.id, "missing_files", "未找到申报文件", note, { member: e.member.id, step: idx })
         if (s.getActiveRun(e.roomId)?.state === "running") s.pauseRun(run.id)
         await status(s, e.roomId, e.member.name + " · " + note + " 已暂停，恢复时仅重试未完成会话。")
@@ -1499,7 +1608,14 @@ export async function flowReply(
     const maxRounds = limits(db, e.roomId).reviewRounds ?? 3
     const roundsRow = db.get<{ rounds: number }>("SELECT rounds FROM flow_review_rounds WHERE run=?", run.id)
     const nextRound = (roundsRow?.rounds ?? 0) + 1
-    if (nextRound <= maxRounds) {
+    if (persistent) {
+      const stall = await persistentFailureAttempt(s, db, e.roomId, run, "review", {
+        member: e.member.id,
+        step: idx,
+      })
+      if (stall.stop) return
+    }
+    if (persistent || nextRound <= maxRounds) {
       const specNow = design(db, e.roomId)!.spec
       const autoPlanIdx = specNow.steps.findIndex((item) => item.id === "auto-plan")
       const planIdx = autoPlanIdx >= 0 ? autoPlanIdx : Math.max(0, specNow.steps.findIndex((item) => item.kind === "plan"))
@@ -1532,7 +1648,7 @@ export async function flowReply(
       await status(
         s,
         e.roomId,
-        `最终审查未通过（第 ${nextRound}/${maxRounds} 轮）· ${verdict.summary || "产品未满足用户要求"}。已打回主策重新规划并安排返工。`,
+        `最终审查未通过（第 ${nextRound}${persistent ? " 轮 · 持续模式" : "/" + maxRounds + " 轮"}）· ${verdict.summary || "产品未满足用户要求"}。已打回主策重新规划并安排返工。`,
       )
       return
     }
@@ -1556,6 +1672,19 @@ export async function flowReply(
     const issue = assignmentIssue(design(db, e.roomId)!.spec, idx, body)
     if (issue) {
       db.run("INSERT OR REPLACE INTO flow_corrections VALUES(?,?,?,?)", run.id, idx, e.member.id, clip(issue, 500))
+      if (persistent) {
+        if (!valid()) return
+        await persistentRecoveryAttempt(
+          s,
+          db,
+          e.roomId,
+          run,
+          "plan_incomplete",
+          "派工前发现「" + issue + "」，已自动要求主策修正规划并重新分工。",
+          { member: e.member.id, step: idx },
+        )
+        return
+      }
       setRunPause(db, e.roomId, run.id, "plan_incomplete", "派工前已暂停", issue, {
         member: e.member.id,
         step: idx,
@@ -1594,6 +1723,19 @@ async function dispatch(s: RoomService, id: string) {
   const db = s.store
   const run = s.getActiveRun(id)
   if (!run || run.state !== "running") return
+  if (run.persistent && run.persistentDeadlineAt && Date.now() >= run.persistentDeadlineAt) {
+    s.pauseRun(run.id)
+    setRunPause(
+      db,
+      id,
+      run.id,
+      "persistent_limit",
+      "持续模式已达最长运行时间",
+      "已达到持续模式的安全运行窗口，已暂停等待你检查项目并决定是否继续。",
+    )
+    await status(s, id, "持续模式已达到最长运行时间，已暂停等待你决定。")
+    return
+  }
   if (activeClarification(db, id)) {
     s.pauseRun(run.id)
     return
@@ -1633,8 +1775,20 @@ async function dispatch(s: RoomService, id: string) {
   if (run.usedWakes >= run.maxAutoWakes) {
     if (occupied.size) return
     s.pauseRun(run.id)
-    setRunPause(db, id, run.id, "wake_budget", "已达到本轮调用上限", "自动唤醒次数已用完，恢复时将按当前自动唤醒预算追加后继续。")
-    await status(s, id, "已达到本轮调用上限，手动追加预算后再继续。")
+    if (run.persistent) {
+      setRunPause(
+        db,
+        id,
+        run.id,
+        "persistent_limit",
+        "持续模式已达到安全调用上限",
+        `本轮已达到 ${run.maxAutoWakes} 次安全调用上限，已暂停等待你决定是否追加额度后继续。`,
+      )
+      await status(s, id, "持续模式已达到安全调用上限，已暂停等待你决定是否追加。")
+    } else {
+      setRunPause(db, id, run.id, "wake_budget", "已达到本轮调用上限", "自动唤醒次数已用完，恢复时将按当前自动唤醒预算追加后继续。")
+      await status(s, id, "已达到本轮调用上限，手动追加预算后再继续。")
+    }
     return
   }
   let slots = Math.min(
@@ -1694,15 +1848,27 @@ export async function launchFlow(s: RoomService, id: string, goal: string, revis
   const spec = normalize(raw, true)
   const total = spec.steps.reduce((n, step) => n + targets(spec, step).length, 0)
   const hasReview = spec.steps.some((step) => step.id === "auto-review")
+  const persistent = rules.persistent === true
   const reviewRounds = Math.min(12, Math.max(1, rules.reviewRounds ?? 3))
   const autoBudget = Math.min(1000, Math.max(total * (hasReview ? 1 + reviewRounds : 1), 100))
   const customBudget = Number(rules.wakeBudget ?? 0)
-  const budget = Number.isInteger(customBudget) && customBudget >= 30 ? Math.min(1000, customBudget) : autoBudget
+  const budget = persistent
+    ? PERSISTENT_SAFETY_CALLS
+    : Number.isInteger(customBudget) && customBudget >= 30
+      ? Math.min(1000, customBudget)
+      : autoBudget
+  const hoursRaw = Number(rules.persistentHours ?? PERSISTENT_DEFAULT_HOURS)
+  const persistentHours = Number.isInteger(hoursRaw)
+    ? Math.min(PERSISTENT_MAX_HOURS, Math.max(PERSISTENT_MIN_HOURS, hoursRaw))
+    : PERSISTENT_DEFAULT_HOURS
+  const persistentDeadlineAt = persistent ? Date.now() + persistentHours * 3600000 : 0
   const run = s.store.transaction(() => {
     const started = s.startRun(id, goal, {
       maxAutoWakes: budget,
       maxChainWakes: budget,
       maxConcurrentWakes: rules.parallel,
+      persistent,
+      persistentDeadlineAt,
     })
     s.store.run("INSERT INTO flow_runs(run,note) VALUES(?,?)", started.id, clip(note, 24000))
     if (clarifyId) {
@@ -1723,6 +1889,14 @@ export async function launchFlow(s: RoomService, id: string, goal: string, revis
     return started
   })
   await s.sendMessage({ roomId: id, senderKind: "human", passive: true, text: "启动流程 · " + goal })
+  if (persistent)
+    await s.sendMessage({
+      roomId: id,
+      senderKind: "system",
+      text:
+        `持续模式已启动：最长运行 ${persistentHours} 小时，安全调用上限 ${PERSISTENT_SAFETY_CALLS} 次；` +
+        `每轮自动唤醒与最终审查轮数不再受限，但连续 ${PERSISTENT_STALL_LIMIT} 次无进展、永久性错误或自动恢复 ${PERSISTENT_MAX_RECOVERIES} 次后会暂停。最终交付验收与流程中的人工确认点仍需你确认。`,
+    })
   await pump(s, id)
 }
 export async function confirmFlow(s: RoomService, id: string, p: Record<string, any>) {
@@ -1775,6 +1949,7 @@ export async function confirmFlow(s: RoomService, id: string, p: Record<string, 
     )
     db.run("UPDATE runs SET state=?,updated_at=? WHERE id=?", done ? "completed" : "running", Date.now(), run.id)
   })
+  if (run.persistent) resetPersistentStall(db, run.id)
   await s.sendMessage({
     roomId: id,
     senderKind: "human",
