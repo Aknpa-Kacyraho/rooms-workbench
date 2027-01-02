@@ -1421,8 +1421,10 @@ export class Workbench implements AgentAdapter {
     }
     walk(root, "", 0)
     const asksApk = /\bapk\b|android|安卓/i.test(objective)
-    const asksArchive = /\bzip\b|打包|压缩|归档|发布包|分发包|\b7z\b|\brar\b|tar\.gz/i.test(objective)
+    const asksArchiveExplicit = /\bzip\b|压缩|归档|发布包|分发包|\b7z\b|\brar\b|tar\.gz/i.test(objective)
+    const asksArchive = asksArchiveExplicit || /打包/i.test(objective)
     const asksInstaller = /安装包|安装程序|可安装|installer|setup|\bmsi\b/i.test(objective)
+    const asksDesktop = /\bexe\b|桌面|电脑端|电脑版|电脑客户端|\bdesktop\b|\bwindows\b|\bwin(?:32|64|x64)\b|可执行文件/i.test(objective)
     const categoryOf = (x: (typeof found)[number]) => {
       if (x.kind === "apk") return "apk"
       if (["zip", "7z", "rar", "tgz", "tar.gz"].includes(x.kind)) return "archive"
@@ -1461,7 +1463,7 @@ export class Workbench implements AgentAdapter {
       } else if (category === "apk") score += asksApk ? 520 : 60
       else if (category === "archive") score += asksArchive ? 430 : 120
       else if (category === "installer") score += asksInstaller ? 420 : asksArchive ? 200 : 120
-      else if (category === "exe") score += asksApk ? 80 : asksArchive ? 120 : 340
+      else if (category === "exe") score += asksDesktop ? 520 : asksApk ? 80 : asksArchive ? 120 : 340
       else if (category === "html") score += asksApk || asksArchive ? 40 : /^index\.html?$/i.test(basename(x.full)) ? 320 : 200
       else score += 50
       if (!lower.includes("/")) score += 60
@@ -1474,44 +1476,72 @@ export class Workbench implements AgentAdapter {
       score += Math.max(0, 30 - x.depth * 5)
       return { ...x, category, score, version: versionOf(basename(x.full)) }
     })
-    const categories: string[] = []
+    const explicit: string[] = []
     if (hasObjective) {
-      if (asksApk) categories.push("apk")
-      if (asksInstaller) categories.push("installer")
-      if (asksArchive) categories.push("archive")
-      if (!asksApk && !asksArchive && !asksInstaller) categories.push("exe", "html")
-      const fallback = asksApk ? ["installer", "archive", "exe", "html", "script"] : asksInstaller ? ["archive", "exe", "html", "apk", "script"] : asksArchive ? ["installer", "exe", "html", "apk", "script"] : ["html", "archive", "installer", "apk", "script"]
-      for (const category of fallback) if (!categories.includes(category)) categories.push(category)
+      if (asksApk) explicit.push("apk")
+      if (asksInstaller) explicit.push("installer")
+      if (asksArchiveExplicit || (asksArchive && !asksApk && !asksInstaller && !asksDesktop)) explicit.push("archive")
+      if (asksDesktop) explicit.push("exe")
     }
+    const legacy = asksApk
+      ? ["apk", "installer", "archive", "exe", "html", "script"]
+      : asksInstaller
+        ? ["installer", "archive", "exe", "html", "apk", "script"]
+        : asksArchive
+          ? ["archive", "installer", "exe", "html", "apk", "script"]
+          : ["exe", "html", "archive", "installer", "apk", "script"]
+    const effective = explicit.filter((category) => scored.some((x) => x.category === category))
+    if (
+      hasObjective &&
+      asksDesktop &&
+      !effective.includes("exe") &&
+      !effective.includes("installer") &&
+      scored.some((x) => x.category === "installer")
+    )
+      effective.push("installer")
     let pool = scored
     if (hasObjective) {
-      for (const category of categories) {
-        const list = scored.filter((x) => x.category === category)
-        if (list.length) {
-          pool = list
-          break
-        }
+      if (effective.length) pool = scored.filter((x) => effective.includes(x.category))
+      else {
+        const category = legacy.find((item) => scored.some((x) => x.category === item))
+        if (category) pool = scored.filter((x) => x.category === category)
       }
     }
     const stripVersion = (name: string) => name.replace(/[-_ ]v?\d+(?:\.\d+){1,3}(?=[-_. ]|$)/gi, "")
+    const rank = (a: (typeof scored)[number], b: (typeof scored)[number]) =>
+      b.score - a.score || cmpVersion(b.version, a.version) || b.mtime - a.mtime
     const groups = new Map<string, (typeof pool)[number]>()
     for (const item of pool) {
       const base = basename(item.full).toLowerCase()
       const key =
         item.category === "html" || item.category === "script" ? item.path.toLowerCase() : item.category + ":" + stripVersion(base)
       const prev = groups.get(key)
-      if (
-        !prev ||
-        item.score > prev.score ||
-        (item.score === prev.score &&
-          (cmpVersion(item.version, prev.version) > 0 || (cmpVersion(item.version, prev.version) === 0 && item.mtime > prev.mtime)))
-      )
-        groups.set(key, item)
+      if (!prev || rank(item, prev) < 0) groups.set(key, item)
     }
-    return [...groups.values()]
-      .sort((a, b) => b.score - a.score || cmpVersion(b.version, a.version) || b.mtime - a.mtime)
-      .slice(0, hasObjective ? 4 : 20)
-      .map((x) => ({ path: x.path, full: x.full, kind: x.kind, size: x.size, mtime: Math.round(x.mtime) }))
+    const ranked = [...groups.values()].sort(rank)
+    const picked = ranked.slice(0, hasObjective ? 4 : 20)
+    if (hasObjective && effective.length > 1) {
+      for (const category of effective) {
+        if (picked.some((x) => x.category === category)) continue
+        const best = ranked.find((x) => x.category === category)
+        if (!best) continue
+        let replace = -1
+        for (let i = picked.length - 1; i >= 0; i--)
+          if (!effective.includes(picked[i].category)) {
+            replace = i
+            break
+          }
+        if (replace < 0)
+          for (let i = picked.length - 1; i >= 0; i--)
+            if (picked.filter((x) => x.category === picked[i].category).length > 1) {
+              replace = i
+              break
+            }
+        if (replace >= 0) picked[replace] = best
+      }
+      picked.sort(rank)
+    }
+    return picked.map((x) => ({ path: x.path, full: x.full, kind: x.kind, size: x.size, mtime: Math.round(x.mtime) }))
   }
   private async startFlowFromChat(id: string, goal: string, note = "", clarifyId = "") {
     const s = this.service

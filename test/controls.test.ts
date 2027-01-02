@@ -306,6 +306,55 @@ test("验收文件按本轮目标筛选最终产物，排除工具与 SDK 并保
   assert.deepEqual(await setGoal("先规划一下"), ["builds/windows/Game.exe"])
 })
 
+test("多端目标同时列出桌面 exe 与安卓 apk，只要求 exe 时不混入 apk", async (t) => {
+  const f = await fixture(t)
+  mkdirSync(join(f.project, "desktop"), { recursive: true })
+  mkdirSync(join(f.project, "android", "dist"), { recursive: true })
+  mkdirSync(join(f.project, "android", "app", "build", "outputs", "apk", "release"), { recursive: true })
+  writeFileSync(join(f.project, "desktop", "Game.exe"), Buffer.alloc(128 * 1024))
+  writeFileSync(join(f.project, "android", "dist", "game-android.apk"), Buffer.alloc(64 * 1024))
+  writeFileSync(join(f.project, "android", "app", "build", "outputs", "apk", "release", "app-release.apk"), Buffer.alloc(64 * 1024))
+  await f.start()
+  const run = f.detail().run!
+  const setGoal = async (goal: string) => {
+    f.app().store.run("UPDATE runs SET objective=? WHERE id=?", goal, run.id)
+    return ((await f.act("listDeliverables")) as any).items.map((x: any) => x.path)
+  }
+  const both = await setGoal("修复载具炮手偏移，重新构建 game/dist、发布桌面端与安卓端确保三端同源")
+  assert.deepEqual(new Set(both), new Set(["desktop/Game.exe", "android/dist/game-android.apk", "android/app/build/outputs/apk/release/app-release.apk"]))
+  assert.deepEqual(await setGoal("只重新发布 Windows 桌面端 exe"), ["desktop/Game.exe"])
+  const apkOnly = await setGoal("重新构建并发布安卓 apk")
+  assert.ok(apkOnly.includes("android/dist/game-android.apk"))
+  assert.ok(!apkOnly.includes("desktop/Game.exe"))
+})
+
+test("只要求桌面端且仅有安装程序时回退列出 setup exe", async (t) => {
+  const f = await fixture(t)
+  mkdirSync(join(f.project, "builds"), { recursive: true })
+  writeFileSync(join(f.project, "builds", "Game-Setup.exe"), Buffer.alloc(128 * 1024))
+  await f.start()
+  const run = f.detail().run!
+  f.app().store.run("UPDATE runs SET objective=? WHERE id=?", "重新发布 Windows 桌面端", run.id)
+  const paths = ((await f.act("listDeliverables")) as any).items.map((x: any) => x.path)
+  assert.deepEqual(paths, ["builds/Game-Setup.exe"])
+})
+
+test("多个安装包变体占满名额时桌面目标仍保留 exe", async (t) => {
+  const f = await fixture(t)
+  mkdirSync(join(f.project, "desktop"), { recursive: true })
+  mkdirSync(join(f.project, "android", "dist"), { recursive: true })
+  writeFileSync(join(f.project, "desktop", "Game.exe"), Buffer.alloc(128 * 1024))
+  for (const name of ["game-arm64.apk", "game-x86.apk", "game-debug.apk", "game-release.apk", "game-universal.apk"])
+    writeFileSync(join(f.project, "android", "dist", name), Buffer.alloc(64 * 1024))
+  await f.start()
+  const run = f.detail().run!
+  f.app().store.run("UPDATE runs SET objective=? WHERE id=?", "提交桌面端与安卓端的可验收版本", run.id)
+  const paths = ((await f.act("listDeliverables")) as any).items.map((x: any) => x.path)
+  assert.equal(paths.length, 4)
+  assert.ok(paths.includes("desktop/Game.exe"))
+  assert.ok(paths.some((x: string) => x.endsWith(".apk")))
+})
+
 test("单轮超时默认 120 分钟并可在运行设置调整", async (t) => {
   const f = await fixture(t)
   assert.equal(f.detail().controls.settings.timeout, 120)
