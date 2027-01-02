@@ -211,6 +211,18 @@ test("所有滚动区使用统一细圆角滚动条并去掉系统箭头", () =>
   assert.match(read("web/i18n-main.js"), /压缩聊天记录/)
 })
 
+test("设计器自动编排按钮、系统步骤识别与岗位增补提示已接线", () => {
+  const studioSource = read("web/studio.js")
+  assert.match(studioSource, /b\("auto",/)
+  assert.match(studioSource, /autoSteps\(spec, reviewerEnabled\)/)
+  assert.match(studioSource, /const isAuto = \(s\) =>[\s\S]*?auto-integrate[\s\S]*?auto-final-qa[\s\S]*?auto-review/)
+  assert.match(read("web/i18n-studio.js"), /当前为自动编排/)
+  assert.match(read("web/i18n-errors.js"), /最多 12 步/)
+  assert.match(read("src/workflow-ai.ts"), /workflowRepairPrompt/)
+  assert.match(read("src/workbench.ts"), /workflowRepairPrompt/)
+  assert.match(read("src/flow.ts"), /增岗提示/)
+})
+
 test("面板刷新与设计器编辑保留滚动位置", () => {
   assert.match(app, /const top = e\.scrollTop[\s\S]*?e\.innerHTML = v[\s\S]*?if \(top\) e\.scrollTop = top/)
   assert.match(app, /const bodyTop = body\?\.scrollTop \|\| 0/)

@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import type { Blueprint } from "../src/blueprint.ts"
 import { TurnTimeoutError, type CliInput } from "../src/cli.ts"
 import { buildGeneratedFlow } from "../src/workflow-ai.ts"
-import { FINAL_QA_INSTRUCTION, REVIEWER_INSTRUCTION } from "../src/flow.ts"
+import { FINAL_QA_INSTRUCTION, REVIEWER_INSTRUCTION, ensureStaffingSteps } from "../src/flow.ts"
 import { Workbench } from "../src/workbench.ts"
 import { saveApiProviders } from "../src/api.ts"
 import { tmpdir } from "./temp.ts"
@@ -1332,4 +1332,114 @@ test("启动前检查识别已配置的 API 接入而不误报工具缺失", asy
   const preflight = await app.action({ op: "preflight", room })
   const tools = preflight.checks.find((item: any) => item.id === "tools")
   assert.equal(tools.level, "ok")
+})
+
+test("STAFF 按岗位名复用已有岗位，为未绑定会话的岗位补齐会话，并提示无效工具配置", async (t) => {
+  const spec = team(1)
+  spec.roles.push({ id: "checker", name: "检查员", department: "", duty: "独立核对结果", parent: "lead" })
+  const f = await setup(t, spec, async ({ context }) => {
+    if (context.环节 === "规划")
+      return [
+        'STAFF {"name":"检查员","duty":"新的核对职责","reason":"缺少核对","runtime":"missing-tool"}',
+        'STAFF {"name":"研发","duty":"复用职责","reason":"不要重复建岗"}',
+        'TASK {"to":"开发0","text":"负责实现"}',
+        'TASK {"to":"检查员","text":"负责核对"}',
+      ].join("\n")
+    return context.环节 + "完成"
+  })
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "waiting_decision")
+  const after = f.flow().spec
+  assert.equal(after.roles.filter((role) => role.name === "检查员").length, 1)
+  assert.equal(after.roles.filter((role) => role.name === "研发").length, 1)
+  assert.equal(after.roles.find((role) => role.name === "检查员")?.duty, "独立核对结果")
+  const checkerSession = after.sessions.find((seat) => seat.name === "检查员")!
+  assert.ok(checkerSession?.profile)
+  assert.equal(after.profiles.find((profile) => profile.id === checkerSession.profile)?.runtime, "deepseek-harness")
+  assert.ok(after.steps.find((step) => step.name === "实现")!.roles.includes("checker"))
+  const checkerCall = f.calls.find((call) => call.context.会话 === "检查员")!
+  assert.match(checkerCall.context.材料[0].摘要, /负责核对/)
+  const snap = (await f.act("state")) as any
+  assert.ok(snap.detail.messages.some((m: any) => m.text.includes("增岗提示：") && m.text.includes("已沿用主策配置")))
+})
+
+test("Manager 主骨架中 STAFF 新增的 QA 岗位只进入最终复验", async (t) => {
+  const base = { ...team(1), steps: [] }
+  const skeleton = buildGeneratedFlow(
+    base,
+    [
+      { id: "wf_1111111111111111", name: "执行计划", kind: "plan", roles: ["lead"], instruction: "计划", input: "goal" },
+      { id: "wf_2222222222222222", name: "并行实施", kind: "work", roles: ["dev"], instruction: "实施", input: "all", dependsOn: ["wf_1111111111111111"] },
+    ],
+    "lead",
+  )
+  const f = await setup(t, { ...base, steps: skeleton }, async ({ context }) => {
+    if (context.环节 === "执行计划")
+      return 'TASK {"to":"开发0","text":"实现功能"}\nSTAFF {"name":"质检员","duty":"独立测试与质量审计","reason":"需要独立复验"}'
+    return context.环节 + "完成"
+  })
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "waiting_decision")
+  const spec = f.flow().spec
+  const qaRole = spec.roles.find((role) => role.name === "质检员")!
+  assert.ok(qaRole)
+  assert.ok(!spec.steps.find((step) => step.name === "并行实施")!.roles.includes(qaRole.id))
+  assert.deepEqual(spec.steps.find((step) => step.name === "最终复验")!.roles, [qaRole.id])
+  const calls = f.calls.map((call) => call.context.环节 + "/" + call.context.会话)
+  assert.ok(!calls.includes("并行实施/质检员"))
+  assert.ok(calls.includes("最终复验/质检员"))
+  assert.ok(!f.calls.some((call) => call.context.环节 === "最终复验" && call.context.会话 === "规划人"))
+})
+
+test("自动编排的规划步骤缺少 TASK 时暂停并提示缺失会话", async (t) => {
+  const spec = team(1)
+  spec.steps = [
+    { id: "auto-plan", name: "制定方案", kind: "plan", roles: ["lead"], instruction: "", input: "goal" },
+    { id: "auto-gate", name: "交付验收", kind: "gate", roles: [], instruction: "", input: "previous" },
+  ]
+  let plans = 0
+  const f = await setup(t, spec, async ({ context }) => {
+    if (context.环节 === "制定方案")
+      return ++plans === 1
+        ? "共用约定：先实现。"
+        : '共用约定：先实现。\nTASK {"to":"开发0","text":"实现并自测"}'
+    return context.环节 + "完成"
+  })
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "paused")
+  assert.equal(f.calls.length, 1)
+  await f.act("resume")
+  await f.idle()
+  assert.equal(f.run()?.state, "waiting_decision")
+  assert.match(f.calls[1].context.分工纠正 ?? "", /缺少分工 开发0/)
+})
+
+test("重复批量 STAFF 会顺延编号而不是叠加后缀", async (t) => {
+  const f = await setup(t, team(1), async ({ input }) => {
+    if (input.prompt.includes("新增岗位")) return 'STAFF {"name":"Worker","duty":"辅助开发","reason":"补人手","count":2}'
+    return "已处理"
+  })
+  const owner = f.flow().seats.find((x) => x.sid === "owner")!.member
+  await f.act("send", { target: owner, text: "我要新增岗位" })
+  await f.idle()
+  await f.act("send", { target: owner, text: "再来两个新增岗位" })
+  await f.idle()
+  const names = f.flow().spec.sessions.map((seat) => seat.name).filter((name) => name.startsWith("Worker"))
+  assert.deepEqual(names.sort(), ["Worker 1", "Worker 2", "Worker 3", "Worker 4"])
+  assert.equal(f.flow().spec.roles.filter((role) => role.name.startsWith("Worker")).length, 4)
+})
+
+test("自动编排把顶层 QA 岗位与执行岗位分开并避免重复更新", () => {
+  const spec = team(1)
+  spec.roles.push({ id: "qa-root", name: "质量验收", department: "", duty: "质量验收与回归测试", parent: null })
+  spec.sessions.push({ id: "qa0", name: "质量验收", role: "qa-root", profile: "cx" })
+  spec.steps = [{ id: "auto-plan", name: "制定方案", kind: "plan", roles: ["lead"], instruction: "", input: "goal" }]
+  assert.equal(ensureStaffingSteps(spec, false), true)
+  assert.deepEqual(spec.steps.find((step) => step.kind === "plan")?.roles, ["lead"])
+  assert.deepEqual(spec.steps.find((step) => step.name === "最终复验")?.roles, ["qa-root"])
+  assert.ok(!spec.steps.find((step) => step.name === "分工执行")!.roles.includes("qa-root"))
+  assert.equal(ensureStaffingSteps(spec, false), false)
 })

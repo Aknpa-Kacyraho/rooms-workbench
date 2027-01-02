@@ -1,8 +1,9 @@
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { test } from "node:test"
 import { normalize, type Blueprint } from "../src/blueprint.ts"
+import { ensureStaffingSteps } from "../src/flow.ts"
 import { Workbench } from "../src/workbench.ts"
 import {
   SKELETON_PLAN_INSTRUCTION,
@@ -204,6 +205,37 @@ test("主骨架生成：仅基于岗位职责，强制规划步骤与可复用�
   assert.equal(cleaned.length, 1)
   assert.deepEqual(cleaned[0].roles, ["ui"])
 
+  // dependsOn 写「执行计划」时可映射到名称不同的规划步骤；summary 的 goal 输入回退为 all
+  const aliased = parseManagerWorkflow(
+    JSON.stringify({
+      steps: [
+        { name: "制定方案", kind: "plan", roles: ["主策"], instruction: "" },
+        { name: "实施", kind: "work", roles: ["前端"], instruction: "实施", dependsOn: ["执行计划"] },
+        { name: "汇总", kind: "summary", roles: ["主策"], instruction: "汇总", input: "goal", dependsOn: ["实施"] },
+      ],
+    }),
+    spec,
+  )
+  assert.deepEqual(aliased[1].dependsOn, [aliased[0].id])
+  const aliasedFull = buildGeneratedFlow(spec, aliased, manager!.role.id)
+  assert.equal(aliasedFull.find((step) => step.name === "汇总")?.input, "all")
+  assert.match(buildWorkflowPrompt(spec, manager!), /2–12 步/)
+  assert.throws(
+    () =>
+      parseManagerWorkflow(
+        JSON.stringify({
+          steps: Array.from({ length: 13 }, (_, i) => ({
+            name: "阶段" + (i + 1),
+            kind: "work",
+            roles: ["前端"],
+            instruction: "实施",
+          })),
+        }),
+        spec,
+      ),
+    /最多 12 步/,
+  )
+
   // 多顶层岗位时仍追加系统步骤，集成构建应交给主策而不是排在最前的 QA/其他顶层岗位
   const multi = teamSpec()
   multi.roles.unshift({ id: "qa-root", name: "测试验收", department: "", duty: "质量验收", parent: null })
@@ -312,4 +344,80 @@ test("工作台生成可复用主骨架并可创建自定义流程房间", async
     await app.close()
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
+})
+
+test("主策输出无效时带错误与原输出自动重试一次", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wf-repair-"))
+  const project = join(dir, "project")
+  mkdirSync(project)
+  const prompts: string[] = []
+  const app = await Workbench.open(dir, project, async (input) => {
+    prompts.push(input.prompt)
+    return {
+      session: "gen-session",
+      text:
+        prompts.length === 1
+          ? "抱歉，我先解释一下思路，这不是 JSON。"
+          : JSON.stringify({
+              steps: [
+                { name: "执行计划", kind: "plan", roles: ["主策"], instruction: "" },
+                { name: "界面实现", kind: "work", roles: ["前端"], instruction: "实现界面并自测", input: "all", dependsOn: ["执行计划"] },
+              ],
+            }),
+    }
+  })
+  try {
+    const result = await app.action({ op: "generateWorkflow", spec: teamSpec() })
+    assert.equal(prompts.length, 2)
+    assert.match(prompts[1], /上一次输出未通过校验/)
+    assert.match(prompts[1], /主策没有返回可解析/)
+    assert.match(prompts[1], /抱歉，我先解释一下思路/)
+    assert.equal(result.steps[0].kind, "plan")
+    assert.equal(result.steps[1].name, "界面实现")
+    assert.deepEqual(result.steps.map((step: any) => step.name).slice(-3), ["集成构建", "最终复验", "交付验收"])
+  } finally {
+    await app.close()
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+test("自动编排前端步骤与后端重建保持同构，并识别系统步骤为自动流程", async () => {
+  const studio = readFileSync(new URL("../web/studio.js", import.meta.url), "utf8")
+  const start = studio.indexOf("function autoSteps(")
+  const end = studio.indexOf("function exampleTeam(", start)
+  assert.ok(start >= 0 && end > start)
+  const front = new Function("uiLanguage", studio.slice(start, end) + "\nreturn autoSteps;")(
+    { translate: (value: string) => value },
+  ) as (spec: Blueprint, reviewer?: boolean) => Blueprint["steps"]
+  const source = teamSpec()
+  source.roles.push(
+    { id: "lead2", name: "技术组长", department: "研发", duty: "协调前后端并汇总", parent: "lead" },
+    { id: "ui2", name: "客户端", department: "研发", duty: "实现客户端", parent: "lead2" },
+    { id: "api2", name: "服务端", department: "研发", duty: "实现服务端", parent: "lead2" },
+  )
+  source.profiles.push({ id: "p-extra", runtime: "opencode", model: "", effort: "" })
+  source.sessions.push(
+    { id: "s-lead2", name: "技术组长", role: "lead2", profile: "p-extra" },
+    { id: "s-ui2", name: "客户端", role: "ui2", profile: "p-extra" },
+    { id: "s-api2", name: "服务端", role: "api2", profile: "p-extra" },
+  )
+  const shape = (steps: Blueprint["steps"]) =>
+    steps.map((step) => ({
+      id: step.id,
+      name: step.name,
+      kind: step.kind,
+      roles: step.roles,
+      input: step.input,
+      ...(step.dependsOn ? { dependsOn: step.dependsOn } : {}),
+    }))
+  for (const reviewer of [false, true]) {
+    const backend = structuredClone(source)
+    backend.steps = [
+      { id: "auto-plan", name: "制定方案", kind: "plan", roles: ["lead"], instruction: "", input: "goal" },
+    ]
+    assert.equal(ensureStaffingSteps(backend, reviewer), true)
+    assert.deepEqual(shape(front(source, reviewer)), shape(backend.steps))
+    assert.equal(ensureStaffingSteps(backend, reviewer), false)
+  }
+  assert.match(studio, /const isAuto = \(s\) =>[\s\S]*?auto-integrate[\s\S]*?auto-final-qa[\s\S]*?auto-review/)
 })

@@ -347,4 +347,12 @@ window.roomsEnglish.push([
   ["主策没有返回有效的工作流程主骨架","The Manager did not return a valid workflow skeleton"],
   ["主策已生成 {0} 步工作流程主骨架","Manager generated a {0}-step workflow skeleton"],
   ["启动后主策会先读取最新项目现状与本轮目标，自动生成本轮执行计划并给各岗位分配 TASK；执行计划不会改动主骨架。","After starting, the Manager first reads the latest project state and this run's goal, then generates the run execution plan and TASKs for each role without changing the skeleton."],
+  ["自动编排中","Auto-planning"],
+  ["当前为自动编排：按岗位层级自动生成步骤（含集成构建、最终复验与交付验收），增删岗位会自动更新；修改任何步骤后转为自定义流程。也可以改用 Manager 生成主骨架。","Auto-planning is on: steps are generated from the role hierarchy (including integration build, final verification and acceptance). Adding or removing roles updates them automatically; editing any step switches to a custom workflow. You can also generate a reusable main skeleton with the Manager."],
+  ["转为自动编排？","Switch to auto-planning?"],
+  ["当前自定义步骤会被替换。自动编排按岗位层级生成：顶层岗位负责制定方案，非顶层执行岗位分工执行，有两名及以上直属执行岗的中层负责汇总；随后自动追加集成构建、最终复验（开启最终审查官时含最终审查），最后由你验收；测试/QA 岗位只参与最终复验，审查官只参与最终审查。","Your custom steps will be replaced. Auto-planning builds steps from the role hierarchy: top-level roles make the plan, non-top-level execution roles run the work, and managers with at least two direct execution reports summarize; integration build and final verification are appended (plus final review when the reviewer is enabled), then you review the delivery. QA roles only take part in final verification and the reviewer only in final review."],
+  ["转为自动编排","Switch to auto-planning"],
+  ["检查各岗位交付是否已进入最终产物，重新构建或打包最终产物并记录路径、大小和验证结果。","Check that every role's delivery is part of the final product, rebuild or package it, and record its path, size and verification results."],
+  ["针对集成构建后的最终产物重新执行独立验收，报告逐项结果、缺陷与风险。","Independently verify the final product after the integration build and report item-by-item results, defects and risks."],
+  ["独立审查最终产物是否符合用户需求与验收标准；不通过时打回主策安排返工。","Independently review whether the final product meets the user's requirements and acceptance criteria; send it back to the Manager for rework when it does not pass."],
 ])

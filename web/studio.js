@@ -2,10 +2,18 @@ const phaseNames = { plan: "规划", work: "执行", summary: "汇总", gate: "�
 const pick = (id, text, chosen) => `<option value="${esc(id)}" ${id === chosen ? "selected" : ""}>${esc(text)}</option>`
 const newId = () => crypto.randomUUID()
 const blankSpec = () => ({ roles: [], sessions: [], profiles: [], steps: [] })
-function autoSteps(spec) {
+function autoSteps(spec, reviewer = false) {
   const staffed = spec.roles.filter((r) => spec.sessions.some((s) => s.role === r.id && s.profile))
-  const roots = staffed.filter((r) => !r.parent),
-    rest = staffed.filter((r) => r.parent)
+  const isReviewer = (r) => r.name === "审查官" || /^独立审查官/.test((r.duty || "").trim())
+  const isQa = (r) =>
+    /测试|质量|QA|质检/i.test(r.name) ||
+    /^(QA|测试|质量)/i.test((r.duty || "").trim()) ||
+    /独立测试|质量审计|回归测试|验收报告/.test(r.duty || "")
+  const reviewers = staffed.filter(isReviewer)
+  const qaRoles = staffed.filter((r) => !isReviewer(r) && isQa(r))
+  const exec = staffed.filter((r) => !isReviewer(r) && !isQa(r))
+  const roots = exec.filter((r) => !r.parent),
+    rest = exec.filter((r) => r.parent)
   const result = []
   const put = (name, kind, group) =>
     result.push({
@@ -20,12 +28,12 @@ function autoSteps(spec) {
   if (rest.length) put("分工执行", "work", rest)
   const groups = new Map()
   for (const leader of rest) {
-    if (staffed.filter((r) => r.parent === leader.id).length < 2) continue
+    if (rest.filter((r) => r.parent === leader.id).length < 2) continue
     let depth = 0,
       p = leader
     while (p.parent) {
       depth++
-      p = spec.roles.find((r) => r.id === p.parent)
+      p = spec.roles.find((r) => r.id === p.parent) || { parent: null }
     }
     if (!groups.has(depth)) groups.set(depth, [])
     groups.get(depth).push(leader.id)
@@ -40,7 +48,41 @@ function autoSteps(spec) {
       input: "all",
     })
   }
-  if (result.length) put("交付验收", "gate", [])
+  if (!result.length) return []
+  if (rest.length) {
+    const integrator = roots[0] || rest[0]
+    const qa = qaRoles.filter((r) => r.id !== integrator.id)
+    const depend = result.filter((step) => step.kind !== "plan").map((step) => step.id)
+    result.push({
+      id: "auto-integrate",
+      name: uiLanguage.translate("集成构建"),
+      kind: "work",
+      roles: [integrator.id],
+      instruction: uiLanguage.translate("检查各岗位交付是否已进入最终产物，重新构建或打包最终产物并记录路径、大小和验证结果。"),
+      input: "previous",
+      ...(depend.length ? { dependsOn: depend } : {}),
+    })
+    result.push({
+      id: "auto-final-qa",
+      name: uiLanguage.translate("最终复验"),
+      kind: "work",
+      roles: (qa.length ? qa : [integrator]).map((r) => r.id),
+      instruction: uiLanguage.translate("针对集成构建后的最终产物重新执行独立验收，报告逐项结果、缺陷与风险。"),
+      input: "all",
+      dependsOn: ["auto-integrate"],
+    })
+    if (reviewer && reviewers.length)
+      result.push({
+        id: "auto-review",
+        name: uiLanguage.translate("最终审查"),
+        kind: "work",
+        roles: reviewers.map((r) => r.id),
+        instruction: uiLanguage.translate("独立审查最终产物是否符合用户需求与验收标准；不通过时打回主策安排返工。"),
+        input: "all",
+        dependsOn: ["auto-final-qa"],
+      })
+  }
+  result.push({ id: "auto-gate", name: uiLanguage.translate("交付验收"), kind: "gate", roles: [], instruction: "", input: "previous" })
   return result
 }
 function exampleTeam(mixed) {
@@ -100,7 +142,10 @@ function exampleTeam(mixed) {
   return spec
 }
 
-const isAuto = (s) => s.id === "auto-" + s.kind || (s.kind === "summary" && /^auto-summary-\d+$/.test(s.id))
+const isAuto = (s) =>
+  s.id === "auto-" + s.kind ||
+  (s.kind === "summary" && /^auto-summary-\d+$/.test(s.id)) ||
+  ["auto-integrate", "auto-final-qa", "auto-review"].includes(s.id)
 async function studio(edit = false, gallery = false, proposal = null) {
   const initial = edit ? d.flow : null
   const roomId = room
@@ -111,6 +156,7 @@ async function studio(edit = false, gallery = false, proposal = null) {
   const jobsActive = !!d.jobs.length
   const clarifyActive = !!d.clarification
   const lock = edit && !!(runActive || archived || jobsActive || clarifyActive)
+  const reviewerEnabled = edit && d?.controls?.settings?.reviewer === true
   const lockMessage = archived
     ? "只读预览：房间已归档。请先恢复房间并结束本轮流程后再保存团队；也可以先「保存模板」。"
     : clarifyActive
@@ -263,7 +309,7 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
   }
   function sync() {
     root.dataset.dirty = String(dirty)
-    if (auto) spec.steps = autoSteps(spec)
+    if (auto) spec.steps = autoSteps(spec, reviewerEnabled)
     $("#st-info").textContent =
       spec.roles.length + " 个岗位　·　" + spec.sessions.length + " 个会话　·　" + spec.steps.length + " 个步骤"
     const managedFlow = !auto && spec.steps.some((step) => /^wf_/.test(step.id))
@@ -617,8 +663,14 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
       return
     }
     const steps = view === "steps"
+    const autoAction = auto
+      ? `<span class="badge">${icon("users", 12)} ${esc(uiLanguage.translate("自动编排中"))}</span>`
+      : lock
+        ? `<button type="button" class="st-line" disabled>${icon("users", 14)} ${esc(uiLanguage.translate("自动编排"))}</button>`
+        : b("auto", icon("users", 14) + " " + esc(uiLanguage.translate("自动编排")), "", "st-line")
     const action = steps
-      ? (lock
+      ? autoAction +
+        (lock
           ? `<button type="button" class="st-line" disabled>${icon("spark", 14)} Manager 生成主骨架</button>`
           : b("aiWorkflow", icon("spark", 14) + " Manager 生成主骨架", "", "st-line")) +
         b("newStep", icon("plus", 15) + " 添加步骤", "", "primary")
@@ -626,7 +678,11 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
     const old = area.querySelector(".st-list")?.scrollTop || 0
     area.innerHTML = `<div class="st-list">
  ${section(tabs[view], `<div>${action}</div>`)}
- <p>${steps ? "主骨架长期复用；每轮启动后主策会读取最新项目，自动生成本轮执行计划与各岗位 TASK，不会改动主骨架。默认顺序执行；选择步骤可指定依赖，独立分支并行，人工确认会暂停整个流程。" : "一个岗位可以绑定多个会话。各会话保留自己的模型、强度与历史。"}</p>
+ <p>${steps
+   ? auto
+     ? esc(uiLanguage.translate("当前为自动编排：按岗位层级自动生成步骤（含集成构建、最终复验与交付验收），增删岗位会自动更新；修改任何步骤后转为自定义流程。也可以改用 Manager 生成主骨架。"))
+     : "主骨架长期复用；每轮启动后主策会读取最新项目，自动生成本轮执行计划与各岗位 TASK，不会改动主骨架。默认顺序执行；选择步骤可指定依赖，独立分支并行，人工确认会暂停整个流程。"
+   : "一个岗位可以绑定多个会话。各会话保留自己的模型、强度与历史。"}</p>
  ${spec[view]
    .map((item, i) => {
      let title, sub, tag, mark
@@ -943,9 +999,9 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
       }
       case "auto":
         return pop(
-          "重新编排流程？",
-          "<p>已有步骤会被替换。顶层负责规划，下属执行，有至少两个直属执行岗的中层负责汇总，最后由你验收。</p><footer>" +
-            b("regen", "重新编排", "", "primary") +
+          uiLanguage.translate("转为自动编排？"),
+          `<p>${esc(uiLanguage.translate("当前自定义步骤会被替换。自动编排按岗位层级生成：顶层岗位负责制定方案，非顶层执行岗位分工执行，有两名及以上直属执行岗的中层负责汇总；随后自动追加集成构建、最终复验（开启最终审查官时含最终审查），最后由你验收；测试/QA 岗位只参与最终复验，审查官只参与最终审查。"))}</p><footer>` +
+            b("regen", esc(uiLanguage.translate("转为自动编排")), "", "primary") +
             "</footer>",
         )
       case "regen":

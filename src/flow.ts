@@ -322,6 +322,9 @@ function dropNonWorkerTasks(spec: Blueprint, idx: number, body: string) {
     })
     .join("\n")
 }
+function requiresTaskAssignments(step?: Step) {
+  return !!step && step.kind === "plan" && (step.id.startsWith("wf_") || step.id === "auto-plan")
+}
 function assignmentIssue(spec: Blueprint, idx: number, body: string) {
   const workers = nextWorkers(spec, idx)
   if (!workers.length) return
@@ -330,7 +333,7 @@ function assignmentIssue(spec: Blueprint, idx: number, body: string) {
   if (malformed)
     issues.push('TASK 格式不完整或内容为空（TASK 须为单行合法 JSON；text 内引用代码请用反引号或单引号，或把双引号转义为 \\"；回复较长时先完整输出全部 TASK）')
   if (!tasks.size && !malformed) {
-    if (!spec.steps[idx].id.startsWith("wf_")) return
+    if (!requiresTaskAssignments(spec.steps[idx])) return
     return "缺少分工 " + workers.map((w) => w.name).join("、")
   }
   const names = workers.map((x) => x.name)
@@ -378,6 +381,16 @@ function context(s: RoomService, run: string, spec: Blueprint, idx: number, step
     ),
   }))
 }
+const PLAN_MODE = [
+  "本轮担任主策，负责读现状、定本轮执行计划并分任务，不修改文件。「后续步骤」给出主骨架后续步骤的职责、依赖与说明；计划必须结合当前最新项目现状与它们细化，不能照搬旧计划或凭空假设。",
+  "【调研】规划前先快速读取项目入口、构建/测试脚本、关键源码与用户提到的文档，基于真实文件路径和现有接口（函数名、数据结构、DOM ID、公共 API）分工；不要整份读入大文件。",
+  "【分工】如用户要求实现功能、提升完成度、修改玩法或修复问题，必须把真实实现任务拆分给多个岗位并行完成（按文件/模块边界避免冲突），不要让大多数岗位只写审计报告或待命。QA/测试岗位只在全部执行完成后的「最终复验」自动调用，独立审查官只在「最终审查」自动调用，不要在 TASK 或 STAFF 中给它们安排任务；`后续分工` 只列需要分配 TASK 的执行会话。如果某个执行岗位参与多个后续步骤，在它的 TASK 中按步骤分别写清任务。",
+  '【先输出分工】先为每个下游执行会话逐行输出 TASK（放在回复最前面，避免正文过长被输出上限截断）：每份 TASK 单独一行，必须是合法 JSON：TASK {"to":"准确会话名","text":"目标、负责文件、接口约束、交付物和验证命令","skills":[]}。`to` 必须原样使用 `后续分工` 里的`会话`名称，不要用岗位名代替（若该岗位只有一个执行会话，工作台会自动匹配岗位名）。TASK 的 text 中引用代码、键名或字符串时不要直接写 ASCII 双引号，请改用反引号、单引号或中文引号；必须使用时转义为 \\"。每份 TASK 控制在 450 字以内，具体到可执行，不要写空泛的只读审计或待命任务（确实无需改动时写清核查项与结论要求）。必须覆盖 `后续分工` 中列出的每一个会话，漏写会导致流程暂停。',
+  '【增岗 STAFF】仅当用户明确要求新增岗位或执行者（例如“要 4 个执行者”），或现有执行岗位确实存在关键能力缺口时，才输出 STAFF，不要为了显得完整而堆岗位。逐行输出，每行一个合法 JSON：STAFF {"name":"新岗位名","duty":"职责","reason":"缺口和收益","count":1}。先检查团队是否已有同名或同职责岗位：能复用就让现有岗位承担；新岗位名称简短、职责与现有岗位不重叠，不要重复输出已存在岗位。用户要求 N 个时用 count=N 或逐行输出（count>1 时自动依次命名为「名称 1」「名称 2」…，编号已存在时继续顺延）。新岗位默认沿用主策的工具、模型和强度，仅在确有必要时才指定 runtime、model、effort。新岗位会自动加入执行步骤；若同时输出 TASK，请按新增后的会话名（count=1 通常等于岗位名，count>1 为「名称 1」…）为它们写 TASK，漏写的由工作台按岗位职责补充。除用户明确要求外不要用 STAFF 创建审查官或测试/QA 岗位，系统仍会把符合条件的岗位安排在最终复验或最终审查。',
+  "【共用约定与收尾】在 TASK/STAFF 之后写简明的共用约定（接口契约、文件边界、通用验证要求；控制在 800 字以内，不要重复用户原文、系统规则、代码或大段背景）和最多两条团队建议。每人只看共用约定和自己的 TASK。",
+  "【技能】根据项目、技术栈和本轮具体任务，主动从「可选技能」选择 0 到 3 个技能 ID 填入 skills，按会话分别选择；如果项目使用 Godot、Unity、虚幻引擎或 Three.js，涉及对应引擎的代码、场景、资源、触控/输入、构建或测试任务必须填入对应引擎技能 ID；有明确实现或验证方法的任务不要全部留空。无需用户指定，不要重复固定技能，不相关时用空数组。",
+].join("\n")
+
 export function flowPrompt(s: RoomService, e: DeliveryEnvelope) {
   const run = s.getActiveRun(e.roomId)
   const spec = design(s.store, e.roomId)?.spec
@@ -428,7 +441,7 @@ export function flowPrompt(s: RoomService, e: DeliveryEnvelope) {
   const effective = { ...role, skills: [...new Set([...(role.skills ?? []), ...assigned])] }
   const mode =
     step.kind === "plan"
-      ? '本轮担任主策，负责读现状、定本轮执行计划并分任务，不修改文件。「后续步骤」给出主骨架中后续各步骤的职责、依赖与说明，本轮计划要结合当前最新项目现状与它细化，不能照搬旧计划或凭空假设。规划前先快速读取当前项目的入口、构建脚本、关键源码与用户提到的文档，基于真实文件路径和现有接口（函数名、数据结构、DOM ID、公共 API）来分工；如果某个执行岗位参与多个后续步骤，在它的 TASK 中按步骤分别写清任务。如用户要求实现功能、提升完成度、修改玩法或修复问题，必须把真实实现任务拆分给多个岗位并行完成（按文件/模块边界避免冲突），不要让大多数岗位只写审计报告或待命。QA/测试岗位不参与本轮并行执行，只在全部执行完成后的「最终复验」自动调用，不要在 TASK 中给它们安排任务；独立审查官（若已开启）只参与最后的「最终审查」，同样不要在 TASK 中给它安排任务；`后续分工` 里只列出需要分配 TASK 的执行会话。如用户明确要求新增岗位或执行者（例如“要 4 个执行者”），或确有岗位缺口，逐行输出 STAFF {"name":"新岗位名","duty":"职责","reason":"缺口和收益","count":1}：工作台会立即创建岗位和独立会话并自动重建工作流（新增岗位会并入执行步骤，执行后自动进入集成构建与最终复验），默认沿用你的工具、模型和强度，也可在 STAFF 中用 runtime、model、effort 指定；要求 N 个时用 count=N 或逐行输出。按会话名单明确分工，不同会话不要写同一文件。先为每个下游执行会话逐行输出 TASK（放在回复最前面，避免正文过长被输出上限截断）：单行合法 JSON，格式 TASK {"to":"准确会话名","text":"目标、负责文件、接口约束、交付物和验证命令","skills":[]}；然后再写简明的共用约定（接口契约、文件边界、通用验证要求；控制在 800 字以内，不要重复用户原文、系统规则、代码或大段背景）和最多两条团队建议。只要有下游执行会话，必须覆盖 `后续分工` 中列出的全部会话（包括新增岗位对应的会话名，会话名通常等于岗位名，重名时自动加序号）。根据项目、技术栈和本轮具体任务，主动从「可选技能」选择 0 到 3 个技能 ID 填入 skills，按会话分别选择；如果项目使用 Godot、Unity、虚幻引擎或 Three.js，涉及对应引擎的代码、场景、资源、触控/输入、构建或测试任务必须填入对应引擎技能 ID；有明确实现或验证方法的任务不要全部留空。无需用户指定，不要重复固定技能，不相关时用空数组，`to` 必须原样使用 `后续分工` 里的 `会话` 名称，不要用岗位名代替会话名；TASK 的 text 中引用代码、键名或字符串时不要直接写 ASCII 双引号，请改用反引号、单引号或中文引号，必须使用时转义为 \\"；每份 TASK 控制在 450 字以内，具体到可执行，不要写空泛的只读审计或待命任务（确实无需改动时写清核查项和结论要求）。每人只看共用约定和自己的 TASK。不得因为团队精简建议而省略现有会话的 TASK，漏写会导致流程暂停。'
+      ? PLAN_MODE
       : step.kind === "summary"
         ? "只根据材料汇总关键改动、验证证据和风险。不调用工具、不复查代码，控制在 400 字内。"
         : autoSpecial
@@ -679,24 +692,24 @@ function isAutoSteps(steps: Blueprint["steps"]) {
     )
   )
 }
-function isQaRole(role: Blueprint["roles"][number]) {
+export function isQaRole(role: Blueprint["roles"][number]) {
   return (
     /测试|质量|QA|质检/i.test(role.name) ||
-    /^(QA|测试|质量)/i.test(role.duty.trim()) ||
-    /独立测试|质量审计|回归测试|验收报告/.test(role.duty)
+    /^(QA|测试|质量)/i.test((role.duty || "").trim()) ||
+    /独立测试|质量审计|回归测试|验收报告/.test(role.duty || "")
   )
 }
 export function isReviewerRole(role: Blueprint["roles"][number]) {
-  return role.name === "审查官" || /^独立审查官/.test(role.duty.trim())
+  return role.name === "审查官" || /^独立审查官/.test((role.duty || "").trim())
 }
 export function ensureStaffingSteps(spec: Blueprint, reviewer = false) {
   if (!isAutoSteps(spec.steps)) return false
   const staffed = spec.roles.filter((role) => spec.sessions.some((seat) => seat.role === role.id && seat.profile))
-  const roots = staffed.filter((role) => !role.parent)
-  const rest = staffed.filter((role) => role.parent)
-  const reviewers = rest.filter(isReviewerRole)
-  const qaRoles = rest.filter((role) => !isReviewerRole(role) && isQaRole(role))
-  const workers = rest.filter((role) => !isReviewerRole(role) && !isQaRole(role))
+  const reviewers = staffed.filter(isReviewerRole)
+  const qaRoles = staffed.filter((role) => !isReviewerRole(role) && isQaRole(role))
+  const exec = staffed.filter((role) => !isReviewerRole(role) && !isQaRole(role))
+  const roots = exec.filter((role) => !role.parent)
+  const workers = exec.filter((role) => role.parent)
   const result: Blueprint["steps"] = []
   const put = (name: string, kind: Blueprint["steps"][number]["kind"], list: typeof staffed) =>
     result.push({
@@ -765,6 +778,7 @@ export function ensureStaffingSteps(spec: Blueprint, reviewer = false) {
       })
   }
   result.push({ id: "auto-gate", name: "交付验收", kind: "gate", roles: [], instruction: "", input: "previous" })
+  if (JSON.stringify(result) === JSON.stringify(spec.steps)) return false
   spec.steps = result
   return true
 }
@@ -793,6 +807,8 @@ export function addStaffingWorkers(
     db.get<{ directory: string }>("SELECT directory FROM projects WHERE room=?")?.directory ||
     s.listMembers(roomId)[0]?.agent.directory ||
     ""
+  const autoSteps = isAutoSteps(spec.steps)
+  const reviewerEnabled = !!limits(db, roomId).reviewer
   let target = -1
   if (actor.idx !== undefined) {
     const range = spec.steps.map((step, i) => ({ step, i })).filter(({ i }) => i > actor.idx!)
@@ -823,12 +839,27 @@ export function addStaffingWorkers(
     set.add(value)
     return value
   }
+  const roleKey = (value: string) => value.trim().replace(/\s+/g, " ").toLowerCase()
+  const existingRoles = new Map(spec.roles.map((role) => [roleKey(role.name), role]))
   const actorRuntime = actorProfile?.runtime || member?.agent.runtime
   const reusedNames: string[] = []
   const reusedDuties = new Map<string, string>()
-  const autoSteps = isAutoSteps(spec.steps)
+  const warnings: string[] = []
+  const created: {
+    memberId: string
+    sessionId: string
+    name: string
+    roleName: string
+    duty: string
+    runtime: RuntimeKind
+    model: string
+    effort: string
+    login: number
+  }[] = []
   let specChanged = false
-  if (!autoSteps && target < 0 && items.length) {
+  const ensureTargetStep = () => {
+    if (target >= 0) return target
+    if (autoSteps) return -1
     const gate = spec.steps.findIndex((step, i) => (actor.idx === undefined || i > actor.idx) && step.kind === "gate")
     const pos = gate >= 0 ? gate : spec.steps.length
     spec.steps.splice(pos, 0, {
@@ -841,57 +872,153 @@ export function addStaffingWorkers(
     })
     target = pos
     specChanged = true
+    return target
   }
-  const created: {
-    memberId: string
-    sessionId: string
-    name: string
-    roleName: string
-    duty: string
-    runtime: RuntimeKind
-    model: string
-    effort: string
-    login: number
-  }[] = []
-  for (const item of items) {
-    if (item.count === 1) {
-      const existingRole = spec.roles.find((r) => r.name === item.name && r.duty === item.duty)
-      const existingSession = existingRole && spec.sessions.find((x) => x.role === existingRole.id)
-      if (existingRole && existingSession) {
-        reusedNames.push(existingSession.name)
-        reusedDuties.set(existingSession.name, existingRole.duty)
-        if (target >= 0 && !spec.steps[target].roles.includes(existingRole.id)) {
-          spec.steps[target].roles.push(existingRole.id)
+  const routeRole = (role: Blueprint["roles"][number]) => {
+    if (autoSteps) return
+    if (isReviewerRole(role)) {
+      const reviewStep = spec.steps.find((step) => step.id === "auto-review")
+      if (reviewStep) {
+        if (!reviewStep.roles.includes(role.id)) {
+          reviewStep.roles.push(role.id)
           specChanged = true
         }
-        continue
+      } else if (!reviewerEnabled) warnings.push("岗位「" + role.name + "」是审查官，启用最终审查官后才会加入最终审查")
+      return
+    }
+    if (isQaRole(role)) {
+      const qaStep = spec.steps.find((step) => step.id === "auto-final-qa")
+      if (qaStep) {
+        if (!qaStep.roles.includes(role.id)) {
+          const assigned = qaStep.roles
+            .map((id) => spec.roles.find((item) => item.id === id))
+            .filter((item): item is Blueprint["roles"][number] => !!item)
+          if (assigned.length === 1 && assigned[0].id === actorRole?.id) qaStep.roles = [role.id]
+          else qaStep.roles.push(role.id)
+          specChanged = true
+        }
+        return
       }
     }
-    for (let n = 0; n < item.count; n++) {
-      if (spec.roles.length >= 64 || spec.sessions.length >= 64 || spec.profiles.length >= 64) break
-      let runtime = actorRuntime
-      let model = actorProfile?.model ?? actorLink?.model ?? ""
-      let effort = actorProfile?.effort ?? ""
-      let login = runtime === "deepseek-harness" && actorLink?.login ? 1 : 0
-      if (item.runtime) {
-        try {
-          if (!isRuntime(item.runtime)) throw Error()
-          validateSelection(item.runtime as RuntimeKind, item.model || "", item.effort || "")
-          runtime = item.runtime as RuntimeKind
-          model = item.model || ""
-          effort = item.effort || ""
-          login = runtime === "deepseek-harness" && runtime === actorRuntime && actorLink?.login ? 1 : 0
-        } catch {}
-      } else if (item.model || item.effort) {
-        try {
-          if (!runtime) throw Error()
-          validateSelection(runtime, item.model || "", item.effort || "")
-          model = item.model || ""
-          effort = item.effort || ""
-        } catch {}
+    const index = ensureTargetStep()
+    if (index >= 0 && !spec.steps[index].roles.includes(role.id)) {
+      spec.steps[index].roles.push(role.id)
+      specChanged = true
+    }
+  }
+  const resolveProfile = (item: StaffRequest) => {
+    const fallbackRuntime = actorRuntime
+    const fallbackModel = actorProfile?.model ?? actorLink?.model ?? ""
+    const fallbackEffort = actorProfile?.effort ?? ""
+    let runtime: RuntimeKind | undefined = fallbackRuntime
+    let model = fallbackModel
+    let effort = fallbackEffort
+    let login = runtime === "deepseek-harness" && actorLink?.login ? 1 : 0
+    if (item.runtime) {
+      try {
+        if (!isRuntime(item.runtime)) throw Error()
+        validateSelection(item.runtime as RuntimeKind, item.model || "", item.effort || "")
+        runtime = item.runtime as RuntimeKind
+        model = item.model || ""
+        effort = item.effort || ""
+        login = runtime === "deepseek-harness" && runtime === actorRuntime && actorLink?.login ? 1 : 0
+      } catch {
+        runtime = fallbackRuntime
+        model = fallbackModel
+        effort = fallbackEffort
+        login = runtime === "deepseek-harness" && actorLink?.login ? 1 : 0
+        warnings.push("STAFF「" + item.name + "」指定的工具/模型配置无效，已沿用主策配置")
       }
-      if (!runtime || !isRuntime(runtime)) continue
-      const base = item.count > 1 ? item.name + " " + (n + 1) : item.name
+    } else if (item.model || item.effort) {
+      try {
+        if (!runtime) throw Error()
+        validateSelection(runtime, item.model || "", item.effort || "")
+        model = item.model || ""
+        effort = item.effort || ""
+      } catch {
+        model = fallbackModel
+        effort = fallbackEffort
+        warnings.push("STAFF「" + item.name + "」指定的模型配置无效，已沿用主策配置")
+      }
+    }
+    if (!runtime || !isRuntime(runtime)) return undefined
+    return { runtime, model, effort, login }
+  }
+  const fullCapacity = () =>
+    spec.roles.length >= 64 || spec.sessions.length >= 64 || spec.profiles.length >= 64
+  for (const item of items) {
+    const existing = item.count === 1 ? existingRoles.get(roleKey(item.name)) : undefined
+    if (existing) {
+      const staffedSession = spec.sessions.find((seat) => seat.role === existing.id && seat.profile)
+      if (staffedSession) {
+        if (!reusedNames.includes(staffedSession.name)) reusedNames.push(staffedSession.name)
+        reusedDuties.set(staffedSession.name, existing.duty || item.duty)
+        if (!existing.duty.trim() && item.duty.trim()) {
+          existing.duty = item.duty
+          specChanged = true
+        }
+        routeRole(existing)
+        continue
+      }
+      if (fullCapacity()) {
+        warnings.push("岗位、会话或模型配置已达 64 项上限，部分 STAFF 未创建")
+        break
+      }
+      const chosen = resolveProfile(item)
+      if (!chosen) {
+        warnings.push("STAFF「" + item.name + "」无法确定可用工具，未创建")
+        continue
+      }
+      const profile = {
+        id: "p_" + randomUUID().replaceAll("-", "").slice(0, 20),
+        runtime: chosen.runtime,
+        model: chosen.model,
+        effort: chosen.effort,
+      }
+      spec.profiles.push(profile)
+      let session = spec.sessions.find((seat) => seat.role === existing.id && !seat.profile)
+      if (session) session.profile = profile.id
+      else {
+        session = {
+          id: "s_" + randomUUID().replaceAll("-", "").slice(0, 20),
+          name: unique(sessionNames, item.name, 48),
+          role: existing.id,
+          profile: profile.id,
+        }
+        spec.sessions.push(session)
+      }
+      specChanged = true
+      routeRole(existing)
+      created.push({
+        memberId: "mem_" + randomUUID().replaceAll("-", ""),
+        sessionId: session.id,
+        name: session.name,
+        roleName: existing.name,
+        duty: existing.duty || item.duty,
+        runtime: chosen.runtime,
+        model: chosen.model,
+        effort: chosen.effort,
+        login: chosen.login,
+      })
+      continue
+    }
+    for (let n = 0; n < item.count; n++) {
+      if (fullCapacity()) {
+        warnings.push("岗位、会话或模型配置已达 64 项上限，部分 STAFF 未创建")
+        break
+      }
+      const chosen = resolveProfile(item)
+      if (!chosen) {
+        warnings.push("STAFF「" + item.name + "」无法确定可用工具，未创建")
+        break
+      }
+      let base = item.name
+      if (item.count > 1) {
+        let serial = n + 1
+        const taken = (value: string) => roleNames.has(value.slice(0, 40)) || sessionNames.has(value.slice(0, 48))
+        while (taken(item.name + " " + serial)) serial++
+        base = item.name + " " + serial
+      }
       const roleName = unique(roleNames, base, 40)
       const sessionName = unique(sessionNames, base, 48)
       const role = {
@@ -903,9 +1030,9 @@ export function addStaffingWorkers(
       }
       const profile = {
         id: "p_" + randomUUID().replaceAll("-", "").slice(0, 20),
-        runtime,
-        model,
-        effort,
+        runtime: chosen.runtime,
+        model: chosen.model,
+        effort: chosen.effort,
       }
       const session = {
         id: "s_" + randomUUID().replaceAll("-", "").slice(0, 20),
@@ -916,25 +1043,33 @@ export function addStaffingWorkers(
       spec.roles.push(role)
       spec.profiles.push(profile)
       spec.sessions.push(session)
+      existingRoles.set(roleKey(roleName), role)
       specChanged = true
-      if (target >= 0 && !spec.steps[target].roles.includes(role.id)) spec.steps[target].roles.push(role.id)
+      routeRole(role)
       created.push({
         memberId: "mem_" + randomUUID().replaceAll("-", ""),
         sessionId: session.id,
         name: sessionName,
         roleName,
         duty: item.duty,
-        runtime,
-        model,
-        effort,
-        login,
+        runtime: chosen.runtime,
+        model: chosen.model,
+        effort: chosen.effort,
+        login: chosen.login,
       })
     }
   }
-  if (autoSteps && created.length && ensureStaffingSteps(spec, !!limits(db, roomId).reviewer)) specChanged = true
-  const allNames = [...reusedNames, ...created.map((c) => c.name)]
+  if (autoSteps && specChanged && ensureStaffingSteps(spec, reviewerEnabled)) specChanged = true
+  const allNames = [...new Set([...reusedNames, ...created.map((c) => c.name)])]
   const allDuties = new Map<string, string>([...reusedDuties, ...created.map((c) => [c.name, c.duty] as const)])
-  if (!specChanged) return { names: allNames, duties: allDuties }
+  const result = {
+    names: allNames,
+    duties: allDuties,
+    created: created.map((c) => c.name),
+    reused: [...reusedNames],
+    warnings,
+  }
+  if (!specChanged) return result
   db.transaction(() => {
     for (const c of created) {
       db.run(
@@ -959,7 +1094,7 @@ export function addStaffingWorkers(
     }
     db.run("UPDATE designs SET revision=revision+1,spec=? WHERE room=?", JSON.stringify(spec), roomId)
   })
-  return { names: allNames, duties: allDuties }
+  return result
 }
 export function syncReviewer(s: RoomService, roomId: string, enabled: boolean) {
   const db = s.store
@@ -1090,6 +1225,7 @@ export async function designChatReply(
       try {
         const added = addStaffingWorkers(s, e.roomId, staff.items, { memberId: e.member.id })
         if (added.names.length) notes.push("已自动新增岗位并绑定会话：" + added.names.join("、"))
+        for (const warning of added.warnings) notes.push("增岗提示：" + warning)
       } catch (err) {
         notes.push("自动增岗失败：" + (err instanceof Error ? err.message : "请检查岗位配置"))
       }
@@ -1295,11 +1431,13 @@ export async function flowReply(
   }
   let failedStaff: StaffRequest[] = []
   let addedNames: string[] = []
+  let staffWarnings: string[] = []
   if (e.metadata.purpose === "plan" && staff.length) {
     try {
       const added = addStaffingWorkers(s, e.roomId, staff, { memberId: e.member.id, idx })
       addedNames = added.names
-      if (added.names.length && /^\s*TASK(?:\s|$)/m.test(body)) {
+      staffWarnings = added.warnings
+      if (added.names.length && (/^\s*TASK(?:\s|$)/m.test(body) || requiresTaskAssignments(stepDef))) {
         const workNames = new Set(nextWorkers(design(db, e.roomId)!.spec, idx).map((seat) => seat.name))
         for (const name of added.names.filter((n) => workNames.has(n))) {
           const hasTask = body.split("\n").some((line) => {
@@ -1312,7 +1450,7 @@ export async function flowReply(
               "TASK " +
               JSON.stringify({
                 to: name,
-                text: (added.duties.get(name) || "按共用约定执行") + "。按共用约定执行并自测，报告改动、验证与风险。",
+                text: (added.duties.get(name) || "按共用约定执行") + "。完成本岗位交付并自测，报告改动、验证与风险。",
               })
         }
       }
@@ -1347,6 +1485,7 @@ export async function flowReply(
     parentMessageId: String(e.metadata.messageId),
   })
   if (addedNames.length) await status(s, e.roomId, "已自动新增岗位并加入执行步骤：" + addedNames.join("、"))
+  if (staffWarnings.length) await status(s, e.roomId, "增岗提示：" + staffWarnings.join("；"))
   if (stepDef?.id === "auto-review" && verdict && !verdict.pass) {
     const maxRounds = limits(db, e.roomId).reviewRounds ?? 3
     const roundsRow = db.get<{ rounds: number }>("SELECT rounds FROM flow_review_rounds WHERE run=?", run.id)

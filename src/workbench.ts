@@ -73,7 +73,13 @@ import {
 import { clip, position, validateTree, advance, stats, taskFor } from "./handoff.ts"
 import { captureBaseline, releaseBaseline, type Baseline } from "./diff.ts"
 import { buildPrompt, acceptReply } from "./protocol.ts"
-import { buildGeneratedFlow, buildWorkflowPrompt, parseManagerWorkflow, workflowManager } from "./workflow-ai.ts"
+import {
+  buildGeneratedFlow,
+  buildWorkflowPrompt,
+  parseManagerWorkflow,
+  workflowManager,
+  workflowRepairPrompt,
+} from "./workflow-ai.ts"
 import { RoomService } from "./service.ts"
 import { RoomStore } from "./store.ts"
 import type { RuntimeKind } from "./types.ts"
@@ -1388,28 +1394,45 @@ export class Workbench implements AgentAdapter {
       }, 246000)
       mkdirSync(join(this.data, "briefs"), { recursive: true })
       const scratch = mkdtempSync(join(this.data, "briefs", "workflow-"))
-      let result: Awaited<ReturnType<typeof runCli>>
+      let nextPrompt = prompt
       try {
-        result = await this.execute({
-          localOnly: false,
-          watchDirectives: false,
-          mcp: [],
-          access: "native",
-          runtime: manager.profile.runtime,
-          cwd: scratch,
-          briefOnly: true,
-          model: manager.profile.model,
-          effort: manager.profile.effort,
-          login: manager.login,
-          prompt,
-          signal: controller.signal,
-          preview: () => {},
-          timeoutMs: 240000,
-        })
-      } catch (err) {
-        if (signal?.aborted) throw Error("工作流程生成已取消")
-        if (timedOut || err instanceof TurnTimeoutError) throw Error("主策生成工作流程主骨架超时（4 分钟），请重试")
-        throw err
+        for (let attempt = 0; attempt < 2; attempt++) {
+          let result: Awaited<ReturnType<typeof runCli>>
+          try {
+            result = await this.execute({
+              localOnly: false,
+              watchDirectives: false,
+              mcp: [],
+              access: "native",
+              runtime: manager.profile.runtime,
+              cwd: scratch,
+              briefOnly: true,
+              model: manager.profile.model,
+              effort: manager.profile.effort,
+              login: manager.login,
+              prompt: nextPrompt,
+              signal: controller.signal,
+              preview: () => {},
+              timeoutMs: 240000,
+            })
+          } catch (err) {
+            if (signal?.aborted) throw Error("工作流程生成已取消")
+            if (timedOut || err instanceof TurnTimeoutError) throw Error("主策生成工作流程主骨架超时（4 分钟），请重试")
+            throw err
+          }
+          if (signal?.aborted) throw Error("工作流程生成已取消")
+          if (timedOut || controller.signal.aborted) throw Error("主策生成工作流程主骨架超时（4 分钟），请重试")
+          try {
+            const managerSteps = parseManagerWorkflow(result.text, spec)
+            const full = buildGeneratedFlow(spec, managerSteps, manager.role.id)
+            const finalSpec = normalize({ ...spec, steps: full }, true)
+            return { steps: finalSpec.steps, manager: manager.role.name }
+          } catch (err) {
+            if (attempt >= 1) throw err
+            nextPrompt = workflowRepairPrompt(prompt, result.text, err instanceof Error ? err.message : "输出格式无效")
+          }
+        }
+        throw Error("主策没有返回有效的工作流程主骨架")
       } finally {
         clearTimeout(timer)
         signal?.removeEventListener("abort", abort)
@@ -1417,10 +1440,6 @@ export class Workbench implements AgentAdapter {
           rmSync(scratch, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
         } catch {}
       }
-      const managerSteps = parseManagerWorkflow(result.text, spec)
-      const full = buildGeneratedFlow(spec, managerSteps, manager.role.id)
-      const finalSpec = normalize({ ...spec, steps: full }, true)
-      return { steps: finalSpec.steps, manager: manager.role.name }
     }
     if (p.op === "createFlow") {
       const spec = normalize(p.spec)
