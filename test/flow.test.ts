@@ -1605,6 +1605,38 @@ test("自动编排把顶层 QA 岗位与执行岗位分开并避免重复更新"
   assert.equal(ensureStaffingSteps(spec, false), false)
 })
 
+test("简单模式只由一位成员直接修复并自检汇报，不启动流程；流程进行中拒绝简单模式", async (t) => {
+  const f = await setup(t, team(1), async ({ context, input }) => {
+    if (input.prompt.includes("简单模式")) return "已修复设置页按钮错位，并运行相关界面测试通过。"
+    if (context.环节 === "规划") return 'TASK {"to":"开发0","text":"实现"}'
+    return context.环节 + "完成"
+  })
+  const owner = f.flow().seats.find((seat) => seat.sid === "owner")!.member
+  await assert.rejects(f.act("send", { target: "all", text: "修一下", simple: true }), /简单模式请选择一位成员/)
+  await f.act("send", { target: owner, text: "修复设置页按钮错位", simple: true })
+  await f.idle()
+  assert.equal(f.calls.length, 1)
+  const prompt = f.calls[0].input.prompt
+  assert.match(prompt, /简单模式/)
+  assert.match(prompt, /只做完成用户要求必需的最小改动/)
+  assert.match(prompt, /简单自检/)
+  assert.match(prompt, /不要输出 START、STAFF、WORKFLOW、TASK/)
+  assert.doesNotMatch(prompt, /你是本团队的主策/)
+  assert.doesNotMatch(prompt, /你必须输出 START/)
+  assert.equal(f.calls[0].input.cwd, f.project)
+  assert.equal(f.run() ?? null, null)
+  const reply = f.app.store.get<{ text: string }>(
+    "SELECT text FROM messages WHERE sender_member_id=? ORDER BY rowid DESC LIMIT 1",
+    owner,
+  )
+  assert.match(reply?.text || "", /已修复设置页按钮错位/)
+  assert.equal(f.flow().results.length, 0)
+  await f.start()
+  await f.idle()
+  assert.ok(f.run())
+  await assert.rejects(f.act("send", { target: owner, text: "再修一下", simple: true }), /流程或阶段正在进行/)
+})
+
 test("旧房间保存的自动集成步骤升级为带 DELIVERABLES 协议的指令，自定义指令不被覆盖", () => {
   const legacy = [...LEGACY_INTEGRATE_INSTRUCTIONS]
   assert.equal(legacy.length, 4)

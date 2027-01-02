@@ -85,7 +85,7 @@ import {
 import { clip, position, validateTree, advance, stats, taskFor } from "./handoff.ts"
 import { captureBaseline, releaseBaseline, type Baseline } from "./diff.ts"
 import { gitProjectRoot, resolveDeclaredFiles } from "./project-root.ts"
-import { buildPrompt, acceptReply } from "./protocol.ts"
+import { buildPrompt, acceptReply, soloPrompt } from "./protocol.ts"
 import {
   buildGeneratedFlow,
   buildWorkflowPrompt,
@@ -558,8 +558,9 @@ export class Workbench implements AgentAdapter {
     const restricted = runtime !== "codex" && access !== "native"
     const localOnly = !!flowId && !!rules.localOnly
     const flowDesign = design(this.store, roomId)
+    const simple = e.metadata.simple === true
     const routeChat =
-      !!flowDesign && !e.metadata.flow && !clarifyId && !s.getActiveRun(roomId) && isFlowManager(this.store, roomId, member.id)
+      !!flowDesign && !simple && !e.metadata.flow && !clarifyId && !s.getActiveRun(roomId) && isFlowManager(this.store, roomId, member.id)
     const mcp = rules.seats[member.id]?.mcp ?? []
     const separate = (!!isolated || restricted) && !briefOnly
     const persistent = !!isolated && !restricted && !briefOnly
@@ -644,11 +645,13 @@ export class Workbench implements AgentAdapter {
         model: link.model,
         prompt: clarifyId
           ? clarifySummaryPrompt(clarifyRecord!)
-          : e.metadata.flow
-          ? (isolated
-              ? "本轮在独立工作树中，只操作当前工作目录。禁止提交、切换分支或操作其他工作树。请以当前工作树和所附交付材料为准。\n"
-              : "") + flowPrompt(s, e)
-          : flowDesign
+          : simple
+            ? soloPrompt(s, e, cwd)
+            : e.metadata.flow
+              ? (isolated
+                  ? "本轮在独立工作树中，只操作当前工作目录。禁止提交、切换分支或操作其他工作树。请以当前工作树和所附交付材料为准。\n"
+                  : "") + flowPrompt(s, e)
+              : flowDesign
             ? (routeChat
                 ? "你是本团队的主策。你只负责路由和管理，不亲自执行任务。\n" +
                   "收到消息后，请在第一段回复里直接输出管理指令，并立即结束本轮：禁止调用任何工具或子代理，禁止修改任何文件，禁止自己把任务做完。\n" +
@@ -742,6 +745,17 @@ export class Workbench implements AgentAdapter {
             roomId,
             senderKind: "system",
             text: "主策已复述本轮需求，请在上方卡片审核确认；确认后才会开始执行。",
+          })
+      } else if (simple) {
+        const reply = result.text.trim()
+        if (reply)
+          await s.sendMessage({
+            roomId,
+            senderMemberId: member.id,
+            senderKind: "member",
+            kind: "reply",
+            parentMessageId: String(e.metadata.messageId),
+            text: reply,
           })
       } else if (e.metadata.flow) await flowReply(s, e, result.text, base, valid, cwd)
       else if (flowDesign)
@@ -2224,8 +2238,10 @@ export class Workbench implements AgentAdapter {
       )
         throw Error("请在团队设计器中修改岗位、模型和会话")
       if (p.op === "send" && activeClarification(this.store, id) && p.target !== "note")
-        throw Error("请先完成或取消当前需求澄清，或使用仅记录")
-      if (p.op === "send" && (p.target === "all" || (run && p.target !== "note")))
+        throw Error(p.simple === true ? "请先完成或取消当前需求澄清，再使用简单模式" : "请先完成或取消当前需求澄清，或使用仅记录")
+      if (p.op === "send" && p.simple === true && p.target !== "note") {
+        if (run) throw Error("当前有流程或阶段正在进行，请等待结束或停止后再使用简单模式")
+      } else if (p.op === "send" && (p.target === "all" || (run && p.target !== "note")))
         throw Error("流程运行时请使用仅记录，空闲时可单独联系会话")
       if (
         ["pause", "resume", "cancel", "stop"].includes(p.op) &&
@@ -2408,12 +2424,19 @@ export class Workbench implements AgentAdapter {
         const passive = p.target === "note"
         if (!passive && !members.length) throw Error("请先添加成员")
         if (!passive && p.target !== "all" && !members.some((m) => m.id === p.target)) throw Error("请重新选择收件人")
+        const simple = p.simple === true && !passive
+        if (simple) {
+          if (s.getActiveRun(id)) throw Error("当前有流程或阶段正在进行，请等待结束或停止后再使用简单模式")
+          if (activeClarification(this.store, id)) throw Error("请先完成或取消当前需求澄清，再使用简单模式")
+          if (p.target === "all" || !members.some((m) => m.id === p.target)) throw Error("简单模式请选择一位成员")
+        }
         await s.sendMessage({
           roomId: id,
           senderKind: "human",
           text: field(p.text, 64000),
           passive,
           targets: passive || p.target === "all" ? [] : [p.target],
+          ...(simple ? { metadata: { simple: true } } : {}),
         })
         break
       }

@@ -648,7 +648,20 @@ function hint() {
     passive = t === "note"
   $("#note").hidden = !!(d.lean || d.flow) && passive
   $("#note").classList.toggle("on", passive)
+  const simpleActive = simpleModes.has(room) && simpleAvailable()
+  const simpleButton = $("#simple-mode")
+  if (simpleButton) {
+    simpleButton.disabled = !simpleAvailable()
+    simpleButton.classList.toggle("on", simpleActive)
+    simpleButton.setAttribute("aria-pressed", simpleActive ? "true" : "false")
+    simpleButton.title = simpleAvailable()
+      ? simpleActive
+        ? "简单模式已开启：只让所选成员直接修复、简单自检并汇报；点击关闭"
+        : "简单模式：只让一位成员直接修复、简单自检并汇报，不启动完整流程"
+      : "当前有流程或需求确认进行中，结束后可使用简单模式"
+  }
   const clarifyLock = !!d?.clarification && t !== "note"
+  const simpleId = simpleActive && !passive ? (active().some((member) => member.id === t) ? t : simpleDefaultMemberId()) : ""
   const uploadTasks = uploadProgress.get(room) || []
   const uploadPercent = uploadTasks.length
     ? Math.round(uploadTasks.reduce((sum, task) => sum + (Number(task.percent) || 0), 0) / uploadTasks.length)
@@ -661,9 +674,11 @@ function hint() {
       ? "请先完成上方的需求确认，或选择仅记录"
       : passive
         ? "仅保存在本地房间，不调用任何模型"
-        : t === "all"
-          ? "将同时唤醒 " + active().length + " 位成员，回复在房间内可见"
-          : "仅唤醒所选成员，回复在房间内可见"
+        : simpleId
+          ? "简单模式：由 " + name(simpleId) + " 直接修复、简单自检并汇报，不启动完整流程"
+          : t === "all"
+            ? "将同时唤醒 " + active().length + " 位成员，回复在房间内可见"
+            : "仅唤醒所选成员，回复在房间内可见"
   const value = $("#input").value
   const hasText = value.length > 0 && /\S/.test(value)
   $("#send").disabled = uploading.has(room) || clarifyLock || !(hasText || attached.length) || (!passive && !active().length)
@@ -718,6 +733,33 @@ function saveChatBannerHidden() {
     localStorage.setItem(CHAT_BANNER_KEY, JSON.stringify([...chatBannerHidden]))
   } catch {}
 }
+const SIMPLE_KEY = "rooms.simpleMode"
+const simpleModes = (() => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SIMPLE_KEY) || "[]")
+    return new Set(Array.isArray(saved) ? saved.filter((id) => typeof id === "string") : [])
+  } catch {
+    return new Set()
+  }
+})()
+function saveSimpleModes() {
+  try {
+    localStorage.setItem(SIMPLE_KEY, JSON.stringify([...simpleModes]))
+  } catch {}
+}
+function simpleAvailable() {
+  return !!d && !d.room?.archivedAt && !d.run && !d.clarification && active().length > 0
+}
+function simpleDefaultMemberId() {
+  const team = active()
+  if (!team.length) return ""
+  const rootRoles = new Set((d.flow?.spec?.roles || []).filter((role) => !role.parent).map((role) => role.id))
+  const rootSession = (d.flow?.spec?.sessions || []).find((item) => rootRoles.has(item.role))
+  const rootMember = d.flow?.seats?.find((item) => item.sid === rootSession?.id)?.member
+  const candidates = [d.room?.rootManagerMemberId, rootMember, team.find((member) => member.role === "manager")?.id, team[0]?.id]
+  return candidates.find((id) => id && team.some((member) => member.id === id)) || ""
+}
+
 const chatLimits = new Map()
 const chatAutoGrow = new Set()
 let feedAutoUntil = 0
@@ -2810,8 +2852,8 @@ function bottom(smooth = false) {
 }
 async function send() {
   const box = $("#input"),
-    text = box.value,
-    t = $("#target").value
+    text = box.value
+  let t = $("#target").value
   const source = room
   const files = attached.slice()
   if ((!text.trim() && !files.length) || $("#send").disabled) return
@@ -2819,13 +2861,24 @@ async function send() {
     toast("上一个操作仍在处理，请稍候…")
     return
   }
+  let simple = false
+  if (simpleModes.has(room) && simpleAvailable() && t !== "note") {
+    const solo = active().some((member) => member.id === t) ? t : simpleDefaultMemberId()
+    if (solo) {
+      t = solo
+      simple = true
+      if ($("#target").value !== solo) $("#target").value = solo
+    }
+  }
   const full = [
     text.trimEnd(),
     ...files.map((f) => `[附件] ${f.name}：${f.path}（${f.size} 字节）`),
   ]
     .filter(Boolean)
     .join("\n\n")
-  if (await act("send", { target: t, text: full })) {
+  const payload = { target: t, text: full }
+  if (simple) payload.simple = true
+  if (await act("send", payload)) {
     if (room !== source) return
     if (box.value === text) box.value = ""
     if (files.length) {
@@ -3747,6 +3800,25 @@ async function click(op, id) {
     }
     case "note":
       return target($("#target").value === "note" && !d.lean && !d.flow ? "all" : "note")
+    case "simpleMode": {
+      if (!simpleAvailable()) {
+        toast("当前有流程或需求确认进行中，结束后可使用简单模式")
+        return
+      }
+      if (simpleModes.has(room)) simpleModes.delete(room)
+      else {
+        simpleModes.add(room)
+        const current = $("#target").value
+        if (current === "note" || current === "all" || !active().some((member) => member.id === current)) {
+          const id = simpleDefaultMemberId()
+          if (id) $("#target").value = id
+        }
+      }
+      saveSimpleModes()
+      hint()
+      saveDraftLater()
+      return
+    }
     case "nav":
       document.body.classList.remove("sideOpen")
       document.body.classList.add("navOpen")

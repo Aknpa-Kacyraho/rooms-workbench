@@ -88,6 +88,28 @@ function shortPrompt(s: RoomService, e: DeliveryEnvelope) {
   ].join("\n")
 }
 
+export function soloPrompt(s: RoomService, e: DeliveryEnvelope, cwd = "") {
+  const { member, roomId } = e
+  const room = s.getRoom(roomId)
+  const raw =
+    s.store.get<{ text: string }>("SELECT text FROM messages WHERE id=?", String(e.metadata.messageId))?.text?.trim() || e.text
+  return [
+    `你是 ${member.name}。用户已在 Rooms 开启「简单模式」：本轮只由你一个人直接处理一个小修复或小改动，不进入团队流程。`,
+    "本轮指令覆盖你此前“只负责管理/路由、不亲自执行”或“只回答、不改文件”的限制：请直接动手完成用户这次要求，不要再把任务转交别人。",
+    `当前房间：${room?.name || ""}${cwd ? "，工作目录：" + cwd : ""}。`,
+    "要求：",
+    "1. 先快速定位相关文件，只做完成用户要求必需的最小改动，不重构、不扩大范围、不重做无关功能，保留已有改动与兼容行为。",
+    "2. 实际修改文件并核对落盘；遵守项目约定，不提交、不推送、不操作工作区外文件。",
+    "3. 改完做一次与改动相称的简单自检（相关测试、构建、类型检查、脚本或实际运行验证，优先使用项目已有命令）；不要重复昂贵的全量测试，除非问题确实需要。自检失败就修复到通过，或如实说明无法解决。",
+    "4. 最后用中文简洁汇报：改了什么、做了哪些自检与结果、未验证或风险，控制在 200 字以内，不要贴代码或大段日志。",
+    "5. 如果你发现这不是小修小改（需要多人协作、大范围重构或需求不明确），不要硬做：直接说明原因和建议，让用户决定是否改用完整流程。",
+    "6. 不要输出 START、STAFF、WORKFLOW、TASK 等管理指令，也不要唤醒其他成员；只回复用户。",
+    desktopRule,
+    "用户本次消息：",
+    raw,
+  ].join("\n")
+}
+
 export function buildPrompt(s: RoomService, e: DeliveryEnvelope) {
   if (s.lean(e.roomId)) return shortPrompt(s, e)
   const { roomId, member } = e

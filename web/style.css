@@ -996,6 +996,21 @@ article .text {
   background: #fff2d8;
   color: #ac6316;
 }
+#simple-mode {
+  font-size: 13px;
+  padding: 7px 10px;
+  color: var(--sub);
+  white-space: nowrap;
+}
+#simple-mode.on {
+  background: #e3f4ec;
+  color: #19644e;
+  font-weight: 600;
+}
+#simple-mode:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 .tools small {
   margin-left: auto;
   color: #9aa6a1;
@@ -2556,7 +2571,8 @@ main { container: workspace / inline-size; }
 .step-preview svg { color: #73978a; }
 @container workspace (max-width: 390px) {
   #composer .tools { gap: 3px; }
-  #note { padding-inline: 5px; }
+  #note,
+  #simple-mode { padding-inline: 5px; }
   .target { max-width: 42%; }
   .step-preview span { max-width: 90px; }
 }
