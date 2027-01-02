@@ -1,6 +1,6 @@
 {
   "name": "rooms-workbench",
-  "version": "0.30.7",
+  "version": "0.30.8",
   "private": true,
   "description": "本地多智能体协作工作台",
   "type": "module",

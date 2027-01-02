@@ -229,6 +229,17 @@ test("折叠消息提示可以隐藏并按房间记住，输入框上方保留�
   assert.match(read("web/i18n-main.js"), /\["隐藏折叠提示","Hide collapsed-messages bar"\]/)
 })
 
+test("聊天滚动区不做整块位移动画，运行栏静默计时原地更新", () => {
+  assert.doesNotMatch(app, /enter\(\$\("#feed"\)/)
+  assert.doesNotMatch(app, /enter\(\$\("#side"\)/)
+  assert.match(app, /job\.at \|\| 0/)
+  assert.match(app, /data-quiet-since/)
+  assert.match(app, /querySelectorAll\("\[data-quiet-since\]"\)/)
+  const css = section(read("web/style.css"), ".chat-compressed {", ".chat-compressed span {")
+  assert.match(css, /position: sticky;/)
+  assert.doesNotMatch(css, /backdrop-filter/)
+})
+
 test("所有滚动区使用统一细圆角滚动条并去掉系统箭头", () => {
   const css = read("web/style.css") + read("web/studio.css") + read("web/team.css")
   assert.match(css, /\*::-webkit-scrollbar \{[\s\S]*?width: 8px;[\s\S]*?height: 8px;/)

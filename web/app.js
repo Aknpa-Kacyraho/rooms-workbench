@@ -486,7 +486,6 @@ function render(next) {
     const direction = Math.sign(next.rooms.findIndex((r) => r.id === room) -
       next.rooms.findIndex((r) => r.id === previous.room.id)) || 1
     enter($("#head"), 0, 5 * direction)
-    enter($("#feed"), 0, 10 * direction)
   }
   const prev = changed || firstLoad ? drafts.get(room)?.[1] : $("#target").value
   const options = `${d.lean || d.flow ? "" : '<option value="all">所有成员</option>'}${active()
@@ -1911,6 +1910,7 @@ function runbarInfo() {
         text: jobActivity(job),
         quiet,
         seconds: quiet ? Math.round((Date.now() - updatedAt) / 1000) : 0,
+        at: updatedAt,
       }
     })
     return {
@@ -1980,7 +1980,7 @@ function renderRunbar() {
     info.pauseKind || "",
     info.memberName || "",
     info.since || 0,
-    (info.jobs || []).map((job) => job.name + ":" + job.text + ":" + job.quiet + ":" + (job.quiet ? job.seconds : 0)).join("|"),
+    (info.jobs || []).map((job) => job.name + ":" + job.text + ":" + job.quiet + ":" + (job.at || 0)).join("|"),
     budget?.text || "",
     budget?.tone || "",
     budget?.ratio ?? "",
@@ -1999,7 +1999,7 @@ function renderRunbar() {
       ? `<div class="runbar-jobs">${info.jobs
           .map(
             (job) =>
-              `<span class="runbar-job${job.quiet ? " quiet" : ""}"><b>${job.name}</b> ${esc(job.text)}${job.quiet ? ` · ${esc(t("已 {0} 秒无新输出").replace("{0}", String(job.seconds)))}` : ""}</span>`,
+              `<span class="runbar-job${job.quiet ? " quiet" : ""}"><b>${job.name}</b> ${esc(job.text)}${job.quiet ? ` · <span data-quiet-since="${job.at || 0}">${esc(t("已 {0} 秒无新输出").replace("{0}", String(job.seconds)))}</span>` : ""}</span>`,
           )
           .join("")}</div>`
       : ""
@@ -4073,6 +4073,10 @@ refresh()
 setInterval(refresh, 1800)
 setInterval(() => {
   for (const el of document.querySelectorAll("[data-since]")) el.textContent = clarifyElapsed(el.dataset.since)
+  for (const el of document.querySelectorAll("[data-quiet-since]")) {
+    const seconds = Math.max(0, Math.round((Date.now() - (Number(el.dataset.quietSince) || Date.now())) / 1000))
+    el.textContent = uiLanguage.translate("已 {0} 秒无新输出").replace("{0}", String(seconds))
+  }
   renderRunbar()
   if (d?.flow && d.run?.persistent && d.run.persistentDeadlineAt && persistentDeadlinePassed(d.run)) {
     if (d.run.state === "paused") {
