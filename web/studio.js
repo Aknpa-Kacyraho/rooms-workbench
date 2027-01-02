@@ -713,7 +713,7 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
        if (item.dependsOn)
          sub += item.dependsOn.length
            ? "　← " + item.dependsOn.map((id) => uid("steps", id)?.name).join("、")
-           : "　· 独立启动"
+           : " · 独立启动"
        tag = item.kind === "plan" ? "执行计划" : phaseNames[item.kind]
      } else {
        const p = prof(item)
@@ -1189,24 +1189,25 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
 
 function flowControls() {
   const run = d.run
-  const wakeSetting = Number(d?.controls?.settings?.wakeBudget ?? 0)
-  const wakeAdd = run?.persistent
-    ? 1000
-    : Number.isInteger(wakeSetting) && wakeSetting >= 30
-      ? Math.min(1000, wakeSetting)
-      : 100
+  const deadline = run?.state === "paused" && persistentDeadlinePassed(run)
   if (d.clarification && !d.room.archivedAt)
     return '<span class="badge">等待需求确认</span>' + btn("roomMenu", icon("more"), "", "small", "房间选项")
   return (
     (run
       ? (d.flow.waiting
           ? btn("gate", "查看交付", "", "primary")
-          : btn(
-              run.state === "paused" ? "resume" : "pause",
-              run.state === "paused" ? (run.usedWakes >= run.maxAutoWakes ? "追加 " + wakeAdd + " 次并恢复" : "恢复") : "暂停",
-              "",
-              "muted",
-            )) + (d.jobs.length ? btn("stop", "停止", "", "danger") : "")
+          : deadline
+            ? btn("restartRun", "开始新一轮", "", "muted")
+            : btn(
+                run.state === "paused" ? "resume" : "pause",
+                run.state === "paused"
+                  ? run.usedWakes >= run.maxAutoWakes
+                    ? "追加 " + wakeTopUpFor(run) + " 次并恢复"
+                    : "恢复"
+                  : "暂停",
+                "",
+                "muted",
+              )) + (d.jobs.length ? btn("stop", "停止", "", "danger") : "")
       : btn("editStudio", icon("sliders", 15) + " 团队", "", "muted") +
         btn("launch", icon("play", 14) + " 启动流程", "", "primary")) +
     btn("controls", "运行设置", "", "muted") +
@@ -1343,9 +1344,23 @@ const flowActions = [
   "proposals",
   "adopt",
   "dismissProposal",
+  "restartRun",
 ]
 async function runFlowAction(op, id) {
   const f = d.flow
+  if (op === "restartRun") {
+    const run = d.run
+    if (!run) return runFlowAction("launch")
+    if (!persistentDeadlinePassed(run)) return act("resume")
+    if (
+      !window.confirm(
+        uiLanguage.translate("已到持续模式最长运行时间。将结束本轮并开始新一轮，当前未完成的步骤会被取消。要继续吗？"),
+      )
+    )
+      return
+    if (await act("cancel")) return runFlowAction("launch")
+    return
+  }
   if (op === "gallery") {
     closeSides()
     return studio(false, true)
@@ -1387,7 +1402,7 @@ async function runFlowAction(op, id) {
         `<input type="hidden" name="revision" value="${f.revision}">${flowPath(f.spec.steps)}
  <label>本轮目标<textarea name="goal" rows="5" placeholder="说明要交付什么、允许修改的范围和验收标准" required maxlength="5000"></textarea></label>
  <p>启动后主策会先读取最新项目现状与本轮目标，自动生成本轮执行计划并给各岗位分配 TASK；执行计划不会改动主骨架。</p>
- ${launchBanner()}<div id="launch-preflight" class="preflight" hidden></div><p>预计 ${f.calls} 次会话调用，最多 ${f.parallel} 个并行。使用本机账户，可能产生费用。</p>`,
+ ${launchBanner()}<div id="launch-preflight" class="preflight" role="status" aria-live="polite" hidden></div><p>预计 ${f.calls} 次会话调用，最多 ${f.parallel} 个并行。使用本机账户，可能产生费用。</p>`,
         persistent ? "确认并启动持续模式" : "开始执行",
       ),
     )
@@ -1514,7 +1529,7 @@ async function runFlowAction(op, id) {
         const existing = field.value.split(/\r?\n/).map((line) => line.trim())
         const lines = deliverables
           .filter((item) => reviewOf(item) === "problem")
-          .map((item) => "- " + item.path + "：有问题")
+          .map((item) => "- " + item.path + (uiLanguage.locale === "en" ? ": " : "：") + uiLanguage.translate("有问题"))
           .filter((line) => !existing.includes(line))
         if (!lines.length) {
           toast(uiLanguage.translate("这些问题项已在意见中"))

@@ -1220,12 +1220,18 @@ function clarifyHTML(c) {
     const remaining = summary.remaining?.length
       ? `<p class="clarify-note"><b>${esc(t("仍需注意"))}：</b>${esc(summary.remaining.join("；"))}</p>`
       : ""
-    const confirmLabel = c.source === "plan" && c.run ? "确认并继续执行" : "确认并开始执行"
+    const continuingRun = c.source === "plan" && !!c.run
+    const startingPersistent = !continuingRun && d?.controls?.settings?.persistent === true
+    const confirmLabel = continuingRun ? "确认并继续执行" : startingPersistent ? "确认并启动持续模式" : "确认并开始执行"
+    const persistentNote =
+      startingPersistent && typeof persistentLaunchNotice === "function"
+        ? `<p class="clarify-note"><b>${esc(t("持续模式"))}：</b>${esc(persistentLaunchNotice())}</p>`
+        : ""
     return `${head("请审核主策对你需求的理解", `<span class="clarify-count">${esc(t("尚未开始执行"))}</span>`)}
       <p class="clarify-why">${esc(t("确认后才会按下面的目标规划与派工；如有不符，可以修改目标或返回改答案。"))}</p>
       <label class="clarify-goal-label" for="clarify-goal">${esc(t("我理解你要的成果"))}</label>
       <textarea id="clarify-goal" class="clarify-goal" rows="4" maxlength="5000" ${disabled}>${esc(state?.goalDraft ?? summary.goal)}</textarea>
-      <div class="clarify-summary">${summary.points.map(point).join("")}</div>${decisions}${remaining}${busy}
+      <div class="clarify-summary">${summary.points.map(point).join("")}</div>${decisions}${remaining}${persistentNote}${busy}
       <div class="clarify-foot"><button type="button" class="small muted" data-clarify="cancel" ${disabled}>${esc(t(cancelLabel))}</button>
       <button type="button" class="plain" data-clarify="revise" ${disabled}>${esc(t("返回修改答案"))}</button><span class="spacer"></span>
       <button type="button" class="primary" data-clarify="approve" ${disabled}>${esc(t(confirmLabel))}</button></div>`
@@ -1597,7 +1603,8 @@ function budgetInfo() {
           ? " · " +
             uiLanguage.translate("持续至") +
             " " +
-            new Date(d.run.persistentDeadlineAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+            new Date(d.run.persistentDeadlineAt).toLocaleString(uiLanguage.locale) +
+            (persistentDeadlinePassed(d.run) ? "（" + uiLanguage.translate("已到期") + "）" : "")
           : ""),
     )
   }
@@ -1729,6 +1736,14 @@ function renderQueue() {
       toast(uiLanguage.translate("已撤回并放回输入框，可修改后重新发送"))
     })
 }
+function wakeTopUpFor(run) {
+  if (run?.persistent) return 1000
+  const setting = Number(d?.controls?.settings?.wakeBudget ?? 0)
+  return Number.isInteger(setting) && setting >= 30 ? Math.min(1000, setting) : 100
+}
+function persistentDeadlinePassed(run) {
+  return !!(run?.persistent && run.persistentDeadlineAt && Date.now() >= run.persistentDeadlineAt)
+}
 function friendlyErrorText(message) {
   const raw = String(message || "").trim()
   const rules = [
@@ -1815,15 +1830,22 @@ function runbarInfo() {
   }
   if (run?.state === "paused") {
     const p = d.pause
-    const friendly = friendlyErrorText(p?.detail || p?.title || "")
+    const pauseKind = p?.kind || ""
+    const friendly = ["timeout", "call_failed", "budget", "summary_failed"].includes(pauseKind)
+      ? friendlyErrorText(p?.detail || p?.title || "")
+      : { hint: "" }
+    const deadline = persistentDeadlinePassed(run)
     return {
       kind: "pause",
       tone: "bad",
       title: p?.title ? t(p.title) : t("流程已暂停"),
-      detail: friendly.hint || p?.detail || "",
+      detail: friendly.hint || t(p?.detail || ""),
       raw: p?.detail || "",
       member: p?.member || null,
-      manual: p?.kind === "manual",
+      manual: pauseKind === "manual",
+      pauseKind,
+      deadline,
+      topUp: run.usedWakes >= run.maxAutoWakes ? wakeTopUpFor(run) : 0,
       since: run.updatedAt,
       action: "pause",
     }
@@ -1903,6 +1925,9 @@ function renderRunbar() {
     info.title,
     info.detail,
     info.raw || "",
+    info.deadline || "",
+    info.topUp || "",
+    info.pauseKind || "",
     info.since || 0,
     (info.jobs || []).map((job) => job.name + ":" + job.text + ":" + job.quiet + ":" + (job.quiet ? job.seconds : 0)).join("|"),
     budget?.text || "",
@@ -1933,14 +1958,23 @@ function renderRunbar() {
     actions = '<button type="button" class="small" data-runbar="clarify">' + esc(t("去回答")) + "</button>"
   else if (info.kind === "pause") {
     const failedMember = info.member && !info.manual && d?.members?.some((member) => member.id === info.member)
-    const resumeLabel = info.manual ? t("恢复") : t("只重试未完成岗位")
+    const resumeLabel = info.deadline
+      ? t("开始新一轮")
+      : info.topUp
+        ? t("追加 {0} 次并恢复").replace("{0}", String(info.topUp))
+        : info.manual
+          ? t("恢复")
+          : t("只重试未完成岗位")
+    const primary = info.deadline
+      ? btn("restartRun", resumeLabel, "", "small")
+      : btn("resume", resumeLabel, "", "small")
     actions =
-      (failedMember
-        ? btn("resume", resumeLabel, "", "small") +
+      (failedMember && !info.deadline
+        ? primary +
           '<button type="button" class="small plain" data-runbar="retry-model">' +
           esc(t("换模型后重试")) +
           "</button>"
-        : btn("resume", resumeLabel, "", "small")) +
+        : primary) +
       btn("controls", t("运行设置"), "", "small plain") +
       '<button type="button" class="small plain" data-runbar="diagnose">' +
       esc(t("复制诊断")) +
@@ -1954,11 +1988,11 @@ function renderRunbar() {
   const budgetHtml = budget
     ? `<div class="runbar-budget ${budget.tone || ""}"><span>${esc(budget.text)}</span>${
         budget.ratio !== null
-          ? `<span class="runbar-budget-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(budget.ratio * 100)}"><i></i></span><b>${Math.round(budget.ratio * 100)}%</b>`
+          ? `<span class="runbar-budget-bar" role="progressbar" aria-label="${esc(t("本轮预算使用比例"))}" aria-valuetext="${Math.round(budget.ratio * 100)}%" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(budget.ratio * 100)}"><i></i></span><b>${Math.round(budget.ratio * 100)}%</b>`
           : ""
       }</div>`
     : ""
-  box.innerHTML = `<div class="runbar-main"><span class="runbar-dot"></span><div class="runbar-text"><strong>${esc(info.title)}</strong>
+  box.innerHTML = `<div class="runbar-main"><span class="runbar-dot"></span><div class="runbar-text" role="status" aria-live="polite"><strong>${esc(info.title)}</strong>
     <small>${esc(info.detail)}${info.detail && elapsed ? " ·" : ""}${elapsed}</small>${budgetHtml}${raw}</div><div class="runbar-actions">${actions}</div></div>${jobs}`
   if (budget?.ratio !== null && budget?.ratio !== undefined) {
     const fill = box.querySelector(".runbar-budget-bar i")
@@ -1988,8 +2022,13 @@ function renderRunbar() {
         modal(
           uiLanguage.translate("换模型并重试") + " · " + name(failed.id),
           `<div id="retry-model-box">${selectionHTML(failed.agent.runtime, failed.model || "", failed.effort || "", !!failed.login)}</div>
-          <p>${esc(uiLanguage.translate("保存模型后只重试未完成岗位，已成功的成果会保留。"))}</p>
-          <footer><button type="button" class="muted" data-do="dismiss">${esc(uiLanguage.translate("取消"))}</button><button type="button" class="primary" id="retry-model-go">${esc(uiLanguage.translate("保存并重试"))}</button></footer>`,
+          <p>${esc(uiLanguage.translate("保存模型后只重试未完成岗位，已成功的成果会保留。"))}</p>${(() => {
+            const r = d?.run
+            const add = r && r.usedWakes >= r.maxAutoWakes ? wakeTopUpFor(r) : 0
+            return add
+              ? `<p>${esc(uiLanguage.translate("当前已达到调用上限，恢复时将追加 {0} 次调用。").replace("{0}", String(add)))}</p>`
+              : ""
+          })()}<footer><button type="button" class="muted" data-do="dismiss">${esc(uiLanguage.translate("取消"))}</button><button type="button" class="primary" id="retry-model-go">${esc(uiLanguage.translate("保存并重试"))}</button></footer>`,
         )
         const go = $("#retry-model-go")
         if (go)
@@ -2009,6 +2048,19 @@ function renderRunbar() {
               ],
             })
             if (!saved) return
+            if (persistentDeadlinePassed(d?.run)) {
+              toast(uiLanguage.translate("已到最长运行时间，请结束本轮并重新启动"))
+              return
+            }
+            const run = d?.run
+            const add = run && run.usedWakes >= run.maxAutoWakes ? wakeTopUpFor(run) : 0
+            if (
+              add &&
+              !window.confirm(
+                uiLanguage.translate("当前已达到调用上限，确认追加 {0} 次调用并重试未完成岗位？").replace("{0}", String(add)),
+              )
+            )
+              return
             if (await act("resume")) toast(uiLanguage.translate("已保存模型并只重试未完成岗位"))
           }
       }

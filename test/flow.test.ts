@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { rm } from "node:fs/promises"
 import { join } from "node:path"
 import { test, type TestContext } from "node:test"
@@ -9,6 +9,7 @@ import { TurnTimeoutError, type CliInput } from "../src/cli.ts"
 import { buildGeneratedFlow } from "../src/workflow-ai.ts"
 import { FINAL_QA_INSTRUCTION, REVIEWER_INSTRUCTION, ensureStaffingSteps } from "../src/flow.ts"
 import { wakeTopUp } from "../src/controls.ts"
+import { isTransientPersistentError, persistentWorldStamp } from "../src/persistent.ts"
 import { Workbench } from "../src/workbench.ts"
 import { saveApiProviders } from "../src/api.ts"
 import { tmpdir } from "./temp.ts"
@@ -82,7 +83,7 @@ async function setup(
   const run = () => app.service.getActiveRun(room)
   const review = () => ({ run: run()!.id, version: flow().version })
   const idle = async () => {
-    for (let i = 0; i < 20 && app.jobs.size; i++) await Promise.all([...app.jobs.values()].map((j) => j.done))
+    for (let i = 0; i < 200 && app.jobs.size; i++) await Promise.all([...app.jobs.values()].map((j) => j.done))
     assert.equal(app.jobs.size, 0)
   }
   const start = (goal = "交付测试项目") => act("startFlow", { revision: flow().revision, goal })
@@ -1518,6 +1519,66 @@ test("自动编排把顶层 QA 岗位与执行岗位分开并避免重复更新"
   assert.equal(ensureStaffingSteps(spec, false), false)
 })
 
+test("持续模式无进展指纹读取项目目录与隔离工作树状态，并按房间正确匹配", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "flow-stamp-"))
+  const project = join(dir, "project")
+  const worktree = join(dir, "worktree")
+  mkdirSync(project, { recursive: true })
+  mkdirSync(worktree, { recursive: true })
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+  const db = {
+    dataDir: dir,
+    get(sql: string, ...args: unknown[]) {
+      if (sql.includes("FROM projects")) return args[0] === "room_a" ? { directory: project } : undefined
+      if (sql.includes("FROM control_runs"))
+        return args[0] === "room_a"
+          ? { state: JSON.stringify({ isolation: { dirs: { m1: worktree }, integration: worktree } }) }
+          : undefined
+      return undefined
+    },
+  }
+  writeFileSync(join(project, "app.txt"), "a")
+  const first = await persistentWorldStamp(db as any, "room_a")
+  assert.notEqual(first, await persistentWorldStamp(db as any, "room_other"))
+  writeFileSync(join(project, "app.txt"), "ab")
+  const second = await persistentWorldStamp(db as any, "room_a")
+  assert.notEqual(second, first)
+  writeFileSync(join(worktree, "worker.txt"), "w")
+  const third = await persistentWorldStamp(db as any, "room_a")
+  assert.notEqual(third, second)
+  writeFileSync(join(worktree, "worker.txt"), "ww")
+  const fourth = await persistentWorldStamp(db as any, "room_a")
+  assert.notEqual(fourth, third)
+  const unavailable = {
+    dataDir: dir,
+    get(sql: string) {
+      if (sql.includes("FROM projects")) return { directory: join(dir, "missing") }
+      return undefined
+    },
+  }
+  assert.equal(await persistentWorldStamp(unavailable as any, "room_a"), null)
+})
+
+test("持续模式错误分类识别归一化后的限流、服务不可用与永久错误", () => {
+  for (const message of [
+    "请求受限或额度不足，请检查模型账户",
+    "模型服务暂时不可用（HTTP 503）",
+    "连接模型服务失败，请检查网络及服务地址",
+    "请求模型超时，请稍后重试",
+    "请求受限或额度不足（429）",
+  ])
+    assert.equal(isTransientPersistentError(message), true, message)
+  for (const message of [
+    "认证失败，请检查此工具的登录状态或模型配置",
+    "额度耗尽，请检查账户余额",
+    "模型不存在",
+    "接口或模型不存在（404）",
+    "磁盘空间不足",
+    "没有收到有效交付",
+  ])
+    assert.equal(isTransientPersistentError(message), false, message)
+})
+
 test("持续模式固化运行策略、安全上限与时长并阻止运行中切换", async (t) => {
   const f = await setup(t, team(1), async ({ context }) =>
     context.环节 === "规划" ? 'TASK {"to":"开发0","text":"实现"}' : "完成",
@@ -1605,7 +1666,7 @@ test("持续模式取消审查轮数上限，有文件进展时持续返工直�
     }
     if (context.环节 === "最终审查") {
       rounds++
-      return rounds <= 2
+      return rounds <= 4
         ? 'VERDICT {"pass":false,"summary":"还需完善","issues":["界面缺失"],"instructions":"继续修复"}'
         : 'VERDICT {"pass":true,"summary":"通过","issues":[],"instructions":""}'
     }
@@ -1619,8 +1680,8 @@ test("持续模式取消审查轮数上限，有文件进展时持续返工直�
   await f.start()
   await f.idle()
   assert.equal(f.run()?.state, "waiting_decision")
-  assert.equal(rounds, 3)
-  assert.equal(writes, 3)
+  assert.equal(rounds, 5)
+  assert.equal(writes, 5)
 })
 
 test("持续模式审查连续无进展会熔断并暂停", async (t) => {
@@ -1810,6 +1871,83 @@ test("持续模式暂停后迟到的执行结果不会写入流程，恢复后�
   assert.equal(f.flow().results.find((row) => row.idx === 1)?.body, "第二次交付")
 })
 
+test("持续模式仍受显式调用上限约束且不会自动恢复", async (t) => {
+  const f = await setup(
+    t,
+    team(1),
+    async ({ context }) => (context.环节 === "规划" ? 'TASK {"to":"开发0","text":"实现"}' : "完成"),
+    { persistentDelayMs: 20 },
+  )
+  await f.act("saveControls", { settings: { persistent: true, calls: 1 }, revision: f.flow().revision })
+  await f.start()
+  await f.idle()
+  await delay(80)
+  assert.equal(f.run()?.state, "paused")
+  assert.equal(f.calls.length, 1)
+  let state = (await f.act("state")) as any
+  assert.equal(state.detail.pause?.kind, "budget")
+  await f.act("saveControls", { settings: { persistent: true, calls: 10 }, revision: f.flow().revision })
+  await f.act("resume")
+  await f.idle()
+  assert.equal(f.run()?.state, "waiting_decision")
+  assert.equal(f.calls.length, 2)
+})
+
+test("持续模式第 21 次自动恢复前暂停且恢复计数保持 20", async (t) => {
+  let plans = 0
+  let project = ""
+  const f = await setup(
+    t,
+    team(1),
+    async ({ context }) => {
+      if (context.环节 === "规划") {
+        plans++
+        writeFileSync(join(project, "tick.txt"), "x".repeat(plans))
+        return 'ASK {"questions":[{"id":"q1","question":"选择样式？","why":"不确定","options":[{"label":"A","detail":"a"},{"label":"B","detail":"b"}]}]}'
+      }
+      return "完成"
+    },
+    { persistentDelayMs: 20 },
+  )
+  project = f.project
+  await f.act("saveControls", { settings: { persistent: true }, revision: f.flow().revision })
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "paused")
+  assert.equal(plans, 21)
+  assert.equal(f.run()?.persistentRecoveries, 20)
+  const state = (await f.act("state")) as any
+  assert.equal(state.detail.pause?.kind, "persistent_limit")
+  assert.match(state.detail.pause?.detail || "", /20/)
+})
+
+test("持续模式手动暂停会取消待执行的瞬时错误恢复定时器", async (t) => {
+  let work = 0
+  const f = await setup(
+    t,
+    team(1),
+    async ({ context }) => {
+      if (context.环节 === "规划") return 'TASK {"to":"开发0","text":"实现"}'
+      if (context.环节 === "实现") {
+        work++
+        throw Error("网络连接中断 timeout")
+      }
+      return context.环节 + "完成"
+    },
+    { persistentDelayMs: 150 },
+  )
+  await f.act("saveControls", { settings: { persistent: true }, revision: f.flow().revision })
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "paused")
+  await f.act("pause")
+  await delay(250)
+  assert.equal(work, 1)
+  assert.equal(f.run()?.state, "paused")
+  const state = (await f.act("state")) as any
+  assert.equal(state.detail.pause?.kind, "manual")
+})
+
 test("持续模式交替错误类型且文件无变化时同样触发无进展熔断", async (t) => {
   let plans = 0
   const f = await setup(t, team(1), async ({ context }) => {
@@ -1826,4 +1964,126 @@ test("持续模式交替错误类型且文件无变化时同样触发无进展�
   assert.equal(plans, 3)
   const state = (await f.act("state")) as any
   assert.equal(state.detail.pause?.kind, "persistent_stalled")
+})
+
+test("持续模式在没有 Git 基线的项目里仍会纠正缺失的申报文件", async (t) => {
+  let attempts = 0
+  const f = await setup(t, team(1), async ({ context }) => {
+    if (context.环节 === "规划") return 'TASK {"to":"开发0","text":"实现"}'
+    if (context.环节 === "实现") {
+      attempts++
+      if (attempts === 1) return '说明\nFILES ["missing.txt"]'
+      writeFileSync(join(f.project, "missing.txt"), "done")
+      return '已创建文件\nFILES ["missing.txt"]'
+    }
+    return context.环节 + "完成"
+  })
+  mkdirSync(f.project, { recursive: true })
+  writeFileSync(join(f.project, ".git"), "gitdir: nowhere\n")
+  await f.act("saveControls", { settings: { persistent: true }, revision: f.flow().revision })
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "waiting_decision")
+  assert.equal(attempts, 2)
+  const second = f.calls.filter((call) => call.context.环节 === "实现")[1]
+  assert.match(second.context.人工意见 || "", /未找到申报文件/)
+})
+
+test("普通模式并行超时后迟到的普通失败不会删除超时自动恢复标记", async (t) => {
+  let timedOut = false
+  let failed = false
+  const spec = team(2)
+  spec.steps = [spec.steps[1]]
+  const f = await setup(t, spec, async ({ context }) => {
+    if (context.环节 !== "实现") return "完成"
+    if (context.会话 === "开发1" && !timedOut) {
+      timedOut = true
+      throw new TurnTimeoutError(30)
+    }
+    if (context.会话 === "开发0" && !failed) {
+      failed = true
+      await delay(60)
+      throw Error("认证失败，请检查此工具的登录状态或模型配置")
+    }
+    return "已完成"
+  })
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "paused")
+  assert.ok(f.app.store.get("SELECT 1 FROM timeout_recovery WHERE run=?", f.run()!.id))
+  await f.reopen()
+  await f.idle()
+  assert.equal(f.run()?.state, "waiting_decision")
+  assert.ok(f.flow().results.some((row) => row.idx === 0 && row.body.includes("已完成")))
+})
+
+test("持续模式并行瞬时失败后遇到永久失败会取消自动恢复并保持暂停", async (t) => {
+  const spec = team(2)
+  spec.steps = [spec.steps[1]]
+  let calls = 0
+  const f = await setup(
+    t,
+    spec,
+    async ({ context }) => {
+      if (context.环节 !== "实现") return "完成"
+      calls++
+      if (context.会话 === "开发0") throw Error("网络连接中断 timeout")
+      await delay(30)
+      throw Error("认证失败，请检查此工具的登录状态或模型配置")
+    },
+    { persistentDelayMs: 80 },
+  )
+  await f.act("saveControls", { settings: { persistent: true }, revision: f.flow().revision })
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "paused")
+  const state = (await f.act("state")) as any
+  assert.equal(state.detail.pause?.kind, "call_failed")
+  assert.match(state.detail.pause?.detail || "", /认证失败/)
+  assert.equal(f.run()?.persistentRecoveries, 0)
+  const before = calls
+  await delay(150)
+  assert.equal(f.run()?.state, "paused")
+  assert.equal(calls, before)
+  const messages = (await f.act("state") as any).detail.messages
+  assert.ok(messages.some((m: any) => m.text.includes("不会自动恢复")))
+})
+
+test("持续模式截止时间定时器会取消在途调用并暂停", async (t) => {
+  let entered!: () => void
+  const running = new Promise<void>((resolve) => (entered = resolve))
+  let aborted = false
+  const f = await setup(t, team(1), async ({ context, input }) => {
+    if (context.环节 === "规划") return 'TASK {"to":"开发0","text":"实现"}'
+    entered()
+    await new Promise<void>((resolve) => {
+      if (input.signal?.aborted) return resolve()
+      input.signal?.addEventListener(
+        "abort",
+        () => {
+          aborted = true
+          resolve()
+        },
+        { once: true },
+      )
+    })
+    throw Error("aborted")
+  })
+  await f.act("saveControls", { settings: { persistent: true }, revision: f.flow().revision })
+  await f.start()
+  await running
+  const run = f.run()!
+  const roomId = f.app.service.listRooms()[0].id
+  f.app.store.run("UPDATE runs SET persistent_deadline_at=? WHERE id=?", Date.now() + 80, run.id)
+  ;(f.app as any).armPersistentDeadline(roomId)
+  const end = Date.now() + 3000
+  while (Date.now() < end && f.run()?.state !== "paused") await delay(20)
+  await f.idle()
+  assert.equal(f.run()?.state, "paused")
+  assert.equal(aborted, true)
+  const state = (await f.act("state")) as any
+  assert.equal(state.detail.pause?.kind, "persistent_limit")
+  assert.match(state.detail.pause?.title || "", /最长运行时间/)
+  assert.match(state.detail.pause?.detail || "", /取消在途调用|正在进行的调用已取消/)
+  assert.equal(f.calls.length, 2)
 })

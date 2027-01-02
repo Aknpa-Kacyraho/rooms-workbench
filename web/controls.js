@@ -57,10 +57,21 @@ function quickStart() {
       showControls()
   }
 }
+function persistentLaunchNotice() {
+  return uiLanguage.translate(
+    "持续模式已开启：持续规划、返工与审查直到最终交付验收；可能产生大量模型调用与费用，自动决策非阻断歧义；中途人工确认点和最终验收仍需你确认；重启后不自动续跑；达到安全时长/调用上限或无进展时暂停。",
+  )
+}
 function launchBanner() {
   const c = d.controls.settings
   const mcp = [...new Set(Object.values(c.seats || {}).flatMap((s) => s.mcp || []))]
-  return `<div class="rc-box">${c.persistent ? "持续模式已开启：持续规划、返工与审查直到最终交付验收；可能产生大量模型调用与费用，自动决策非阻断歧义；中途人工确认点和最终验收仍需你确认；重启后不自动续跑；达到安全时长/调用上限或无进展时暂停。<br>" : ""}${c.localOnly ? "精简工具 · " : ""}MCP 自动按需网关${mcp.length ? "（直连：" + esc(mcp.join("、")) + "）" : ""} · ${c.isolated ? "独立 Git 工作树" : "共享项目目录 · 并行写入可能冲突"}${c.reviewer ? " · 最终审查官（最多 " + (c.reviewRounds ?? 3) + " 轮）" : ""}<br>${c.command ? "验收需通过 " + esc(c.command) : "未配置独立验证"} · ${c.calls ? c.calls + " 次上限" : "按流程预算"}${c.tokens ? " · " + c.tokens + " Token" : ""}</div>`
+  const gateway = uiLanguage.translate("MCP 自动按需网关")
+  const direct = mcp.length ? uiLanguage.translate("（直连：{0}）").replace("{0}", mcp.join("、")) : ""
+  const reviewer = c.reviewer
+    ? " · " + uiLanguage.translate("最终审查官（最多 {0} 轮）").replace("{0}", String(c.reviewRounds ?? 3))
+    : ""
+  const persistent = c.persistent ? persistentLaunchNotice() + "<br>" : ""
+  return `<div class="rc-box">${persistent}${c.localOnly ? "精简工具 · " : ""}${gateway}${direct} · ${c.isolated ? "独立 Git 工作树" : "共享项目目录 · 并行写入可能冲突"}${reviewer}<br>${c.command ? "验收需通过 " + esc(c.command) : "未配置独立验证"} · ${c.calls ? c.calls + " 次上限" : "按流程预算"}${c.tokens ? " · " + c.tokens + " Token" : ""}</div>`
 }
 function verificationView(state) {
   const p = state?.preview,
@@ -106,8 +117,8 @@ function recommendations() {
 function showControls() {
   const { settings: c, state: s, usage: u } = d.controls
   const locked = d.run ? "disabled" : ""
-  const num = (k, title, x, max = 1e9, step = "1", min = 0) =>
-    `<label>${title}<input name="${k}" type="number" required min="${min}" max="${max}" step="${step}" value="${x ?? 0}"></label>`
+  const num = (k, title, x, max = 1e9, step = "1", min = 0, extra = "") =>
+    `<label>${title}<input name="${k}" type="number" required min="${min}" max="${max}" step="${step}" value="${x ?? 0}" ${extra}></label>`
   const list = d.flow.seats
     .map(({ member: id }) => {
       const m = member(id),
@@ -116,13 +127,13 @@ function showControls() {
       if (!m) return ""
       const options = [...new Set([...(tool(m.agent.runtime)?.mcp || []), ...(r.mcp || [])])]
       const mcp = options.length
-        ? `<p>可选直连 MCP · 无需勾选：rooms 按需网关已默认可用，智能体会自行发现并调用；只有希望某个 MCP 直接注入工具列表时才勾选（会随会话一起加载）</p><div class="rc-cols">${options
+        ? `<p>${esc(uiLanguage.translate("可选直连 MCP · 无需勾选：rooms 按需网关已默认可用，智能体会自行发现并调用；只有希望某个 MCP 直接注入工具列表时才勾选（会随会话一起加载）"))}</p><div class="rc-cols">${options
             .map(
               (n) =>
                 `<label class="choice"><input type="checkbox" name="mcp" value="${esc(n)}" ${(r.mcp || []).includes(n) ? "checked" : ""} ${locked}>${esc(n)}</label>`,
             )
             .join("")}</div>`
-        : `<p>可选直连 MCP · 此工具没有发现可配置的 MCP；rooms 按需网关仍可用</p>`
+        : `<p>${esc(uiLanguage.translate("可选直连 MCP · 此工具没有发现可配置的 MCP；rooms 按需网关仍可用"))}</p>`
       return `<details data-seat="${esc(id)}"><summary>${name(id)} · ${esc(m.model || tool(m.agent.runtime).name)} · ${used?.calls || 0} 次</summary>
  <div class="rc-cols"><label>工具权限<select name="access" ${locked}>${pick("native", "工具原有权限", r.access)}${tool(m.agent.runtime).restricted ? pick("read-only", "只读", r.access) + pick("workspace-write", "工作区可写", r.access) : ""}</select></label>
  ${num("calls", "本轮调用上限", r.calls, 10000)}
@@ -141,7 +152,7 @@ function showControls() {
          .map(([id, path]) => name(id) + "　" + esc(path))
          .join(
            "\n",
-         )}\n集成　${esc(s.isolation.integration)}\n${esc(s.applied || "尚未应用")}</pre></details>${!d.run ? (s.applied && !s.restored ? btn("restoreTrees", "撤回应用", "", "line") : "") + btn("cleanTrees", "清理工作树", "", "line") + btn("keepTrees", "保留并归档", "", "muted") : ""}</div>`
+         )}\n${esc(uiLanguage.translate("集成"))}　${esc(s.isolation.integration)}\n${esc(s.applied || uiLanguage.translate("尚未应用"))}</pre></details>${!d.run ? (s.applied && !s.restored ? btn("restoreTrees", "撤回应用", "", "line") : "") + btn("cleanTrees", "清理工作树", "", "line") + btn("keepTrees", "保留并归档", "", "muted") : ""}</div>`
      : ""
  }
  ${!d.run && s?.check ? verificationView(s) : ""}
@@ -156,7 +167,7 @@ function showControls() {
  <h3>调度与预算</h3>
  <label class="choice">精简工具 · 本地代码任务<input type="checkbox" name="localOnly" ${c.localOnly ? "checked" : ""} ${locked}></label>
  <p>减少内置工具说明，保留项目指令和本地读写。未开启 Git 隔离或受限权限时，同一岗位会自动续接上一次对话，不再每轮新建。此选项不限制联网。</p>
- <p>外部 MCP 默认通过 rooms 按需网关提供：会话启动时只加载这一个轻量网关，智能体需要 GitHub、浏览器、Blender、COMSOL、Godot 等能力时会自己调用 mcp_list → mcp_tools → mcp_call，目标服务才启动，不会一次性加载全部，也不需要你手动勾选。下方复选框是可选的直连注入，不勾选即可。</p><div class="rc-cols">
+ <p>${esc(uiLanguage.translate("外部 MCP 默认通过 rooms 按需网关提供：会话启动时只加载这一个轻量网关，智能体需要 GitHub、浏览器、Blender、COMSOL、Godot 等能力时会自己调用 mcp_list → mcp_tools → mcp_call，目标服务才启动，不会一次性加载全部，也不需要你手动勾选。下方复选框是可选的直连注入，不勾选即可。"))}</p><div class="rc-cols">
  ${num("parallel", "并行会话", c.parallel, 8, 1, 1)}${num("retries", "执行失败自动重试", c.retries, 3)}
  ${num("calls", "本轮调用上限", c.calls, 10000)}${num("tokens", "本轮 Token 预算", c.tokens)}
  ${num("cost", "本轮估算费用上限", c.cost, 1e9, "any")}${num("timeout", "单轮超时（分钟）", c.timeout ?? 120, 720, "1", 1)}
@@ -166,12 +177,12 @@ function showControls() {
   <h3>最终审查官</h3>
   <label class="choice"><input type="checkbox" name="reviewer" ${c.reviewer ? "checked" : ""} ${locked}>启用最终审查官</label>
   <p>开启后工作流（自动或自定义）会在交付验收前增加「最终审查」：独立审查官对照你的原始需求与验收标准检查最终产物，不符合就自动打回主策重新规划并返工，循环直到通过或达到轮数上限。关闭后工作流不包含此步骤。仅在下一轮开始前切换。</p>
-  ${num("reviewRounds", "最多审查轮数（打回次数）", c.reviewRounds ?? 3, 12, "1", 1)}
+  ${num("reviewRounds", "最多审查轮数（打回次数）", c.reviewRounds ?? 3, 12, "1", 1, locked)}
  <h3>持续模式</h3>
  <label class="choice"><input type="checkbox" name="persistent" ${c.persistent ? "checked" : ""} ${locked}>持续模式（谨慎开启）</label>
  <p>持续模式仅对下一轮启动的流程生效：解除常规自动唤醒预算与最终审查轮数上限，允许主策对非阻断性歧义自行决策并持续返工，直到最终交付验收或触发安全停止。它会持续产生模型调用与费用；流程中的人工确认点和最终验收仍需你确认；应用重启后不会自动续跑。显式 Token/费用/调用上限与工具权限仍然生效。</p>
- ${num("persistentHours", "最长持续运行（小时）", c.persistentHours ?? 24, 48, "1", 1)}
- <p>持续运行时长默认 24 小时（可设 1 至 48）。持续模式另有 1000 次安全调用上限、每类操作最多 3 次无进展熔断和全轮 20 次自动恢复上限；触发后暂停等待你决定，不会静默续跑。</p>
+ ${num("persistentHours", "最长持续运行（小时）", c.persistentHours ?? 24, 48, "1", 1, locked)}
+ <p>持续运行时长默认 24 小时（可设 1 至 48）。持续模式另有初始 1000 次安全调用上限（手动追加后相应增加）、同一文件指纹下累计 3 次失败无进展熔断和全轮 20 次自动恢复上限；触发后暂停等待你决定，不会静默续跑。</p>
  <h3>会话权限与计价</h3><p>Codex 可选原生沙箱权限。OpenCode、Harness 可在 Windows 便携版限制文件写入，可写模式需 Git 隔离。受限会话使用独立配置目录和环境认证，不加载桌面登录。仍可读取文件及联网。</p>${list}
  <footer>${btn("dismiss", "关闭", "", "muted")}<button class="primary" type="submit">保存设置</button></footer></form>`,
   )

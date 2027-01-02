@@ -229,6 +229,8 @@ test("持续模式设置、确认提示、安全状态与桌面分发清单已�
   const controls = read("web/controls.js")
   assert.match(controls, /name="persistent"/)
   assert.match(controls, /num\("persistentHours"/)
+  assert.match(controls, /num\("reviewRounds"[^\n]*locked\)/)
+  assert.match(controls, /num\("persistentHours"[^\n]*locked\)/)
   assert.match(controls, /持续模式已开启/)
   assert.match(read("src/persistent.ts"), /PERSISTENT_STALL_LIMIT = 3/)
   assert.match(read("src/controls.ts"), /persistentHours/)
@@ -237,8 +239,147 @@ test("持续模式设置、确认提示、安全状态与桌面分发清单已�
   assert.match(read("src/flow.ts"), /persistent_stalled/)
   assert.match(read("web/studio.js"), /确认并启动持续模式/)
   assert.match(read("web/app.js"), /持续模式/)
+  assert.match(read("web/app.js"), /startingPersistent[\s\S]*?persistentLaunchNotice/)
   assert.match(read("web/i18n-controls.js"), /持续模式（谨慎开启）/)
   assert.match(read("scripts/build-desktop.ps1"), / persistent\.ts /)
+})
+
+test("持续模式运行栏按暂停类型展示真实原因，并显示追加额度与截止状态", () => {
+  const start = app.indexOf("function wakeTopUpFor")
+  const end = app.indexOf("function copyDiagnostics")
+  assert.ok(start >= 0 && end > start)
+  const source = app.slice(start, end)
+  const evalInfo = (d: unknown) =>
+    runInNewContext(source + "\nrunbarInfo()", {
+      d,
+      name: (id: string) => id,
+      uiLanguage: { translate: (v: string) => v, locale: "zh-CN" },
+    })
+  const limit = "本轮已达到 1000 次安全调用上限，已暂停等待你决定是否追加额度后继续。"
+  const budget = evalInfo({
+    run: { state: "paused", persistent: true, usedWakes: 1000, maxAutoWakes: 1000, updatedAt: Date.now() },
+    pause: { kind: "persistent_limit", title: "持续模式已达到安全调用上限", detail: limit },
+    controls: { settings: { wakeBudget: 0 } },
+  })
+  assert.equal(budget.detail, limit)
+  assert.equal(budget.topUp, 1000)
+  const stalledDetail = "连续 3 次在「单轮超时」上未检测到项目文件变化或有效进展，已暂停等待你检查。"
+  const stalled = evalInfo({
+    run: { state: "paused", persistent: true, usedWakes: 10, maxAutoWakes: 1000, updatedAt: Date.now() },
+    pause: { kind: "persistent_stalled", title: "持续模式已暂停：连续无进展", detail: stalledDetail },
+  })
+  assert.equal(stalled.detail, stalledDetail)
+  const expired = evalInfo({
+    run: {
+      state: "paused",
+      persistent: true,
+      usedWakes: 10,
+      maxAutoWakes: 1000,
+      persistentDeadlineAt: Date.now() - 1000,
+      updatedAt: Date.now(),
+    },
+    pause: { kind: "persistent_limit", title: "持续模式已达最长运行时间", detail: "到期" },
+  })
+  assert.equal(expired.deadline, true)
+  const timeout = evalInfo({
+    run: { state: "paused", updatedAt: Date.now() },
+    pause: { kind: "timeout", title: "单轮等待超时", detail: "请求超时" },
+  })
+  assert.match(timeout.detail, /网络较慢/)
+})
+
+test("持续模式按钮按截止时间和调用上限显示对应动作", () => {
+  const studio = read("web/studio.js")
+  const start = studio.indexOf("function flowControls()")
+  const end = studio.indexOf("function flowMenu()")
+  assert.ok(start >= 0 && end > start)
+  const source = studio.slice(start, end)
+  const render = (d: unknown, deadlinePassed: boolean) =>
+    runInNewContext(source + "\nflowControls()", {
+      d,
+      btn: (op: string, label: string) => `<button data-do="${op}">${label}</button>`,
+      icon: () => "",
+      persistentDeadlinePassed: () => deadlinePassed,
+      wakeTopUpFor: (run: any) => (run?.persistent ? 1000 : 100),
+    })
+  const base = {
+    clarification: null,
+    room: { archivedAt: null },
+    jobs: [],
+    flow: { waiting: false },
+    controls: { settings: { wakeBudget: 0 } },
+  }
+  const expired = render(
+    {
+      ...base,
+      run: { state: "paused", persistent: true, usedWakes: 10, maxAutoWakes: 1000, persistentDeadlineAt: 1 },
+    },
+    true,
+  )
+  assert.match(expired, /data-do="restartRun"/)
+  assert.match(expired, /开始新一轮/)
+  assert.doesNotMatch(expired, /data-do="resume"/)
+  const atLimit = render(
+    {
+      ...base,
+      run: { state: "paused", persistent: true, usedWakes: 1000, maxAutoWakes: 1000 },
+    },
+    false,
+  )
+  assert.match(atLimit, /data-do="resume"/)
+  assert.match(atLimit, /追加 1000 次并恢复/)
+})
+
+test("持续模式启动横幅与设置页面在英文模式下翻译完整", () => {
+  const controls = read("web/controls.js")
+  const start = controls.indexOf("function persistentLaunchNotice()")
+  const end = controls.indexOf("function verificationView")
+  assert.ok(start >= 0 && end > start)
+  const sandbox: any = { window: { roomsEnglish: [] } }
+  for (const file of ["web/i18n-studio.js", "web/i18n-controls.js", "web/i18n-errors.js", "web/i18n-main.js"])
+    runInNewContext(read(file), sandbox)
+  const exact = new Map<string, string>()
+  for (const group of sandbox.window.roomsEnglish) for (const [zh, en] of group) exact.set(zh, en)
+  const translate = (value: string) => exact.get(value.trim()) ?? value
+  const html = runInNewContext(controls.slice(start, end) + "\nlaunchBanner()", {
+    d: {
+      controls: {
+        settings: {
+          persistent: true,
+          localOnly: true,
+          isolated: true,
+          reviewer: true,
+          reviewRounds: 3,
+          seats: { owner: { mcp: ["github", "filesystem"] } },
+          command: "",
+          calls: 0,
+          tokens: 0,
+        },
+      },
+    },
+    esc: (value: unknown) => String(value),
+    uiLanguage: { translate, locale: "en" },
+  })
+  assert.match(html, /MCP on-demand gateway/)
+  assert.match(html, /\(direct: github、filesystem\)/)
+  assert.match(html, /Final reviewer \(up to 3 rounds\)/)
+  assert.match(html, /Persistent mode is on:/)
+  assert.doesNotMatch(html, /MCP 自动按需网关|最终审查官（最多|持续模式已开启/)
+  for (const zh of [
+    "可选直连 MCP · 无需勾选：rooms 按需网关已默认可用，智能体会自行发现并调用；只有希望某个 MCP 直接注入工具列表时才勾选（会随会话一起加载）",
+    "可选直连 MCP · 此工具没有发现可配置的 MCP；rooms 按需网关仍可用",
+    "外部 MCP 默认通过 rooms 按需网关提供：会话启动时只加载这一个轻量网关，智能体需要 GitHub、浏览器、Blender、COMSOL、Godot 等能力时会自己调用 mcp_list → mcp_tools → mcp_call，目标服务才启动，不会一次性加载全部，也不需要你手动勾选。下方复选框是可选的直连注入，不勾选即可。",
+    "项目目录不可用",
+    "磁盘空间不足",
+    "有会话的工具未检测到",
+    "未发现 Git 仓库",
+    "有待确认的需求澄清",
+    "持续模式在应用重启后已暂停",
+    "已到持续模式最长运行时间。将结束本轮并开始新一轮，当前未完成的步骤会被取消。要继续吗？",
+  ])
+    assert.notEqual(translate(zh), zh, zh)
+  const linked = exact.get("连续 {0} 次在「{1}」上未检测到项目文件变化或有效进展，已暂停等待你检查。")
+  assert.ok(linked?.includes("{0}") && linked?.includes("{1}"))
 })
 
 test("面板刷新与设计器编辑保留滚动位置", () => {

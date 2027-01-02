@@ -143,6 +143,7 @@ export class Workbench implements AgentAdapter {
   private readonly retryDelays: number[]
   private readonly persistentDelayMs: number
   private persistentTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private persistentDeadlineTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private operations = new Map<string, { signal: AbortController; done: Promise<unknown> }>()
   private closing = false
   private apiCache: { stamp: string; list: ApiProvider[] } | null = null
@@ -185,7 +186,9 @@ export class Workbench implements AgentAdapter {
     initClarify(db)
     db.exec(`
       CREATE TABLE IF NOT EXISTS timeout_recovery(run TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE);
-      CREATE TRIGGER IF NOT EXISTS clear_timeout_recovery AFTER UPDATE OF state ON runs
+      DROP TRIGGER IF EXISTS clear_timeout_recovery;
+      CREATE TRIGGER clear_timeout_recovery AFTER UPDATE OF state ON runs
+      WHEN OLD.state = 'paused' AND NEW.state <> 'paused'
       BEGIN DELETE FROM timeout_recovery WHERE run=NEW.id; END;
     `)
     for (const row of db.all<{ room: string; spec: string }>("SELECT room,spec FROM designs")) {
@@ -241,6 +244,28 @@ export class Workbench implements AgentAdapter {
           senderKind: "system",
           text: "持续模式在应用重启后已暂停，请检查工具会话与文件变更后再手动恢复。",
         })
+    }
+    for (const row of db.all<{ id: string; room_id: string }>(
+      "SELECT r.id,r.room_id FROM runs r JOIN flow_runs f ON f.run=r.id WHERE r.state='paused' AND r.persistent=1",
+    )) {
+      const run = app.service.getActiveRun(row.room_id)
+      if (run?.id !== row.id) continue
+      const pause = getRunPause(db, row.room_id, row.id)
+      if (!pause || !isPersistentTimerRecoverable(pause.kind, pause.detail)) continue
+      setRunPause(
+        db,
+        row.room_id,
+        row.id,
+        "restart",
+        "应用重启后已暂停",
+        "持续模式不会在自动退避等待期间跨重启续跑；请检查后手动恢复。",
+      )
+      db.run("DELETE FROM timeout_recovery WHERE run=?", row.id)
+      await app.service.sendMessage({
+        roomId: row.room_id,
+        senderKind: "system",
+        text: "持续模式在重启后不会继续等待自动重试或自动续跑，请检查工具会话与文件变更后手动恢复。",
+      })
     }
     for (const row of db.all<{ id: string; room_id: string; persistent: number }>(
       "SELECT r.id,r.room_id,r.persistent FROM timeout_recovery t JOIN runs r ON t.run=r.id JOIN flow_runs f ON f.run=r.id WHERE r.state='paused'",
@@ -659,8 +684,11 @@ export class Workbench implements AgentAdapter {
         else this.store.run("DELETE FROM usage_base WHERE member=?", member.id)
       }
       received = true
+      const flowRunForCapture = e.metadata.flow ? s.getActiveRun(roomId) : undefined
+      const stalePersistentResult = !!(flowRunForCapture?.persistent && flowRunForCapture.state !== "running")
       if (
         tree &&
+        !stalePersistentResult &&
         !(e.metadata.purpose === "plan" && /^(?:\*{1,2})?\s*BLOCKED\b/i.test(result.text.trim()))
       )
         await captureIsolation(tree, member.id, idx)
@@ -737,27 +765,49 @@ export class Workbench implements AgentAdapter {
         )
         const pauseKind = timeout ? "timeout" : budgetFailure ? "budget" : "call_failed"
         const pauseTitle = timeout ? "单轮等待超时" : pauseKind === "budget" ? "已达到运行预算" : "岗位调用失败"
+        const recoverable = run.persistent && isPersistentTimerRecoverable(pauseKind, detail)
         const wasRunning = run.state === "running"
+        let retry = false
+        let overridden = false
+        const pauseExtra = {
+          member: member.id,
+          step: Number.isInteger(Number(e.metadata.index)) ? Number(e.metadata.index) : null,
+        }
         if (wasRunning) {
           this.store.transaction(() => {
             s.pauseRun(run.id)
             if (timeout) this.store.run("INSERT INTO timeout_recovery(run) VALUES(?)", run.id)
-            setRunPause(s.store, roomId, run.id, pauseKind, pauseTitle, member.name + " · " + detail, {
-              member: member.id,
-              step: Number.isInteger(Number(e.metadata.index)) ? Number(e.metadata.index) : null,
-            })
+            setRunPause(s.store, roomId, run.id, pauseKind, pauseTitle, member.name + " · " + detail, pauseExtra)
           })
-        } else if (!timeout) this.store.run("DELETE FROM timeout_recovery WHERE run=?", run.id)
-        const retry = wasRunning && run.persistent && isPersistentTimerRecoverable(pauseKind, detail)
-        if (retry) this.armPersistentRecovery(roomId, run.id, pauseKind)
+          retry = recoverable
+        } else {
+          const existing = getRunPause(s.store, roomId, run.id)
+          const pausedByTimeout = existing?.kind === "timeout"
+          if (!timeout && !pausedByTimeout) this.store.run("DELETE FROM timeout_recovery WHERE run=?", run.id)
+          if (run.persistent) {
+            const timerPending = this.persistentTimers.has(roomId)
+            const timerPause = existing && ["timeout", "call_failed", "summary_failed"].includes(existing.kind)
+            if (timerPause && !recoverable) {
+              this.clearPersistentTimer(roomId)
+              this.store.run("DELETE FROM timeout_recovery WHERE run=?", run.id)
+              setRunPause(s.store, roomId, run.id, pauseKind, pauseTitle, member.name + " · " + detail, pauseExtra)
+              overridden = true
+            } else if (timerPause && recoverable && timerPending) {
+              retry = true
+            }
+          }
+        }
+        if (retry && wasRunning) this.armPersistentRecovery(roomId, run.id, pauseKind)
         await s.sendMessage({
           roomId,
           senderKind: "system",
           text: retry
             ? "流程遇到可恢复错误，持续模式将自动退避重试；已保存的结果不会重跑，恢复后会重试未完成的会话。"
-            : run.persistent
-              ? "流程已暂停，请检查连接后恢复。已保存的结果不会重跑，恢复后会重试未完成的会话。"
-              : "流程已暂停，请检查连接后恢复。已成功的并行会话不会重跑。",
+            : overridden
+              ? "持续模式遇到需要你处理的错误，已暂停且不会自动恢复；请检查连接、额度或配置后手动恢复；已保存的结果不会重跑。"
+              : run.persistent
+                ? "流程已暂停，请检查连接后恢复。已保存的结果不会重跑，恢复后会重试未完成的会话。"
+                : "流程已暂停，请检查连接后恢复。已成功的并行会话不会重跑。",
         })
         return
       }
@@ -792,8 +842,10 @@ export class Workbench implements AgentAdapter {
     }
   }
   private stop(roomId?: string, member?: string) {
-    if (roomId) this.clearPersistentTimer(roomId)
-    else this.clearPersistentTimers()
+    if (roomId) {
+      this.clearPersistentTimer(roomId)
+      this.clearPersistentDeadline(roomId)
+    } else this.clearPersistentTimers()
     const clarifyIds = new Set<string>()
     for (const job of this.jobs.values()) {
       const { e } = job
@@ -814,27 +866,90 @@ export class Workbench implements AgentAdapter {
   private clearPersistentTimers() {
     for (const timer of this.persistentTimers.values()) clearTimeout(timer)
     this.persistentTimers.clear()
+    this.clearPersistentDeadlines()
+  }
+  private clearPersistentDeadline(roomId: string) {
+    const timer = this.persistentDeadlineTimers.get(roomId)
+    if (!timer) return
+    clearTimeout(timer)
+    this.persistentDeadlineTimers.delete(roomId)
+  }
+  private clearPersistentDeadlines() {
+    for (const timer of this.persistentDeadlineTimers.values()) clearTimeout(timer)
+    this.persistentDeadlineTimers.clear()
+  }
+  private armPersistentDeadline(roomId: string) {
+    this.clearPersistentDeadline(roomId)
+    if (this.closing) return
+    const run = this.service.getActiveRun(roomId)
+    if (!run?.persistent || !run.persistentDeadlineAt) return
+    if (run.state !== "running" && run.state !== "waiting_decision") return
+    const timer = setTimeout(
+      () => {
+        if (this.persistentDeadlineTimers.get(roomId) === timer) this.persistentDeadlineTimers.delete(roomId)
+        void this.handlePersistentDeadline(roomId, run.id).catch(() => {})
+      },
+      Math.max(10, run.persistentDeadlineAt - Date.now()),
+    )
+    this.persistentDeadlineTimers.set(roomId, timer)
+  }
+  private async handlePersistentDeadline(roomId: string, runId: string) {
+    if (this.closing) return
+    const run = this.service.getActiveRun(roomId)
+    if (!run || run.id !== runId || !run.persistent) return
+    if (!run.persistentDeadlineAt || Date.now() < run.persistentDeadlineAt) {
+      if (run.state === "running") this.armPersistentDeadline(roomId)
+      return
+    }
+    if (run.state !== "running") return
+    this.clearPersistentTimer(roomId)
+    this.stop(roomId)
+    const current = this.service.getActiveRun(roomId)
+    if (!current || current.id !== runId) return
+    if (current.state === "running") this.service.pauseRun(runId)
+    setRunPause(
+      this.store,
+      roomId,
+      runId,
+      "persistent_limit",
+      "持续模式已达最长运行时间",
+      "已达到持续模式的安全运行窗口，正在进行的调用已取消。请检查项目后在房间菜单取消本轮流程，再重新启动新流程。",
+    )
+    await this.service
+      .sendMessage({
+        roomId,
+        senderKind: "system",
+        text: "持续模式已达到最长运行时间，已暂停并取消在途调用。请取消本轮流程后重新启动新流程。",
+      })
+      .catch(() => {})
+  }
+  private persistentPauseToken(roomId: string, runId: string, pauseKind: string) {
+    const pause = getRunPause(this.store, roomId, runId)
+    if (!pause || pause.kind !== pauseKind) return ""
+    return [pause.kind, pause.createdAt, pause.member ?? "", pause.detail ?? ""].join("\u0000")
   }
   private armPersistentRecovery(roomId: string, runId: string, pauseKind: string) {
     if (this.closing) return
     this.clearPersistentTimer(roomId)
     const run = this.service.getActiveRun(roomId)
     if (!run || run.id !== runId || !run.persistent || run.state !== "paused") return
+    const pauseToken = this.persistentPauseToken(roomId, runId, pauseKind)
+    if (!pauseToken) return
     const recoveries = Number(run.persistentRecoveries ?? 0)
     const delay = Math.min(30000, this.persistentDelayMs * 2 ** Math.min(4, recoveries))
     const timer = setTimeout(() => {
       if (this.persistentTimers.get(roomId) === timer) this.persistentTimers.delete(roomId)
-      void this.runPersistentRecovery(roomId, runId, pauseKind).catch(() => {})
+      void this.runPersistentRecovery(roomId, runId, pauseKind, pauseToken).catch(() => {})
     }, delay)
     this.persistentTimers.set(roomId, timer)
   }
-  private async runPersistentRecovery(roomId: string, runId: string, pauseKind: string) {
+  private async runPersistentRecovery(roomId: string, runId: string, pauseKind: string, pauseToken: string) {
     if (this.closing) return
     const run = this.service.getActiveRun(roomId)
     if (!run || run.id !== runId || !run.persistent || run.state !== "paused") return
     if (this.service.getRoom(roomId).archivedAt) return
     const pause = getRunPause(this.store, roomId, runId)
-    if (!pause || pause.kind !== pauseKind) return
+    if (!pause || pause.kind !== pauseKind || this.persistentPauseToken(roomId, runId, pauseKind) !== pauseToken) return
     if (activeClarification(this.store, roomId)) return
     if (this.roomBusy(roomId) || this.operations.size) {
       this.armPersistentRecovery(roomId, runId, pauseKind)
@@ -847,13 +962,13 @@ export class Workbench implements AgentAdapter {
         runId,
         "persistent_limit",
         "持续模式已达最长运行时间",
-        "已达到持续模式的安全运行窗口，已暂停等待你检查项目并决定是否继续。",
+        "已达到持续模式的安全运行窗口；到期后不能直接恢复，请取消本轮流程后重新启动新流程。",
       )
       await this.service
         .sendMessage({
           roomId,
           senderKind: "system",
-          text: "持续模式已达到最长运行时间，已暂停等待你决定。",
+          text: "持续模式已达到最长运行时间，已暂停；请取消本轮流程后重新启动新流程。",
         })
         .catch(() => {})
       return
@@ -868,11 +983,12 @@ export class Workbench implements AgentAdapter {
       !current.persistent ||
       current.state !== "paused" ||
       !currentPause ||
-      currentPause.kind !== pauseKind
+      currentPause.kind !== pauseKind ||
+      this.persistentPauseToken(roomId, runId, pauseKind) !== pauseToken
     )
       return
     const signal = pauseKind === "timeout" ? "timeout" : pauseKind
-    const attempt = recordPersistentAttempt(this.store, runId, signal, stamp)
+    const attempt = stamp ? recordPersistentAttempt(this.store, runId, signal, stamp) : { count: 0, stop: false }
     if (attempt.stop) {
       setRunPause(
         this.store,
@@ -892,8 +1008,10 @@ export class Workbench implements AgentAdapter {
         .catch(() => {})
       return
     }
-    const recoveries = incrementPersistentRecovery(this.store, runId)
-    if (recoveries > PERSISTENT_MAX_RECOVERIES) {
+    const currentRecoveries = Number(
+      this.store.get<{ n: number }>("SELECT persistent_recoveries n FROM runs WHERE id=?", runId)?.n ?? 0,
+    )
+    if (currentRecoveries >= PERSISTENT_MAX_RECOVERIES) {
       setRunPause(
         this.store,
         roomId,
@@ -912,6 +1030,7 @@ export class Workbench implements AgentAdapter {
         .catch(() => {})
       return
     }
+    const recoveries = incrementPersistentRecovery(this.store, runId)
     try {
       this.service.resumeRun(runId, "persistent")
       clearRunPause(this.store, roomId, runId)
@@ -927,6 +1046,7 @@ export class Workbench implements AgentAdapter {
       )
       return
     }
+    this.armPersistentDeadline(roomId)
     await this.service
       .sendMessage({
         roomId,
@@ -947,14 +1067,40 @@ export class Workbench implements AgentAdapter {
   }
   async close() {
     this.closing = true
+    const pendingRetryRooms = [...this.persistentTimers.keys()]
     this.clearPersistentTimers()
+    for (const roomId of pendingRetryRooms) {
+      const run = this.service.getActiveRun(roomId)
+      if (!run?.persistent || run.state !== "paused") continue
+      const pause = getRunPause(this.store, roomId, run.id)
+      if (pause && isPersistentTimerRecoverable(pause.kind, pause.detail)) {
+        setRunPause(
+          this.store,
+          roomId,
+          run.id,
+          "restart",
+          "应用重启后已暂停",
+          "持续模式不会在自动退避等待期间跨重启续跑；请检查后手动恢复。",
+        )
+        this.store.run("DELETE FROM timeout_recovery WHERE run=?", run.id)
+      }
+    }
     for (const op of this.operations.values()) op.signal.abort()
     await Promise.allSettled([...this.operations.values()].map((x) => x.done))
     for (const id of new Set([...this.jobs.values()].map((job) => job.e.roomId))) {
       const run = this.service.getActiveRun(id)
       if (run?.state === "running") {
         this.service.pauseRun(run.id)
-        setRunPause(this.store, id, run.id, "restart", "应用重启后已暂停", "上次关闭时流程仍在运行，请检查工具里的会话和文件变更后再恢复。")
+        setRunPause(
+          this.store,
+          id,
+          run.id,
+          "restart",
+          "应用重启后已暂停",
+          run.persistent
+            ? "持续模式不会在重启后自动续跑；请检查工具会话、在途操作与文件变更后再手动恢复。"
+            : "上次关闭时流程仍在运行，请检查工具里的会话和文件变更后再恢复。",
+        )
       }
       if (run) this.store.run("DELETE FROM timeout_recovery WHERE run=?", run.id)
     }
@@ -1321,6 +1467,7 @@ export class Workbench implements AgentAdapter {
       if (started) this.controls.write(id, { run: started.id, isolation, syncCode: !!isolation })
       else if (isolation) await cleanupIsolation(isolation)
     }
+    this.armPersistentDeadline(id)
   }
   private preflight(id: string) {
     const checks: Array<{ id: string; level: "ok" | "warn" | "block"; title: string; detail: string }> = []
@@ -1928,6 +2075,7 @@ export class Workbench implements AgentAdapter {
           if (started) this.controls.write(id, { run: started.id, isolation, syncCode: !!isolation })
           else if (isolation) await cleanupIsolation(isolation)
         }
+        this.armPersistentDeadline(id)
         break
       }
       case "confirmFlow":
@@ -1938,6 +2086,7 @@ export class Workbench implements AgentAdapter {
           if (p.back === undefined && f.idx >= f.spec.steps.length - 1)
             await this.controls.accept(id, run.id, f.version!, p.apply === true)
           await confirmFlow(s, id, p)
+          this.armPersistentDeadline(id)
         }
         break
       case "enableLean": {
@@ -2136,9 +2285,11 @@ export class Workbench implements AgentAdapter {
         break
       case "pause":
         this.clearPersistentTimer(id)
+        this.clearPersistentDeadline(id)
         if (flow && activeClarification(this.store, id)) throw Error("请先完成或取消当前需求澄清")
         if (run) {
           s.pauseRun(run.id)
+          this.store.run("DELETE FROM timeout_recovery WHERE run=?", run.id)
           setRunPause(
             this.store,
             id,
@@ -2153,7 +2304,7 @@ export class Workbench implements AgentAdapter {
         this.clearPersistentTimer(id)
         if (run) {
           if (run.persistent && run.persistentDeadlineAt && Date.now() >= run.persistentDeadlineAt)
-            throw Error("持续模式的安全运行时间已到，请重新启动流程")
+            throw Error("持续模式的安全运行时间已到，请取消本轮流程后重新启动")
           if (run.usedWakes >= run.maxAutoWakes) {
             if (s.listDecisions({ roomId: id, state: "pending" }).length) throw Error("请先处理待决策事项")
             s.addBudget(run.id, run.persistent ? PERSISTENT_SAFETY_CALLS : wakeTopUp(limits(this.store, id)))
@@ -2167,6 +2318,7 @@ export class Workbench implements AgentAdapter {
         } else s.startRun(id, "")
         if (lean && !busy()) await advance(s, id)
         if (flow && !busy()) await pump(s, id)
+        if (run?.persistent) this.armPersistentDeadline(id)
         break
       }
       case "stop":
@@ -2174,9 +2326,11 @@ export class Workbench implements AgentAdapter {
           if (!p.member) {
             const targetRun = run?.id ?? s.startRun(id, "").id
             s.pauseRun(targetRun)
+            this.store.run("DELETE FROM timeout_recovery WHERE run=?", targetRun)
             setRunPause(this.store, id, targetRun, "manual", "已手动暂停", "已停止正在进行的任务与排队请求，可稍后恢复。")
           } else if (run) {
             s.pauseRun(run.id)
+            this.store.run("DELETE FROM timeout_recovery WHERE run=?", run.id)
             setRunPause(this.store, id, run.id, "manual", "已手动暂停", "已停止选中成员的任务与排队请求，可稍后恢复。")
           }
         } else if (!p.member) {

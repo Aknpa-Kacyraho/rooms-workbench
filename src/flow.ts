@@ -23,6 +23,8 @@ import type { RuntimeKind } from "./types.ts"
 import { clip } from "./handoff.ts"
 import { collectDiff, type Baseline } from "./diff.ts"
 import { activeClarification, extractAsk, getClarification, openClarification } from "./clarify.ts"
+import { existsSync } from "node:fs"
+import { isAbsolute, relative, resolve } from "node:path"
 
 type Design = { revision: number; spec: Blueprint }
 type Binding = { sid: string; member: string }
@@ -338,6 +340,21 @@ function dropNonWorkerTasks(spec: Blueprint, idx: number, body: string) {
       return !(typeof item.to === "string" && known.has(item.to) && !workers.has(item.to))
     })
     .join("\n")
+}
+function missingDeclaredFiles(directory: string, files: unknown[]) {
+  if (!directory) return []
+  const root = resolve(directory)
+  const missing: string[] = []
+  for (const raw of files.slice(0, 32)) {
+    if (typeof raw !== "string") continue
+    const rel = raw.replaceAll("\\", "/")
+    if (!rel || isAbsolute(rel) || rel.split("/").includes("..")) continue
+    const target = resolve(root, rel)
+    const check = relative(root, target)
+    if (!check || check.startsWith("..") || isAbsolute(check)) continue
+    if (!existsSync(target)) missing.push(rel)
+  }
+  return missing
 }
 function requiresTaskAssignments(step?: Step) {
   return !!step && step.kind === "plan" && (step.id.startsWith("wf_") || step.id === "auto-plan")
@@ -1318,7 +1335,7 @@ async function pausePersistentLimit(
 ) {
   setRunPause(db, roomId, run.id, "persistent_limit", "持续模式已暂停：需要你决定是否继续", detail, extra)
   if (run.state === "running") s.pauseRun(run.id)
-  await status(s, roomId, "持续模式已暂停：" + detail)
+  await status(s, roomId, detail)
 }
 async function persistentFailureAttempt(
   s: RoomService,
@@ -1330,15 +1347,16 @@ async function persistentFailureAttempt(
 ) {
   const stamp = await persistentWorldStamp(db, roomId)
   const current = s.getActiveRun(roomId)
-  if (!current || current.id !== run.id || current.state !== "running") return { stop: true, count: 0 }
+  if (!current || current.id !== run.id || current.state !== "running") return { stop: true, count: 0, unverified: false }
+  if (!stamp) return { stop: false, count: 0, unverified: true }
   const attempt = recordPersistentAttempt(db, run.id, signal, stamp)
-  if (!attempt.stop) return { stop: false, count: attempt.count }
+  if (!attempt.stop) return { stop: false, count: attempt.count, unverified: false }
   const label = persistentSignalLabel(signal)
   const detail = `连续 ${attempt.count} 次在「${label}」上未检测到项目文件变化或有效进展，已暂停等待你检查。`
   setRunPause(db, roomId, run.id, "persistent_stalled", "持续模式已暂停：连续无进展", detail, extra)
   if (run.state === "running") s.pauseRun(run.id)
   await status(s, roomId, `持续模式已暂停：连续 ${attempt.count} 次无进展（${label}）。请检查项目与模型输出后手动恢复。`)
-  return { stop: true, count: attempt.count }
+  return { stop: true, count: attempt.count, unverified: false }
 }
 async function persistentRecoveryAttempt(
   s: RoomService,
@@ -1351,8 +1369,10 @@ async function persistentRecoveryAttempt(
 ) {
   const stall = await persistentFailureAttempt(s, db, roomId, run, signal, extra)
   if (stall.stop) return false
-  const recoveries = incrementPersistentRecovery(db, run.id)
-  if (recoveries > PERSISTENT_MAX_RECOVERIES) {
+  const currentRecoveries = Number(
+    db.get<{ n: number }>("SELECT persistent_recoveries n FROM runs WHERE id=?", run.id)?.n ?? 0,
+  )
+  if (currentRecoveries >= PERSISTENT_MAX_RECOVERIES) {
     await pausePersistentLimit(
       s,
       db,
@@ -1363,11 +1383,11 @@ async function persistentRecoveryAttempt(
     )
     return false
   }
-  await status(
-    s,
-    roomId,
-    `${text}（持续模式自动处理第 ${stall.count}/${PERSISTENT_STALL_LIMIT} 次，全轮自动恢复 ${recoveries}/${PERSISTENT_MAX_RECOVERIES} 次）`,
-  )
+  const recoveries = incrementPersistentRecovery(db, run.id)
+  const progress = stall.unverified
+    ? `全轮自动恢复 ${recoveries}/${PERSISTENT_MAX_RECOVERIES} 次`
+    : `持续模式自动处理第 ${stall.count}/${PERSISTENT_STALL_LIMIT} 次，全轮自动恢复 ${recoveries}/${PERSISTENT_MAX_RECOVERIES} 次`
+  await status(s, roomId, `${text}（${progress}）`)
   return true
 }
 export async function flowReply(
@@ -1504,14 +1524,17 @@ export async function flowReply(
       paths = JSON.parse(files[1])
     } catch {}
     if (Array.isArray(paths) && paths.length) {
-      const diff = await collectDiff(
-        base,
-        paths.filter((p) => typeof p === "string"),
-      )
+      const declared = paths.filter((p): p is string => typeof p === "string")
+      const diff = await collectDiff(base, declared)
       if (!alive()) return
-      if (diff.missing?.length) {
+      const missing = diff.missing?.length
+        ? diff.missing
+        : !base
+          ? missingDeclaredFiles(e.member.agent.directory || "", declared)
+          : []
+      if (missing.length) {
         const note =
-          "工作台未找到申报文件 " + diff.missing.slice(0, 5).join("、") + "。请实际调用写入工具并确认文件存在，再交付。"
+          "工作台未找到申报文件 " + missing.slice(0, 5).join("、") + "。请实际调用写入工具并确认文件存在，再交付。"
         db.run(
           "INSERT OR REPLACE INTO flow_revisions VALUES(?,?,?,?,?)",
           run.id,
@@ -1619,6 +1642,17 @@ export async function flowReply(
         step: idx,
       })
       if (stall.stop) return
+      if (stall.unverified && nextRound > maxRounds) {
+        await pausePersistentLimit(
+          s,
+          db,
+          e.roomId,
+          run,
+          "无法读取项目文件变化，已按普通审查轮数上限暂停等待你检查。",
+          { member: e.member.id, step: idx },
+        )
+        return
+      }
     }
     if (!alive()) return
     if (persistent || nextRound <= maxRounds) {
@@ -1739,9 +1773,9 @@ async function dispatch(s: RoomService, id: string) {
       run.id,
       "persistent_limit",
       "持续模式已达最长运行时间",
-      "已达到持续模式的安全运行窗口，已暂停等待你检查项目并决定是否继续。",
+      "已达到持续模式的安全运行窗口；到期后不能直接恢复，请取消本轮流程后重新启动新流程。",
     )
-    await status(s, id, "持续模式已达到最长运行时间，已暂停等待你决定。")
+    await status(s, id, "持续模式已达到最长运行时间，已暂停；请取消本轮流程后重新启动新流程。")
     return
   }
   if (activeClarification(db, id)) {
