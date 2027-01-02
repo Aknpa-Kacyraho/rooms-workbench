@@ -681,7 +681,7 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
     }
     const steps = view === "steps"
     const autoAction = auto
-      ? `<span class="badge">${icon("users", 12)} ${esc(uiLanguage.translate("自动编排中"))}</span>`
+      ? `<button type="button" class="badge st-auto" data-st="leaveAuto" data-key="" title="${esc(uiLanguage.translate("点击转为自定义流程"))}">${icon("users", 12)} ${esc(uiLanguage.translate("自动编排中"))}</button>`
       : lock
         ? `<button type="button" class="st-line" disabled>${icon("users", 14)} ${esc(uiLanguage.translate("自动编排"))}</button>`
         : b("auto", icon("users", 14) + " " + esc(uiLanguage.translate("自动编排")), "", "st-line")
@@ -1026,6 +1026,19 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
         change()
         hide()
         break
+      case "leaveAuto":
+        return pop(
+          uiLanguage.translate("转为自定义流程？"),
+          `<p>${esc(uiLanguage.translate("将保留当前自动生成的步骤作为可编辑步骤，之后增删岗位不再自动更新流程。确定转为自定义流程吗？"))}</p><footer>` +
+            b("hide", esc(uiLanguage.translate("取消"))) +
+            b("leaveAutoOk", esc(uiLanguage.translate("转为自定义")), "", "primary") +
+            "</footer>",
+        )
+      case "leaveAutoOk":
+        customize()
+        change()
+        hide()
+        break
       case "newStep": {
         const step = { id: newId(), name: uiLanguage.translate("新步骤"), kind: "work", roles: [], instruction: "", input: "previous" }
         customize()
@@ -1163,7 +1176,17 @@ ${lock ? `<div class="st-lock">${icon("sliders", 16)}<span>${esc(lockMessage)}</
   }
   root.onclick = async (e) => {
     const el = e.target.closest("[data-st]")
-    if (!el || submitting) return
+    if (!el) return
+    if (el.dataset.st === "aiWorkflowRun") {
+      if (generating) return
+      try {
+        await handle(el.dataset.st, el.dataset.key)
+      } catch (err) {
+        toast(err.message)
+      }
+      return
+    }
+    if (submitting) return
     submitting = true
     try {
       await handle(el.dataset.st, el.dataset.key)

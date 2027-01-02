@@ -198,6 +198,17 @@
   overflow-wrap: anywhere;
   max-width: 35%;
 }
+.st-auto {
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.st-auto:hover {
+  filter: brightness(0.97);
+}
 .st-entry small {
   display: block;
   margin-top: 3px;

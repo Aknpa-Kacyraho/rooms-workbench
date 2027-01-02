@@ -234,13 +234,91 @@ function unescapeJsonString(value: string) {
     esc[0] === "u" ? String.fromCharCode(parseInt(esc.slice(1), 16)) : simple[esc],
   )
 }
+function repairDirectiveJson(raw: string) {
+  let out = ""
+  let inString = false
+  let pathMode = false
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]
+    if (!inString) {
+      out += ch
+      if (ch === '"') {
+        inString = true
+        pathMode = false
+      }
+      continue
+    }
+    if (ch === '"') {
+      inString = false
+      pathMode = false
+      out += ch
+      continue
+    }
+    if (ch === "\\") {
+      const next = raw[i + 1]
+      if (next === undefined) {
+        out += "\\\\"
+        continue
+      }
+      const driveStart = i >= 2 && /[A-Za-z]/.test(raw[i - 2]) && raw[i - 1] === ":"
+      if (driveStart) pathMode = true
+      if (next === "\\") {
+        out += "\\\\"
+        i++
+        continue
+      }
+      if (next === '"') {
+        out += '\\"'
+        i++
+        continue
+      }
+      if (pathMode) {
+        out += "\\\\"
+        continue
+      }
+      if (next === "u" && /^[0-9a-fA-F]{4}$/.test(raw.slice(i + 2, i + 6))) {
+        out += raw.slice(i, i + 6)
+        i += 5
+        continue
+      }
+      if ("/bfnrt".includes(next)) {
+        out += "\\" + next
+        i++
+        continue
+      }
+      out += "\\\\"
+      continue
+    }
+    if (ch === "\n") {
+      out += "\\n"
+      continue
+    }
+    if (ch === "\r") {
+      out += "\\r"
+      continue
+    }
+    if (ch === "\t") {
+      out += "\\t"
+      continue
+    }
+    if (ch < " ") {
+      out += "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0")
+      continue
+    }
+    out += ch
+  }
+  return out
+}
+function parseDirectiveJson(raw: string): any {
+  return JSON.parse(repairDirectiveJson(raw))
+}
 type TaskItem = { to: string; text: string; skills?: unknown }
 function parseTaskPayload(raw: string): TaskItem | undefined {
   const valid = (x: any): x is TaskItem =>
     !!x && typeof x === "object" && !Array.isArray(x) &&
     typeof x.to === "string" && !!x.to.trim() && typeof x.text === "string" && !!x.text.trim()
   try {
-    const parsed = JSON.parse(raw)
+    const parsed = parseDirectiveJson(raw)
     if (valid(parsed)) return parsed
   } catch {}
   const hit = raw
@@ -604,7 +682,7 @@ export function extractStaff(text: string): { text: string; items: StaffRequest[
       continue
     }
     try {
-      const x = JSON.parse(hit[1])
+      const x = parseDirectiveJson(hit[1])
       if (
         typeof x?.name !== "string" ||
         !x.name.trim() ||
@@ -641,7 +719,7 @@ export function extractWorkspace(text: string): { text: string; directory: strin
       continue
     }
     try {
-      const x = JSON.parse(hit[1])
+      const x = parseDirectiveJson(hit[1])
       if (typeof x?.directory !== "string" || !x.directory.trim()) throw Error()
       directory = x.directory.trim()
       continue
@@ -660,7 +738,7 @@ export function extractWorkflow(text: string): { text: string; workflow: any } {
       continue
     }
     try {
-      const x = JSON.parse(hit[1])
+      const x = parseDirectiveJson(hit[1])
       if (!x || !Array.isArray(x.steps)) throw Error()
       workflow = x
       continue
@@ -710,24 +788,55 @@ export function applyWorkflow(s: RoomService, roomId: string, raw: any): string 
   s.store.run("UPDATE designs SET revision=revision+1,spec=? WHERE room=?", JSON.stringify(next), roomId)
   return next.steps.map((x) => x.name).join(" → ")
 }
-export function extractStart(text: string): { text: string; goal: string } {
+export function extractStart(text: string): { text: string; goal: string; error?: string } {
   let goal = ""
+  let error = ""
+  const lines = text.split("\n")
   const kept: string[] = []
-  for (const line of text.split("\n")) {
-    const hit = line.match(/^\s*START\s+(\{.*\})\s*$/)
-    if (!hit) {
+  const balance = (raw: string) => {
+    let open = 0
+    let inString = false
+    for (let k = 0; k < raw.length; k++) {
+      const ch = raw[k]
+      if (inString) {
+        if (ch === "\\") {
+          k++
+          continue
+        }
+        if (ch === '"') inString = false
+        continue
+      }
+      if (ch === '"') inString = true
+      else if (ch === "{") open++
+      else if (ch === "}") open--
+    }
+    return open
+  }
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    const head = line.match(/^\s*START\s+(\{[\s\S]*)$/)
+    if (!head) {
       kept.push(line)
       continue
     }
+    let raw = head[1]
+    let j = i
+    let open = balance(raw)
+    while (open > 0 && j + 1 < lines.length) {
+      j++
+      raw += "\n" + lines[j]
+      open = balance(raw)
+    }
     try {
-      const x = JSON.parse(hit[1])
+      const x = parseDirectiveJson(raw.trim())
       if (typeof x?.goal !== "string" || !x.goal.trim()) throw Error()
       goal = x.goal.trim()
-      continue
-    } catch {}
-    kept.push(line)
+    } catch {
+      error = "START 指令格式无效（需要包含非空 goal 的合法 JSON），流程未启动。"
+    }
+    i = j
   }
-  return { text: kept.join("\n").trim(), goal }
+  return { text: kept.join("\n").trim(), goal, ...(error ? { error } : {}) }
 }
 export function isFlowManager(db: RoomStore, roomId: string, memberId: string) {
   const spec = design(db, roomId)?.spec
@@ -1338,7 +1447,7 @@ export async function designChatReply(
       } catch (err) {
         notes.push("启动流程失败：" + (err instanceof Error ? err.message : "请检查团队配置"))
       }
-    }
+    } else if (start.error) notes.push("启动流程失败：" + start.error)
   }
   if (!valid()) return
   if (!body.trim() && notes.length) body = "已按你的要求处理。"
@@ -1450,7 +1559,7 @@ export async function flowReply(
       const hit = candidate.match(/^VERDICT\s+(\{.*\})$/)
       if (hit) {
         try {
-          const value = JSON.parse(hit[1])
+          const value = parseDirectiveJson(hit[1])
           const pass =
             value?.pass === true || value?.pass === "true" ? true : value?.pass === false || value?.pass === "false" ? false : null
           if (pass !== null) {
@@ -1552,7 +1661,7 @@ export async function flowReply(
   if (files && e.metadata.purpose === "execute") {
     let paths: unknown
     try {
-      paths = JSON.parse(files[1])
+      paths = parseDirectiveJson(files[1])
     } catch {}
     if (Array.isArray(paths) && paths.length) {
       const declared = paths.filter((p): p is string => typeof p === "string")

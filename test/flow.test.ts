@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import type { Blueprint } from "../src/blueprint.ts"
 import { TurnTimeoutError, type CliInput } from "../src/cli.ts"
 import { buildGeneratedFlow } from "../src/workflow-ai.ts"
-import { FINAL_QA_INSTRUCTION, REVIEWER_INSTRUCTION, ensureStaffingSteps } from "../src/flow.ts"
+import { FINAL_QA_INSTRUCTION, REVIEWER_INSTRUCTION, ensureStaffingSteps, extractStart, extractWorkspace } from "../src/flow.ts"
 import { wakeTopUp } from "../src/controls.ts"
 import { isTransientPersistentError, persistentWorldStamp } from "../src/persistent.ts"
 import { Workbench } from "../src/workbench.ts"
@@ -344,6 +344,53 @@ test("空闲时主策可通过对话一次新增多个岗位，并可更改项�
   assert.ok(f.flow().spec.sessions.some((s) => s.id === "owner" && s.name === "总策划"))
   const renamed = (await f.act("state")) as any
   assert.ok(renamed.detail.members.some((m: any) => m.id === owner && m.name === "总策划"))
+})
+
+test("主策对话 START 指令包含未转义 Windows 路径时仍能解析并启动流程", async (t) => {
+  const f = await setup(t, team(1), async ({ input, context }) => {
+    if (input.prompt.includes("开始任务"))
+      return '好的\nSTART {"goal":"以附件 D:\\Works\\Rcodex\\Rooms\\dist\\Rooms\\data\\uploads\\x-HANDOFF.md 为最新交接依据"}'
+    if (context.环节 === "规划") return 'TASK {"to":"开发0","text":"实施"}'
+    return context.环节 + "完成"
+  })
+  const owner = f.flow().seats.find((x) => x.sid === "owner")!.member
+  await f.act("send", { target: owner, text: "开始任务" })
+  await f.idle()
+  assert.equal(f.run()?.objective, "以附件 D:\\Works\\Rcodex\\Rooms\\dist\\Rooms\\data\\uploads\\x-HANDOFF.md 为最新交接依据")
+  const snap = (await f.act("state")) as any
+  assert.ok(!snap.detail.messages.some((m: any) => m.text.includes('START {"goal"')))
+})
+
+test("START 与 WORKSPACE 指令容错解析未转义 Windows 路径和多行 goal", () => {
+  const start = extractStart(
+    '前言\nSTART {"goal":"读取 D:\\Works\\Rcodex\\Rooms\\dist\\Rooms\\data\\uploads\\x-HANDOFF.md 并继续"}',
+  )
+  assert.equal(start.error, undefined)
+  assert.equal(start.goal, "读取 D:\\Works\\Rcodex\\Rooms\\dist\\Rooms\\data\\uploads\\x-HANDOFF.md 并继续")
+  assert.equal(start.text, "前言")
+  const multiline = extractStart('START {"goal":"第一行\n第二行 D:\\Works\\proj"}')
+  assert.equal(multiline.goal, "第一行\n第二行 D:\\Works\\proj")
+  const workspace = extractWorkspace('说明\nWORKSPACE {"directory":"D:\\Works\\Rcodex\\Rooms\\game"}')
+  assert.equal(workspace.directory, "D:\\Works\\Rcodex\\Rooms\\game")
+  assert.equal(workspace.text, "说明")
+  const invalid = extractStart('看这里\nSTART {"goal":}')
+  assert.match(invalid.error || "", /START 指令格式无效/)
+  assert.equal(invalid.text, "看这里")
+})
+
+test("主策对话中的无效 START 指令会明确提示启动失败而不是静默忽略", async (t) => {
+  const f = await setup(t, team(1), async ({ input, context }) => {
+    if (input.prompt.includes("尝试启动")) return '好的\nSTART {"goal":}'
+    if (context.环节 === "规划") return 'TASK {"to":"开发0","text":"实施"}'
+    return context.环节 + "完成"
+  })
+  const owner = f.flow().seats.find((x) => x.sid === "owner")!.member
+  await f.act("send", { target: owner, text: "尝试启动" })
+  await f.idle()
+  assert.equal(f.run(), undefined)
+  const snap = (await f.act("state")) as any
+  assert.ok(snap.detail.messages.some((m: any) => m.text.includes("START 指令格式无效")))
+  assert.ok(!snap.detail.messages.some((m: any) => m.text.includes('START {"goal"')))
 })
 
 test("只有主策的自动流程在增岗后补齐执行步骤，对话 START 启动流程并派工给下属", async (t) => {

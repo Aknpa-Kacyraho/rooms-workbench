@@ -357,4 +357,8 @@ window.roomsEnglish.push([
   ["已到持续模式最长运行时间。将结束本轮并开始新一轮，当前未完成的步骤会被取消。要继续吗？","Persistent mode reached its maximum runtime. This run will end and a new one will start; unfinished steps will be cancelled. Continue?"],
   ["已到持续模式最长运行时间。将结束本轮，并先处理上一轮独立 Git 工作树后再启动新一轮。当前未完成的步骤会被取消。要继续吗？","Persistent mode reached its maximum runtime. This run will end; handle the previous run's isolated Git worktrees before starting a new run. Unfinished steps will be cancelled. Continue?"],
   ["已结束本轮。请先在运行设置中清理或保留上一轮工作树，再启动新一轮。","This run ended. Clean up or keep the previous worktrees in Run settings before starting a new run."],
+  ["点击转为自定义流程","Click to switch to a custom workflow"],
+  ["转为自定义流程？","Switch to a custom workflow?"],
+  ["将保留当前自动生成的步骤作为可编辑步骤，之后增删岗位不再自动更新流程。确定转为自定义流程吗？","The current auto-generated steps will be kept as editable steps, and adding or removing roles will no longer update the workflow automatically. Switch to a custom workflow?"],
+  ["转为自定义","Switch to custom"],
 ])
