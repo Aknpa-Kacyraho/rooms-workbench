@@ -1173,6 +1173,7 @@ export class Stream {
   done = false
   error = ""
   message = ""
+  completedText = ""
   usage?: Usage
   private incomplete = false
   private thinking = ""
@@ -1298,6 +1299,8 @@ export class Stream {
       if (e.type === "retry") this.activity = "请求受限，等待自动重试" + (e.attempt ? "（第 " + e.attempt + " 次）" : "") + "…"
       if (e.type === "step_finish") {
         this.done = e.part?.reason === "stop" || e.part?.reason === "end_turn"
+        if (this.done && this.text.trim() && (!e.part?.messageID || e.part.messageID === this.message))
+          this.completedText = this.text
         const u = e.part?.tokens
         this.account(u?.input, u?.output, u?.cache?.read, u?.cache?.write, u?.reasoning)
       }
@@ -1751,6 +1754,18 @@ export async function runCli(
     const synthetic = !!spec?.synthetic
     const fallbackSession = input.session || (synthetic || custom ? "local-" + randomUUID() : "")
     const session = synthetic ? input.session || fallbackSession : stream.session || fallbackSession
+    if (
+      !early &&
+      input.runtime === "opencode" &&
+      code === 0 &&
+      !!session &&
+      !stream.done &&
+      !!stream.completedText.trim() &&
+      (!stream.error || /aborted|interrupted/i.test(stream.error))
+    ) {
+      stream.text = stream.completedText
+      stream.done = true
+    }
     if (!early && (code !== 0 || !stream.done || !stream.text?.trim() || !session))
       throw Error(failure(stream.error + " " + detail, code))
     if (!synthetic && stream.session && input.session && stream.session !== input.session)

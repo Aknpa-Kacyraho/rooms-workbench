@@ -609,6 +609,8 @@ window.roomsEnglish.push([
   ["已折叠较早的 {0} 条消息","{0} older messages collapsed"],
   ["展开更早的 {0} 条","Show {0} older"],
   ["全部展开","Show all"],
+  ["隐藏","Hide"],
+  ["隐藏折叠提示","Hide collapsed-messages bar"],
   ["压缩聊天记录","Compact chat"],
   ["Rooms：有任务需要你的确认","Rooms: a task needs your confirmation"],
   ["打开 Rooms 回答澄清、确认交付或处理待决定事项。","Open Rooms to answer clarifications, review deliverables, or resolve pending decisions."],

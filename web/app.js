@@ -510,11 +510,17 @@ function render(next) {
   }
   saveDraftLater()
   const jobs = d.jobs.filter((j) => j.started)
+  const chatTotal = d.messages.length,
+    chatShown = chatVisible(chatTotal),
+    chatHidden = chatTotal - chatShown
   put(
     "#activity",
     (unread ? btn("latest", "↓ 回到最新消息", "", "tag") : "") +
       (d.messages.length > 8 ? btn("jumpList", icon("menu", 14) + " 消息目录", "", "tag") : "") +
-      (d.messages.length > CHAT_PAGE && chatVisible(d.messages.length) !== CHAT_PAGE
+      (chatHidden > 0 && chatBannerHidden.has(room)
+        ? btn("chatOlder", "展开更早的 " + Math.min(CHAT_PAGE, chatHidden) + " 条", "", "tag")
+        : "") +
+      (chatTotal > CHAT_PAGE && chatShown !== CHAT_PAGE
         ? btn("foldChat", "压缩聊天记录", "", "tag")
         : "") +
       (d.flow?.proposals.length
@@ -613,6 +619,20 @@ let feedRows = new Map()
 let feedSignature = ""
 const markdownCache = new Map()
 const CHAT_PAGE = 30
+const CHAT_BANNER_KEY = "rooms.chatBannerHidden"
+const chatBannerHidden = (() => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(CHAT_BANNER_KEY) || "[]")
+    return new Set(Array.isArray(saved) ? saved.filter((id) => typeof id === "string") : [])
+  } catch {
+    return new Set()
+  }
+})()
+function saveChatBannerHidden() {
+  try {
+    localStorage.setItem(CHAT_BANNER_KEY, JSON.stringify([...chatBannerHidden]))
+  } catch {}
+}
 const chatLimits = new Map()
 const chatAutoGrow = new Set()
 let feedAutoUntil = 0
@@ -653,6 +673,7 @@ function renderFeed(reset, keepPosition = false) {
     room,
     uiLanguage.locale || "",
     d.room.archivedAt || "",
+    chatBannerHidden.has(room) ? "h" : "v",
     d.flow ? "1" : "0",
     d.run ? (d.run.id || "") + ":" + (d.run.objective || "").length : "",
     total + ":" + visible,
@@ -730,11 +751,11 @@ function renderFeed(reset, keepPosition = false) {
     if (node === cursor) cursor = cursor.nextElementSibling
     next.set(key, { node, html })
   }
-  if (hidden > 0) {
+  if (hidden > 0 && !chatBannerHidden.has(room)) {
     const older = Math.min(CHAT_PAGE, hidden)
     row(
       "compress",
-      `<div class="chat-compressed" id="chat-compressed"><span>已折叠较早的 ${hidden} 条消息</span><button type="button" class="small plain" data-do="chatOlder">展开更早的 ${older} 条</button><button type="button" class="small plain" data-do="chatOlderAll">全部展开</button></div>`,
+      `<div class="chat-compressed" id="chat-compressed"><span>已折叠较早的 ${hidden} 条消息</span><button type="button" class="small plain" data-do="chatOlder">展开更早的 ${older} 条</button><button type="button" class="small plain" data-do="chatOlderAll">全部展开</button>${btn("hideChatBanner", "隐藏", "", "small plain", "隐藏折叠提示")}</div>`,
       false,
     )
   }
@@ -3804,7 +3825,18 @@ async function click(op, id) {
       break
     case "latest":
       return bottom(true)
+    case "hideChatBanner":
+      if (room) {
+        chatBannerHidden.add(room)
+        saveChatBannerHidden()
+      }
+      render(data)
+      return
     case "chatOlder": {
+      if (room) {
+        chatBannerHidden.delete(room)
+        saveChatBannerHidden()
+      }
       const total = d.messages.length
       const next = chatVisible(total) + CHAT_PAGE
       chatLimits.set(room, next >= total ? Infinity : next)
@@ -3816,6 +3848,10 @@ async function click(op, id) {
       return
     }
     case "chatOlderAll": {
+      if (room) {
+        chatBannerHidden.delete(room)
+        saveChatBannerHidden()
+      }
       chatLimits.set(room, Infinity)
       chatAutoGrow.delete(room)
       feedRevealId = d.messages[0]?.id || ""
@@ -3829,6 +3865,10 @@ async function click(op, id) {
       feedRevealId = ""
       stick = true
       unread = false
+      if (room) {
+        chatBannerHidden.delete(room)
+        saveChatBannerHidden()
+      }
       render(data)
       return
     case "prompt":

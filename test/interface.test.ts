@@ -197,8 +197,23 @@ test("长聊天与长输入不会重复阻塞主线程", () => {
   assert.match(read("web/style.css"), /#input \{[\s\S]*?max-height: 180px;[\s\S]*?overflow-y: auto;/)
   assert.match(read("web/style.css"), /#feed \{[\s\S]*?overflow-anchor: none;[\s\S]*?overscroll-behavior: contain;/)
   assert.match(read("web/style.css"), /#queue \{[\s\S]*?max-height: min\(30dvh, 220px\);[\s\S]*?overflow-y: auto;/)
+  assert.match(app, /\.chat-compressed/)
   assert.match(read("web/style.css"), /\.chat-compressed \{[\s\S]*?position: sticky;/)
   assert.match(read("web/i18n-main.js"), /已折叠较早的 \{0\} 条消息/)
+})
+
+test("折叠消息提示可以隐藏并按房间记住，输入框上方保留展开入口", () => {
+  assert.match(app, /CHAT_BANNER_KEY = "rooms\.chatBannerHidden"/)
+  assert.match(app, /const chatBannerHidden = /)
+  assert.match(app, /chatBannerHidden\.has\(room\) \? "h" : "v"/)
+  assert.match(app, /if \(hidden > 0 && !chatBannerHidden\.has\(room\)\)/)
+  assert.match(app, /btn\("hideChatBanner", "隐藏", "", "small plain", "隐藏折叠提示"\)/)
+  assert.match(app, /chatHidden > 0 && chatBannerHidden\.has\(room\)[\s\S]*?btn\("chatOlder", "展开更早的 "/)
+  assert.match(app, /case "hideChatBanner":[\s\S]*?chatBannerHidden\.add\(room\)[\s\S]*?saveChatBannerHidden\(\)[\s\S]*?render\(data\)/)
+  for (const action of ["chatOlder", "chatOlderAll", "foldChat"])
+    assert.match(app, new RegExp(`case "${action}":[\\s\\S]*?chatBannerHidden\\.delete\\(room\\)[\\s\\S]*?saveChatBannerHidden\\(\\)`))
+  assert.match(read("web/i18n-main.js"), /\["隐藏","Hide"\]/)
+  assert.match(read("web/i18n-main.js"), /\["隐藏折叠提示","Hide collapsed-messages bar"\]/)
 })
 
 test("所有滚动区使用统一细圆角滚动条并去掉系统箭头", () => {

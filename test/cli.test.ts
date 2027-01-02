@@ -172,6 +172,64 @@ for (const line of lines) console.log(JSON.stringify(line))
   }
 })
 
+test("OpenCode 完整回复后因工具目录更新又开步骤并被中断时保留已完成回复", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "opencode-completed-"))
+  const original = process.env.ROOMS_OPENCODE
+  const win = process.platform === "win32"
+  const done = {
+    type: "step_finish",
+    sessionID: "ses_fixture",
+    part: { messageID: "m1", reason: "stop", tokens: { input: 10, output: 2, cache: { read: 0, write: 0 } } },
+  }
+  const run = async (lines: unknown[]) => {
+    const script = join(dir, "fixture.cjs")
+    writeFileSync(
+      script,
+      `#!/usr/bin/env node
+for (const line of ${JSON.stringify(lines)}) console.log(JSON.stringify(line))
+`,
+      { mode: 0o700 },
+    )
+    const exe = win ? join(dir, "fixture.cmd") : script
+    if (win) writeFileSync(exe, '@echo off\r\n"' + process.execPath + '" "%~dp0fixture.cjs" %*\r\n')
+    process.env.ROOMS_OPENCODE = exe
+    return runCli({ ...base, runtime: "opencode", cwd: dir })
+  }
+  try {
+    const result = await run([
+      { type: "step_start", sessionID: "ses_fixture", part: { messageID: "m1" } },
+      { type: "text", sessionID: "ses_fixture", part: { messageID: "m1", text: '已完成交付\nFILES ["dist/a"]' } },
+      done,
+      { type: "step_start", sessionID: "ses_fixture", part: { messageID: "m2" } },
+      { type: "text", sessionID: "ses_fixture", part: { messageID: "m2", text: "目录更新后的尾随内容" } },
+      { type: "step_finish", sessionID: "ses_fixture", part: { messageID: "m2", reason: "error", tokens: { input: 3, output: 1 } } },
+    ])
+    assert.equal(result.session, "ses_fixture")
+    assert.equal(result.text, '已完成交付\nFILES ["dist/a"]')
+    await assert.rejects(
+      run([
+        { type: "step_start", sessionID: "ses_fixture", part: { messageID: "m1" } },
+        { type: "text", sessionID: "ses_fixture", part: { messageID: "m1", text: "只有半截" } },
+      ]),
+      /未收到完整回复/,
+    )
+    await assert.rejects(
+      run([
+        { type: "step_start", sessionID: "ses_fixture", part: { messageID: "m1" } },
+        { type: "text", sessionID: "ses_fixture", part: { messageID: "m1", text: "已完成" } },
+        done,
+        { type: "step_start", sessionID: "ses_fixture", part: { messageID: "m2" } },
+        { type: "error", error: { message: "认证失败，请检查 API Key" } },
+      ]),
+      /认证失败/,
+    )
+  } finally {
+    if (original === undefined) delete process.env.ROOMS_OPENCODE
+    else process.env.ROOMS_OPENCODE = original
+    await rm(dir, { recursive: true, force: true, maxRetries: 18, retryDelay: 100 })
+  }
+})
+
 test("DeepSeek 登录与模型补丁独立启用，两个并发进程不共享选择", async () => {
   const dir = mkdtempSync(join(tmpdir(), "cli-"))
   const original = process.env.ROOMS_DSH
