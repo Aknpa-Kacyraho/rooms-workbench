@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import type { Blueprint } from "../src/blueprint.ts"
 import { TurnTimeoutError, type CliInput } from "../src/cli.ts"
 import { buildGeneratedFlow } from "../src/workflow-ai.ts"
-import { FINAL_QA_INSTRUCTION, INTEGRATE_INSTRUCTION, REVIEWER_INSTRUCTION, ensureStaffingSteps, extractStart, extractWorkspace, refreshAutoInstructions } from "../src/flow.ts"
+import { FINAL_QA_INSTRUCTION, INTEGRATE_INSTRUCTION, LEGACY_INTEGRATE_INSTRUCTIONS, REVIEWER_INSTRUCTION, ensureStaffingSteps, extractStart, extractWorkspace, refreshAutoInstructions } from "../src/flow.ts"
 import { wakeTopUp } from "../src/controls.ts"
 import { isTransientPersistentError, persistentWorldStamp } from "../src/persistent.ts"
 import { Workbench } from "../src/workbench.ts"
@@ -1599,21 +1599,83 @@ test("自动编排把顶层 QA 岗位与执行岗位分开并避免重复更新"
 })
 
 test("旧房间保存的自动集成步骤升级为带 DELIVERABLES 协议的指令，自定义指令不被覆盖", () => {
+  const legacy = [...LEGACY_INTEGRATE_INSTRUCTIONS]
+  assert.equal(legacy.length, 3)
+  assert.ok(legacy.every((instruction) => instruction !== INTEGRATE_INSTRUCTION))
+  for (const instruction of legacy) {
+    const spec = team(1)
+    spec.steps = [
+      { id: "wf_custom", name: "并行实施", kind: "work", roles: ["dev"], instruction: "自定义步骤", input: "previous" },
+      { id: "auto-integrate", name: "集成构建", kind: "work", roles: ["lead"], instruction, input: "previous" },
+      { id: "auto-final-qa", name: "最终复验", kind: "work", roles: ["lead"], instruction: FINAL_QA_INSTRUCTION, input: "all" },
+      { id: "auto-gate", name: "交付验收", kind: "gate", roles: [], instruction: "", input: "previous" },
+    ]
+    assert.equal(refreshAutoInstructions(spec), true)
+    assert.equal(spec.steps[0].instruction, "自定义步骤")
+    assert.equal(spec.steps[1].instruction, INTEGRATE_INSTRUCTION)
+    assert.match(INTEGRATE_INSTRUCTION, /DELIVERABLES/)
+    assert.equal(refreshAutoInstructions(spec), false)
+    spec.steps[1].instruction = instruction + "\n用户补充的集成要求"
+    assert.equal(refreshAutoInstructions(spec), false)
+    assert.equal(spec.steps[1].instruction, instruction + "\n用户补充的集成要求")
+  }
+})
+
+test("旧数据库缺少 deliverables 列与旧自动集成指令时打开自动迁移", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "flow-migrate-"))
+  const project = join(dir, "project")
+  mkdirSync(project, { recursive: true })
+  let app = await Workbench.open(dir, project, async () => ({ session: "s", text: "ok" }))
+  t.after(async () => {
+    await app.close()
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  })
   const spec = team(1)
   spec.steps = [
-    { id: "wf_custom", name: "并行实施", kind: "work", roles: ["dev"], instruction: "自定义步骤", input: "previous" },
-    { id: "auto-integrate", name: "集成构建", kind: "work", roles: ["lead"], instruction: "所有执行岗位完成后，由你检查各岗位交付是否都已进入最终产物：旧版本指令", input: "previous" },
-    { id: "auto-final-qa", name: "最终复验", kind: "work", roles: ["lead"], instruction: FINAL_QA_INSTRUCTION, input: "all" },
+    { id: "plan", name: "规划", roles: ["lead"], kind: "plan", instruction: "", input: "goal" },
+    { id: "work", name: "实现", roles: ["dev"], kind: "work", instruction: "实现", input: "previous" },
+    { id: "auto-integrate", name: "集成构建", kind: "work", roles: ["lead"], instruction: [...LEGACY_INTEGRATE_INSTRUCTIONS][2], input: "previous" },
     { id: "auto-gate", name: "交付验收", kind: "gate", roles: [], instruction: "", input: "previous" },
   ]
-  assert.equal(refreshAutoInstructions(spec), true)
-  assert.equal(spec.steps[0].instruction, "自定义步骤")
-  assert.equal(spec.steps[1].instruction, INTEGRATE_INSTRUCTION)
-  assert.match(INTEGRATE_INSTRUCTION, /DELIVERABLES/)
-  assert.equal(refreshAutoInstructions(spec), false)
-  spec.steps[1].instruction = "用户自定义的集成说明"
-  assert.equal(refreshAutoInstructions(spec), false)
-  assert.equal(spec.steps[1].instruction, "用户自定义的集成说明")
+  const created = await app.action({ op: "createFlow", name: "迁移测试", directory: project, spec, logins: ["owner"] })
+  if (!("detail" in created)) throw Error("创建房间失败")
+  const room = created.detail.room.id
+  app.store.exec("ALTER TABLE flow_results DROP COLUMN deliverables")
+  await app.close()
+  app = await Workbench.open(dir, project, async () => ({ session: "s", text: "ok" }))
+  const columns = app.store.all<{ name?: string }>("PRAGMA table_info(flow_results)").map((column) => column.name)
+  assert.ok(columns.includes("deliverables"))
+  const migrated = app.snapshot(room).detail.flow!.spec.steps
+  assert.equal(migrated.find((step) => step.id === "auto-integrate")?.instruction, INTEGRATE_INSTRUCTION)
+  assert.equal(migrated.find((step) => step.id === "work")?.instruction, "实现")
+  const listed = (await app.action({ op: "listDeliverables", room })) as any
+  assert.equal(listed.source, "scan")
+  assert.deepEqual(listed.items, [])
+})
+
+test("DELIVERABLES 与 FILES 逆序和 CRLF 可解析，嵌套项目内带中文空格路径按工作区解析", async (t) => {
+  const spec = team(1)
+  spec.steps = [
+    { id: "plan", name: "规划", kind: "plan", roles: ["lead"], instruction: "", input: "goal" },
+    { id: "work", name: "整理", kind: "work", roles: ["dev"], instruction: "整理文档", input: "previous" },
+    { id: "gate", name: "交付验收", kind: "gate", roles: [], instruction: "确认", input: "previous" },
+  ]
+  const f = await setup(t, spec, async ({ input, context }) => {
+    if (context.环节 === "规划") return '共享约定\nTASK {"to":"开发0","text":"整理文档"}'
+    mkdirSync(join(input.cwd, "game", "builds"), { recursive: true })
+    writeFileSync(join(input.cwd, "game", "package.json"), "{}")
+    writeFileSync(join(input.cwd, "game", "builds", "交付 报告.zip"), Buffer.alloc(1536))
+    return '整理完成\r\nFILES ["game/builds/交付 报告.zip"]\r\nDELIVERABLES ["builds/交付 报告.zip"]'
+  })
+  await f.start("整理文档并交付")
+  await f.idle()
+  assert.equal(f.run()?.state, "waiting_decision")
+  const listed = (await f.act("listDeliverables")) as any
+  assert.equal(listed.source, "ai")
+  assert.deepEqual(listed.items.map((x: any) => [x.path, x.kind, x.size]), [["game/builds/交付 报告.zip", "zip", 1536]])
+  const result = f.flow().results.find((r: any) => r.idx === 1)!
+  assert.match(String(result.body), /^整理完成/)
+  assert.ok(!String(result.body).includes("DELIVERABLES"))
 })
 
 test("持续模式无进展指纹读取项目目录与隔离工作树状态，并按房间正确匹配", async (t) => {

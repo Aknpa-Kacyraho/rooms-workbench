@@ -819,15 +819,16 @@ const INTEGRATE_INSTRUCTION =
   '所有执行岗位完成后，由你以用户视角检查各岗位交付并决定本轮可直接验收的最终产物：逐个核对源码与构建输入齐全，没有被遗漏在临时文件或未跟踪文件里；若任务是程序、网页、游戏或安装包，运行项目构建/打包命令重新生成最终可运行入口（用户要求多端或打包时列出全部要求的产物）；若任务只是文档整理、调研、方案、数据整理等没有可执行产物的任务，根据用户目标把最终要交付的文件整理成可直接打开的最终文件或归档（例如在 builds/ 下生成 交付-<主题>.zip，可用 zip / Compress-Archive / tar 等），不要把源码、缓存、临时文件或无关资料混进交付包；把新增或改动的构建输入（源码/脚本/资源）本地 git add + commit；记录最终产物路径、大小、SHA-256 与构建命令结果；最终产物优先放在 builds/、dist/ 或 release/，不要交付 tools/、scripts/ 或 SDK 内部文件；若发现需要某个岗位返工，在交付里写明需要的岗位与原因，不要自己替代他人重写整块业务。只核查最终产物与构建输入，不重读无关源码。交付说明控制在 600 字内。在 FILES 行之前单独一行输出 DELIVERABLES 后跟本轮可直接验收的最终产物相对路径 JSON 数组（1 到 8 项，按验收优先级排列，路径必须真实存在且相对项目根目录，不列入源码或中间文件），例如：DELIVERABLES ["builds/交付-文档整理.zip"]。'
 const FINAL_QA_INSTRUCTION =
   "针对『集成构建』之后的最终产物重新执行独立验收：核对最终产物指纹（大小/SHA-256/修改时间），与上一轮验收对象不同时必须完整重跑；覆盖可运行入口启动、核心用户流程、胜负/重置（如适用）、控制台与页面错误、关键公共接口；不要只引用上一轮报告，不要修改实现代码；只验证最终产物与必要证据，不重读全部源码、不重复其他岗位的调研；报告开头先列出本轮可直接验收的最终产物路径（例如 .exe、.zip 或 .apk），再输出最终产物指纹、逐项结果（通过/失败/未验证）、缺陷与风险。界面与交互验证只能用自动化脚本或在无头/隔离环境运行，不要使用系统级鼠标、键盘或窗口自动化操作真实桌面；无法自动化时把该项标为未验证并跳过。报告控制在 800 字内，不重述计划与历史材料。"
-export { INTEGRATE_INSTRUCTION, FINAL_QA_INSTRUCTION }
+const LEGACY_INTEGRATE_INSTRUCTIONS = new Set([
+  "所有执行岗位完成后，由你检查各岗位交付是否都已进入最终产物：逐个核对源码与构建输入齐全，没有被遗漏在临时文件或未跟踪文件里；运行项目构建/打包命令重新生成最终可运行入口；记录最终产物路径、大小、SHA-256 与构建命令结果；若发现需要某个岗位返工，在交付里写明需要的岗位与原因，不要自己替代他人重写整块业务。",
+  "所有执行岗位完成后，由你检查各岗位交付是否都已进入最终产物：逐个核对源码与构建输入齐全，没有被遗漏在临时文件或未跟踪文件里；运行项目构建/打包命令重新生成最终可运行入口；把新增或改动的构建输入（源码/脚本/资源）本地 git add + commit；记录最终产物路径、大小、SHA-256 与构建命令结果；若发现需要某个岗位返工，在交付里写明需要的岗位与原因，不要自己替代他人重写整块业务。只核查最终产物与构建输入，不重读无关源码。交付说明控制在 600 字内。",
+  "所有执行岗位完成后，由你检查各岗位交付是否都已进入最终产物：逐个核对源码与构建输入齐全，没有被遗漏在临时文件或未跟踪文件里；运行项目构建/打包命令重新生成最终可运行入口；把新增或改动的构建输入（源码/脚本/资源）本地 git add + commit；记录最终产物路径、大小、SHA-256 与构建命令结果；最终产物优先放在 builds/、dist/ 或 release/，压缩包/APK/安装包一并作为交付产物，不要交付 tools/、scripts/ 或 SDK 内部文件；若发现需要某个岗位返工，在交付里写明需要的岗位与原因，不要自己替代他人重写整块业务。只核查最终产物与构建输入，不重读无关源码。交付说明控制在 600 字内。",
+])
+export { INTEGRATE_INSTRUCTION, FINAL_QA_INSTRUCTION, LEGACY_INTEGRATE_INSTRUCTIONS }
 export function refreshAutoInstructions(spec: Blueprint) {
   let changed = false
   for (const step of spec.steps) {
-    if (
-      step.id === "auto-integrate" &&
-      /^所有执行岗位完成后，由你检查各岗位交付/.test(step.instruction || "") &&
-      step.instruction !== INTEGRATE_INSTRUCTION
-    ) {
+    if (step.id === "auto-integrate" && LEGACY_INTEGRATE_INSTRUCTIONS.has(step.instruction || "")) {
       step.instruction = INTEGRATE_INSTRUCTION
       changed = true
     }
@@ -1621,7 +1622,7 @@ export async function flowReply(
           const list = paths
             .filter((item): item is string => typeof item === "string")
             .map((item) => item.trim())
-            .filter(Boolean)
+            .filter((item) => item.length > 0 && item.length <= 350)
             .slice(0, 32)
           if (list.length) declaredDeliverables = JSON.stringify([...new Set(list)])
         }

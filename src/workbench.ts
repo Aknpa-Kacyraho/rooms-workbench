@@ -1388,6 +1388,7 @@ export class Workbench implements AgentAdapter {
             rootReal = realpathSync(root)
           } catch {}
           const items: { path: string; full: string; kind: string; size: number; mtime: number }[] = []
+          const seen = new Set<string>()
           for (const rel of checked.files) {
             if (items.length >= 8) break
             const normalized = rel.replaceAll("\\", "/")
@@ -1398,7 +1399,9 @@ export class Workbench implements AgentAdapter {
               normalized.split("/").some((part) => !part || part === "." || part === "..")
             )
               continue
-            if (items.some((item) => item.path === normalized)) continue
+            const dedupe = normalized.toLowerCase()
+            if (seen.has(dedupe)) continue
+            seen.add(dedupe)
             const full = resolve(root, normalized)
             const inside = relative(root, full)
             if (!inside || inside.startsWith("..") || isAbsolute(inside)) continue
