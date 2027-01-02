@@ -60,9 +60,17 @@ export async function details(
     base?.cwd ||
     ""
   const checked = resolveDeclaredFiles(workspace, files)
-  const diff = files.length
+  const diff = checked.files.length
     ? await collectDiff(base, mapFilesToRoot(workspace, base?.cwd || workspace, checked.files))
-    : { summary: "未申报文件", text: "", files: [] }
+    : {
+        summary: files.length
+          ? checked.directories.length
+            ? "已记录目录申报 " + checked.directories.length + " 项"
+            : "未申报文件"
+          : "未申报文件",
+        text: "",
+        files: [],
+      }
   if (!valid()) return
   let artifact: string | null = null
   if (diff.text) {

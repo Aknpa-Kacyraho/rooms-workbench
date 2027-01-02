@@ -42,7 +42,29 @@ test("申报文件按嵌套根解析并映射到 Git 基线目录", (t) => {
   writeFileSync(join(game, "docs", "a.md"), "x")
   const checked = resolveDeclaredFiles(workspace, ["docs/a.md", "docs\\a.md", "missing.md", "../outside.md", "."])
   assert.deepEqual(checked.files, ["game/docs/a.md", "game/docs/a.md", "missing.md", "../outside.md", "."])
+  assert.deepEqual(checked.directories, [])
   assert.deepEqual(checked.missing.sort(), [".", "../outside.md", "missing.md"].sort())
   assert.deepEqual(mapFilesToRoot(workspace, game, checked.files), ["docs/a.md", "docs/a.md"])
   assert.deepEqual(mapFilesToRoot(game, game, ["docs/a.md"]), ["docs/a.md"])
+  mkdirSync(join(game, "docs", "evidence", "before"), { recursive: true })
+  mkdirSync(join(game, "docs", "evidence", "before", "nested"), { recursive: true })
+  mkdirSync(join(game, "docs", "empty"), { recursive: true })
+  writeFileSync(join(game, "docs", "evidence", "before", "a.png"), "png")
+  const dirs = resolveDeclaredFiles(workspace, [
+    "docs/evidence/before",
+    "docs/evidence/before/",
+    "docs\\evidence\\before\\nested",
+    "docs/empty",
+    "docs/missing",
+    "docs/evidence/before/a.png",
+    "../outside-dir",
+  ])
+  assert.deepEqual(dirs.directories, [
+    "game/docs/evidence/before",
+    "game/docs/evidence/before",
+    "game/docs/evidence/before/nested",
+    "game/docs/empty",
+  ])
+  assert.deepEqual(dirs.missing, ["docs/missing", "../outside-dir"])
+  assert.deepEqual(dirs.files, ["docs/missing", "game/docs/evidence/before/a.png", "../outside-dir"])
 })

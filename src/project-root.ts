@@ -95,14 +95,15 @@ export function executionProjectRoot(directory: string) {
   return nested.length === 1 ? nested[0] : root
 }
 export function resolveDeclaredFiles(directory: string, files: unknown[]) {
-  if (!directory) return { files: [] as string[], missing: [] as string[] }
+  if (!directory) return { files: [] as string[], directories: [] as string[], missing: [] as string[] }
   const scan = scanNested(directory, projectMatch)
   const roots = [{ path: scan.root, real: scan.realRoot }, ...scan.roots]
   const resolved: string[] = []
+  const directories: string[] = []
   const missing: string[] = []
   for (const raw of files.slice(0, 32)) {
     if (typeof raw !== "string") continue
-    const rel = raw.replaceAll("\\", "/").trim()
+    const rel = raw.replaceAll("\\", "/").trim().replace(/\/+$/, "")
     const invalid =
       !rel ||
       rel.length > 350 ||
@@ -118,26 +119,30 @@ export function resolveDeclaredFiles(directory: string, files: unknown[]) {
       continue
     }
     let found = ""
+    let directory = false
     for (const candidate of roots) {
       const target = resolve(candidate.path, rel)
       const inside = relative(candidate.path, target)
       if (!contained(inside)) continue
       try {
         const stat = lstatSync(target)
-        if (!stat.isFile()) continue
+        if (!stat.isFile() && !stat.isDirectory()) continue
         const real = realpathSync(target)
         if (!contained(relative(candidate.real, real))) continue
         found = relative(scan.root, target).replaceAll("\\", "/")
+        directory = stat.isDirectory()
         break
       } catch {}
     }
-    if (found) resolved.push(found)
-    else {
+    if (found) {
+      if (directory) directories.push(found)
+      else resolved.push(found)
+    } else {
       missing.push(rel)
       resolved.push(rel)
     }
   }
-  return { files: resolved, missing }
+  return { files: resolved, directories, missing }
 }
 export function mapFilesToRoot(directory: string, targetRoot: string, files: string[]) {
   let from = resolve(directory || targetRoot || ".")

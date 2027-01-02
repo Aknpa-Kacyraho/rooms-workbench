@@ -1708,7 +1708,14 @@ export async function flowReply(
       const workspace = cwd || e.member.agent.directory || base?.cwd || ""
       const declared = paths.filter((p): p is string => typeof p === "string")
       const checked = resolveDeclaredFiles(workspace, declared)
-      const diff = await collectDiff(base, mapFilesToRoot(workspace, base?.cwd || workspace, checked.files))
+      const diff = checked.files.length
+        ? await collectDiff(base, mapFilesToRoot(workspace, base?.cwd || workspace, checked.files))
+        : {
+            missing: [] as string[],
+            text: "",
+            summary: checked.directories.length ? "已记录目录申报 " + checked.directories.length + " 项" : "未申报文件",
+            files: [] as string[],
+          }
       if (!alive()) return
       const missing = [...new Set([...(diff.missing || []), ...checked.missing])]
       if (missing.length) {

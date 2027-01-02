@@ -2169,10 +2169,7 @@ test("持续模式在没有 Git 基线的项目里仍会纠正缺失的申报文
     if (context.环节 === "规划") return 'TASK {"to":"开发0","text":"实现"}'
     if (context.环节 === "实现") {
       attempts++
-      if (attempts === 1) {
-        mkdirSync(join(f.project, "someDir"), { recursive: true })
-        return '目录不是文件\nFILES ["someDir"]'
-      }
+      if (attempts === 1) return '文件还没写\nFILES ["missing.txt"]'
       writeFileSync(join(f.project, "missing.txt"), "done")
       return '已创建文件\nFILES ["missing.txt"]'
     }
@@ -2187,6 +2184,48 @@ test("持续模式在没有 Git 基线的项目里仍会纠正缺失的申报文
   assert.equal(attempts, 2)
   const second = f.calls.filter((call) => call.context.环节 === "实现")[1]
   assert.match(second.context.人工意见 || "", /未找到申报文件/)
+})
+
+test("申报已存在的证据目录不误判缺失，目录不计入文件差异但仍正常进入验收", async (t) => {
+  const f = await setup(t, team(1), async ({ context }) => {
+    if (context.环节 === "规划") return 'TASK {"to":"开发0","text":"实现"}'
+    if (context.环节 === "实现") {
+      const before = join(f.project, "docs", "evidence", "map-visual", "before")
+      const after = join(f.project, "docs", "evidence", "map-visual", "after")
+      mkdirSync(before, { recursive: true })
+      mkdirSync(after, { recursive: true })
+      writeFileSync(join(before, "map-before.png"), Buffer.alloc(24, 1))
+      writeFileSync(join(after, "map-after.png"), Buffer.alloc(24, 2))
+      return '完成\nFILES ["docs/evidence/map-visual/before", "docs/evidence/map-visual/after"]'
+    }
+    return context.环节 + "完成"
+  })
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "waiting_decision")
+  assert.equal(f.flow().idx, 2)
+  assert.equal(((await f.act("state")) as any).detail.pause ?? null, null)
+  const result = f.flow().results.find((row) => row.idx === 1)!
+  assert.match(String(result.body), /已记录目录申报 2 项/)
+})
+
+test("目录申报与缺失文件同时出现时仍暂停并指出缺失文件，存在的目录不再误报", async (t) => {
+  const f = await setup(t, team(1), async ({ context }) => {
+    if (context.环节 === "规划") return 'TASK {"to":"开发0","text":"实现"}'
+    if (context.环节 === "实现") {
+      mkdirSync(join(f.project, "docs", "evidence", "before"), { recursive: true })
+      writeFileSync(join(f.project, "docs", "evidence", "before", "a.png"), Buffer.alloc(8))
+      return '完成\nFILES ["docs/evidence/before", "docs/evidence/before/missing.json"]'
+    }
+    return context.环节 + "完成"
+  })
+  await f.start()
+  await f.idle()
+  const state = (await f.act("state")) as any
+  assert.equal(state.detail.run?.state, "paused")
+  assert.equal(state.detail.pause?.kind, "missing_files")
+  assert.match(state.detail.pause?.detail || "", /docs\/evidence\/before\/missing\.json/)
+  assert.doesNotMatch(state.detail.pause?.detail || "", /docs\/evidence\/before(?:、|$)/)
 })
 
 test("工作区内嵌套项目根下的申报文件按嵌套根解析而不误判缺失", async (t) => {
