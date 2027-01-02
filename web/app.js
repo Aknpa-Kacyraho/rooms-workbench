@@ -101,6 +101,7 @@ let data,
   pointerButtons = 0,
   refreshPending = false,
   pointerReleaseTimer = 0,
+  feedIntentSeq = 0,
   stick = true,
   feedDetached = false,
   unread = false,
@@ -409,7 +410,7 @@ function releasePointerHold(event) {
   if (!pointerHeld) return
   if (event) {
     if (event.type !== "blur" && event.pointerId !== pointerHoldId) return
-    if (event.type === "pointerup" && event.pointerType === "mouse" && event.button !== 0) return
+    if (event.type === "pointerup" && event.pointerType === "mouse" && (event.buttons & 1) !== 0) return
   }
   pointerHeld = false
   pointerHoldId = null
@@ -484,6 +485,7 @@ function render(next) {
     unread = false
     stick = true
     feedDetached = false
+    feedIntentSeq++
   }
   if (changed || firstLoad) {
     attached = attachments.get(next.detail.room.id) ?? []
@@ -2791,6 +2793,7 @@ function target(id) {
   $("#input").focus()
 }
 function bottom(smooth = false) {
+  feedIntentSeq++
   stick = true
   feedDetached = false
   unread = false
@@ -4004,6 +4007,7 @@ async function click(op, id) {
       feedRevealId = d.messages[Math.max(0, total - visible)]?.id || ""
       stick = false
       feedDetached = true
+      feedIntentSeq++
       render(data)
       return
     }
@@ -4017,6 +4021,7 @@ async function click(op, id) {
       feedRevealId = d.messages[0]?.id || ""
       stick = false
       feedDetached = true
+      feedIntentSeq++
       render(data)
       return
     }
@@ -4024,6 +4029,7 @@ async function click(op, id) {
       chatLimits.delete(room)
       chatAutoGrow.delete(room)
       feedRevealId = ""
+      feedIntentSeq++
       stick = true
       feedDetached = false
       unread = false
@@ -4169,6 +4175,7 @@ for (const eventName of ["wheel", "touchstart", "pointerdown"]) {
   window.addEventListener(
     eventName,
     (ev) => {
+      feedIntentSeq++
       cancelFeedAuto()
       if (ev.target instanceof Element && ev.target.closest("#feed")) {
         stick = false
@@ -4199,9 +4206,12 @@ window.addEventListener(
     const beforeTop = feed ? feed.scrollTop : 0
     const previousDetached = feedDetached
     const previousStick = stick
+    const intent = ++feedIntentSeq
+    const startRoom = room
     stick = false
     feedDetached = true
     setTimeout(() => {
+      if (intent !== feedIntentSeq || room !== startRoom) return
       const current = $("#feed")
       if (!current) return
       if (current.scrollTop === beforeTop) {
