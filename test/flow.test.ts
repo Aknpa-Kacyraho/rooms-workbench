@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { rm } from "node:fs/promises"
 import { join } from "node:path"
@@ -2102,6 +2103,48 @@ test("嵌套目录缺少项目根标记时同名申报文件仍判缺失", async
   const state = (await f.act("state")) as any
   assert.equal(state.detail.pause?.kind, "missing_files")
   assert.match(state.detail.pause?.detail || "", /round-v14-baseline\.md/)
+})
+
+test("工作区内的嵌套 Git 项目根参与申报文件的差异基线采集", async (t) => {
+  const f = await setup(t, team(1), async ({ context }) => {
+    if (context.环节 === "规划") return 'TASK {"to":"开发0","text":"实现"}'
+    if (context.环节 === "实现") {
+      writeFileSync(join(f.project, "Dormitory1406", "tracked.txt"), "changed\n")
+      return '完成改动\nFILES ["tracked.txt"]'
+    }
+    return context.环节 + "完成"
+  })
+  const repo = join(f.project, "Dormitory1406")
+  mkdirSync(repo, { recursive: true })
+  writeFileSync(join(repo, "tracked.txt"), "base\n")
+  const git = (...args: string[]) =>
+    execFileSync(
+      "git",
+      [
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        ...args,
+      ],
+      { cwd: repo, windowsHide: true, stdio: "pipe" },
+    )
+  git("init", "-q")
+  git("add", "tracked.txt")
+  git("commit", "-qm", "base")
+  await f.start()
+  await f.idle()
+  assert.equal(f.run()?.state, "waiting_decision")
+  assert.equal(f.flow().idx, 2)
+  const result = f.flow().results.find((r: any) => r.idx === 1 && r.body.includes("完成改动"))
+  assert.ok(result?.artifact)
+  const member = f.flow().seats.find((x) => x.sid === "dev0")!.member
+  const artifact = f.app.service.readArtifact({ artifactId: result!.artifact, memberId: member })
+  assert.match(artifact.text, /-base\n\+changed/)
 })
 
 test("非持续模式超时自动恢复后再次触发预算暂停时保留新暂停原因", async (t) => {

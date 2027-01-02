@@ -82,6 +82,7 @@ import {
 } from "./api.ts"
 import { clip, position, validateTree, advance, stats, taskFor } from "./handoff.ts"
 import { captureBaseline, releaseBaseline, type Baseline } from "./diff.ts"
+import { gitProjectRoot } from "./project-root.ts"
 import { buildPrompt, acceptReply } from "./protocol.ts"
 import {
   buildGeneratedFlow,
@@ -1436,7 +1437,8 @@ export class Workbench implements AgentAdapter {
       const p = path.toLowerCase()
       const base = basename(p)
       for (const token of mentioned)
-        if (token === p || token.endsWith("/" + p) || token === base || token.endsWith("/" + base)) return true
+        if (token === p || token.endsWith("/" + p) || p.endsWith("/" + token) || token === base || token.endsWith("/" + base))
+          return true
       return false
     }
     const versionOf = (name: string) => {
@@ -1586,7 +1588,7 @@ export class Workbench implements AgentAdapter {
       if (missing.size) add("tools", "warn", "有会话的工具未检测到", [...missing].join("、") + "。请确认已安装，或在团队里改选工具。")
       else add("tools", "ok", "参与会话的工具已检测到")
       const prefs = limits(this.store, id)
-      if (prefs.isolated && !existsSync(join(project, ".git"))) add("git", "warn", "未发现 Git 仓库", "已开启 Git 隔离，但项目目录下没有 .git。")
+      if (prefs.isolated && !gitProjectRoot(project)) add("git", "warn", "未发现 Git 仓库", "已开启 Git 隔离，但项目目录下没有 .git。")
       const controlsState = this.controls.record(id)
       if (controlsState?.isolation && !controlsState.cleaned)
         add("isolation", "block", "上一轮工作树尚未处理", "请先在运行设置中清理或保留上一轮工作树，再启动新流程。")

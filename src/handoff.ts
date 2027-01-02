@@ -3,6 +3,7 @@ import type { RoomService } from "./service.ts"
 import type { RoomMember, Stage } from "./types.ts"
 import type { DeliveryEnvelope } from "./adapter.ts"
 import { collectDiff, type Baseline } from "./diff.ts"
+import { mapFilesToRoot, resolveDeclaredFiles } from "./project-root.ts"
 
 export type Position = { job: string; duty: string; effort: string; supervisor: string | null }
 type Detail = { summary: string; checks: string; risks: string; artifact: string | null; files: string }
@@ -53,7 +54,15 @@ export async function details(
   const checks = typeof a.checks === "string" ? a.checks.trim() : ""
   const risks = typeof a.risks === "string" ? a.risks.trim() : ""
   const files = Array.isArray(a.files) ? a.files.filter((f): f is string => typeof f === "string").slice(0, 24) : []
-  const diff = files.length ? await collectDiff(base, files) : { summary: "未申报文件", text: "", files: [] }
+  const workspace =
+    e.member.agent.directory ||
+    s.store.get<{ directory: string }>("SELECT directory FROM projects WHERE room=?", e.roomId)?.directory ||
+    base?.cwd ||
+    ""
+  const checked = resolveDeclaredFiles(workspace, files)
+  const diff = files.length
+    ? await collectDiff(base, mapFilesToRoot(workspace, base?.cwd || workspace, checked.files))
+    : { summary: "未申报文件", text: "", files: [] }
   if (!valid()) return
   let artifact: string | null = null
   if (diff.text) {

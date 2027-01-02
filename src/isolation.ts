@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { readdir, mkdir, mkdtemp, realpath, readFile, writeFile, rename, unlink, lstat, rmdir, rm } from "node:fs/promises"
 import { basename, join, relative, resolve, isAbsolute } from "node:path"
 import { promisify } from "node:util"
+import { gitProjectRoot } from "./project-root.ts"
 
 export type Isolation = {
   project: string
@@ -181,7 +182,8 @@ export async function createIsolation(
   members: string[],
   key = "",
 ): Promise<Isolation> {
-  const cwd = await realpath(project)
+  const repository = gitProjectRoot(project)
+  const cwd = await realpath(repository || project)
   let identityRow
   try {
     identityRow = await identity(cwd)

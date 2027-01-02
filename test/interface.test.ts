@@ -91,6 +91,19 @@ test("更新代理与下载辅助脚本包含在桌面分发清单", () => {
   assert.match(read("src/updates.ts"), /--use-env-proxy/)
 })
 
+test("共享项目根模块被核心路径使用并包含在桌面分发清单", () => {
+  assert.match(read("scripts/build-desktop.ps1"), / project-root\.ts /)
+  for (const file of [
+    "src/diff.ts",
+    "src/flow.ts",
+    "src/handoff.ts",
+    "src/isolation.ts",
+    "src/controls.ts",
+    "src/workbench.ts",
+  ])
+    assert.match(read(file), /from "\.\/project-root\.ts"/, file)
+})
+
 test("需求澄清面板、排队消息与运行状态栏已接线", () => {
   const html = read("web/index.html")
   assert.match(html, /id="clarify"/)

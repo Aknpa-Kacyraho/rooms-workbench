@@ -3,6 +3,7 @@ import { constants } from "node:fs"
 import { lstat, open, realpath } from "node:fs/promises"
 import { join } from "node:path"
 import { diff, promisify } from "node:util"
+import { gitProjectRoot } from "./project-root.ts"
 
 const execute = promisify(execFile)
 const fileLimit = 192 * 1024
@@ -142,6 +143,8 @@ export async function captureBaseline(cwd: string): Promise<Baseline | null> {
   try {
     const started = Date.now()
     cwd = await realpath(cwd)
+    const repo = gitProjectRoot(cwd)
+    if (repo) cwd = await realpath(repo)
     const [paths, changes] = await Promise.all([listing(cwd), workingChanges(cwd)])
     const dirty = new Set(decoder.decode(changes).split("\0"))
     const entries = new Map<string, Snapshot>()

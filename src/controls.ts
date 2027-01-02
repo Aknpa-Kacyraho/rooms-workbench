@@ -3,6 +3,7 @@ import { lstat, readdir } from "node:fs/promises"
 import type { RoomStore } from "./store.ts"
 import { validateAccess, type Access } from "./cli.ts"
 import { validateCommand, verifyProject } from "./verification.ts"
+import { executionProjectRoot } from "./project-root.ts"
 import {
   createIsolation,
   previewIsolation,
@@ -267,7 +268,11 @@ export class Controls {
       if (state.preview.conflicts.length) return
     }
     if (command && !signal.aborted) {
-      const result = await verifyProject(state.isolation?.integration ?? project, command, signal)
+      const result = await verifyProject(
+        state.isolation?.integration ?? executionProjectRoot(project),
+        command,
+        signal,
+      )
       this.db.run("INSERT INTO control_history VALUES(?,?,?,?)", run, version, Date.now(), JSON.stringify(result))
       if (state.isolation && state.preview) await checkIsolation(state.isolation, state.preview.digest)
       if (result.ok && !state.isolation) state.stamp = await projectStamp(project, this.data)

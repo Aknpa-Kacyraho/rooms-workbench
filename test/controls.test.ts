@@ -9,9 +9,10 @@ import type { Blueprint } from "../src/blueprint.ts"
 import { Workbench } from "../src/workbench.ts"
 import { tmpdir } from "./temp.ts"
 
-async function fixture(t: TestContext, git = false, chained = false, missing = false) {
+async function fixture(t: TestContext, git = false, chained = false, missing = false, nested = false) {
   const root = mkdtempSync(join(tmpdir(), "controls-"))
-  const project = join(root, "project")
+  const project = join(root, nested ? "workspace" : "project")
+  const repository = nested ? join(project, "game") : project
   const calls: CliInput[] = []
   const open = () =>
     Workbench.open(root, project, async (input) => {
@@ -33,6 +34,7 @@ async function fixture(t: TestContext, git = false, chained = false, missing = f
     await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   })
   if (git) {
+    if (nested) mkdirSync(repository, { recursive: true })
     const run = (...args: string[]) =>
       execFileSync(
         "git",
@@ -47,11 +49,11 @@ async function fixture(t: TestContext, git = false, chained = false, missing = f
           "commit.gpgsign=false",
           ...args,
         ],
-        { cwd: project, windowsHide: true, stdio: "pipe" },
+        { cwd: repository, windowsHide: true, stdio: "pipe" },
       )
     run("init", "-q")
     writeFileSync(
-      join(project, "check.cjs"),
+      join(repository, "check.cjs"),
       'const fs=require("node:fs");for(const n of ["opencode","codex"])if(fs.readFileSync(n+".txt","utf8")!==n)process.exit(4);console.log("两份改动均已验证")',
     )
     run("add", "check.cjs")
@@ -139,6 +141,48 @@ test("隔离执行、合并验证、重启后确认应用、恢复原目录并�
   for (const dir of dirs) assert.ok(existsSync(dir))
   await f.act("keepTrees", gate)
   assert.ok(f.detail().controls.state?.cleaned)
+})
+
+test("工作区目录下的唯一嵌套 Git 项目支持预检、隔离、验证与应用", async (t) => {
+  const f = await fixture(t, true, false, false, true)
+  await f.save({ isolated: true, command: "node check.cjs" })
+  const preflight = (await f.app().action({ op: "preflight", room: f.detail().room.id })) as any
+  assert.ok(!preflight.checks.some((check: any) => check.id === "git"))
+  await f.start()
+  assert.equal(f.detail().run?.state, "waiting_decision")
+  assert.equal(f.calls.length, 2)
+  for (const call of f.calls) {
+    assert.notEqual(call.cwd, f.project)
+    assert.ok(existsSync(join(call.cwd, "check.cjs")))
+  }
+  assert.ok(!existsSync(join(f.project, "game", "codex.txt")))
+  const gate = f.gate()
+  await f.act("checkProject", gate)
+  assert.equal(f.detail().controls.state?.check?.code, 0)
+  assert.match(f.detail().controls.state?.check?.log || "", /两份改动均已验证/)
+  await assert.rejects(f.act("confirmFlow", gate), /确认/)
+  await f.act("confirmFlow", { ...gate, apply: true })
+  assert.ok(!f.detail().run)
+  for (const { runtime } of f.calls)
+    assert.equal(readFileSync(join(f.project, "game", runtime + ".txt"), "utf8"), runtime)
+  assert.ok(!existsSync(join(f.project, "codex.txt")))
+  await f.act("cleanTrees", gate)
+  assert.ok(f.detail().controls.state?.cleaned)
+})
+
+test("工作区目录下非隔离验证命令在唯一嵌套项目根执行", async (t) => {
+  const f = await fixture(t, false, false, false, true)
+  const game = join(f.project, "game")
+  mkdirSync(game, { recursive: true })
+  writeFileSync(join(game, "package.json"), '{"name":"game"}\n')
+  writeFileSync(join(game, "check.cjs"), 'console.log("嵌套项目验证通过")\n')
+  await f.save({ command: "node check.cjs" })
+  await f.start()
+  assert.equal(f.detail().run?.state, "waiting_decision")
+  await f.act("checkProject", f.gate())
+  const check = f.detail().controls.state?.check
+  assert.equal(check?.code, 0)
+  assert.match(check?.log || "", /嵌套项目验证通过/)
 })
 
 test("工具权限不可降级，调用次数、令牌和成本预算暂停，放宽后只补缺失会话", async (t) => {

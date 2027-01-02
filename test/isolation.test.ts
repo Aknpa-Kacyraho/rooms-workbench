@@ -2,7 +2,7 @@ import { test, type TestContext } from "node:test"
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { join } from "node:path"
-import { mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync } from "node:fs"
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, readFileSync, writeFileSync, existsSync } from "node:fs"
 import { tmpdir } from "./temp.ts"
 import {
   captureIsolation,
@@ -134,4 +134,44 @@ test("上游返工同步保留下游独有改动，同一会话接回下游改�
   await captureIsolation(state, "one", 0)
   await assert.rejects(syncIsolation(state, "two", [a]), /冲突/)
   assert.equal(read(two, "new.txt"), "revised\n")
+})
+
+test("工作区目录下唯一嵌套 Git 仓库根可用于 Git 隔离", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "nested-isolation-"))
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }))
+  const workspace = join(root, "workspace")
+  const repo = join(workspace, "game")
+  mkdirSync(repo, { recursive: true })
+  const git = (...args: string[]) =>
+    execFileSync(
+      "git",
+      [
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        ...args,
+      ],
+      { cwd: repo, windowsHide: true, encoding: "utf8" },
+    )
+  git("init", "-q")
+  writeFileSync(join(repo, "demo.txt"), "base\n")
+  git("add", ".")
+  git("commit", "-qm", "base")
+  const state = await createIsolation(workspace, join(root, "worktrees"), ["one"])
+  assert.equal(state.project, realpathSync(repo))
+  assert.ok(existsSync(join(state.integration, "demo.txt")))
+  writeFileSync(join(state.dirs.one, "demo.txt"), "changed\n")
+  const preview = await previewIsolation(state)
+  assert.deepEqual(preview.conflicts, [])
+  assert.deepEqual(preview.files, ["demo.txt"])
+  assert.equal(readFileSync(join(repo, "demo.txt"), "utf8").replaceAll("\r", ""), "base\n")
+  await applyIsolation(state, preview.digest)
+  assert.equal(readFileSync(join(repo, "demo.txt"), "utf8").replaceAll("\r", ""), "changed\n")
+  await cleanupIsolation(state)
+  assert.equal(existsSync(state.dirs.one), false)
 })
